@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Git-on-my-level/agentctl/internal/ids"
+	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
 )
@@ -93,6 +94,9 @@ func (a *app) workspaceCommand(ctx context.Context, renderer output.Renderer, c 
 	owners := make([]workspaceOwner, 0, len(executions))
 	unattributed := 0
 	for _, execution := range executions {
+		if execution.Authority == model.AuthorityNative && launchrecipe.SupportsCloudEnvironment(execution.Adapter) {
+			continue
+		}
 		if execution.Workspace == nil {
 			// Old journal rows remain readable. Their missing attribution is
 			// surfaced instead of being treated as evidence that a worktree is

@@ -777,3 +777,33 @@ Every adapter requires fixture tests for:
 
 Live smoke tests are optional and separately gated because they may consume
 provider resources or mutate session caches.
+
+### Codex Cloud and Cursor Cloud
+
+Name the cloud harness in `selector.harness`, or choose a configured
+`selector.pool` that contains it. Both use a pushed GitHub branch and
+stay out of local workspace ownership. Cloud access, model availability,
+and branch availability are resolved by the provider. Structured Multica
+delegation remains unavailable.
+
+| Harness | Native authority | How to collect |
+| --- | --- | --- |
+| `codex-cloud` | `codex cloud exec --env ID --branch BRANCH -c 'model="MODEL"' -- PROMPT` | `--wait` returns the cloud task ID after submission. Use the returned status and diff commands to follow progress and review changes. Apply is explicit. |
+| `cursor-cloud` | Host-native `CloudAgent` tool | Both plan and execution requests return `launch_status: "handoff"` with the model, GitHub `owner/repo`, branch and prompt source. Invoke `CloudAgent` from the calling host using the original prompt. |
+
+Codex Cloud plans show prompt-free argv, launch environment, and
+`cloud.repo` and `cloud.branch` derived from local Git metadata. A plan
+runs no provider CLI. With `--detach`, use `agentctl await <id>` or
+`agentctl status <id>` for the local launcher's `cloud_receipt`. A
+completed local execution means the launch CLI returned a recognized
+receipt and exited successfully. The cloud task continues under provider
+authority. A failed or interrupted submission can leave remote work
+behind. Inspect any returned receipt and check the provider before using
+a new request key. Replaying the original key recovers the journaled launch.
+
+Cursor handoff reads the checkout's repository-local origin, including linked
+worktrees, and starts no process or journal record. The caller owns
+execution and request-key deduplication. A `prompt_stdin: true` handoff
+uses the bytes originally supplied by the caller. A file handoff returns
+the resolved `prompt_path`. A plan previews the same handoff without
+authorizing a tool call.

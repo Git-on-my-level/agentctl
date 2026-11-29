@@ -130,7 +130,7 @@ func TestDiscoveredOrientAdaptersCoverEveryKnownNativeAdapter(t *testing.T) {
 		return "", errors.New("executable not found")
 	}}
 	want := []struct{ name, executable string }{
-		{"claude", "claude"}, {"codex", "codex"}, {"cursor", "cursor-agent"}, {"devin", "devin"}, {"devin-cloud", "devin"}, {"hermes", "hermes"}, {"omp", "omp"}, {"openclaw", "openclaw"}, {"opencode", "opencode"}, {"zcode", "zcode"},
+		{"claude", "claude"}, {"codex", "codex"}, {"codex-cloud", "codex"}, {"cursor", "cursor-agent"}, {"devin", "devin"}, {"devin-cloud", "devin"}, {"hermes", "hermes"}, {"omp", "omp"}, {"openclaw", "openclaw"}, {"opencode", "opencode"}, {"zcode", "zcode"},
 	}
 	adapters := discoveredOrientAdapters(deps)
 	if len(adapters) != len(want) {

@@ -15,6 +15,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
+	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
 	"github.com/Git-on-my-level/agentctl/internal/store"
@@ -352,7 +353,11 @@ func inspectOrientConfiguration(c common, deps orientDependencies) (orientConfig
 
 	adapters := make([]orientAdapter, 0, len(profile.Adapters)+1)
 	for name, configured := range profile.Adapters {
-		adapters = append(adapters, inspectOrientAdapter(name, "native", "configured", configured.Executable, deps))
+		executable := configured.Executable
+		if executable == "" && launchrecipe.SupportsCloudEnvironment(canonicalAdapterName(name)) {
+			executable = launchrecipe.DefaultExecutable(canonicalAdapterName(name))
+		}
+		adapters = append(adapters, inspectOrientAdapter(name, "native", "configured", executable, deps))
 	}
 	if len(adapters) == 0 {
 		adapters = discoveredOrientAdapters(deps)
@@ -383,7 +388,7 @@ func unconfiguredAuthorities() []orientAuthority {
 }
 
 func discoveredOrientAdapters(deps orientDependencies) []orientAdapter {
-	known := []struct{ name, executable string }{{"claude", "claude"}, {"codex", "codex"}, {"cursor", "cursor-agent"}, {"devin", "devin"}, {"devin-cloud", "devin"}, {"hermes", "hermes"}, {"omp", "omp"}, {"openclaw", "openclaw"}, {"opencode", "opencode"}, {"zcode", "zcode"}}
+	known := []struct{ name, executable string }{{"claude", "claude"}, {"codex", "codex"}, {"codex-cloud", "codex"}, {"cursor", "cursor-agent"}, {"devin", "devin"}, {"devin-cloud", "devin"}, {"hermes", "hermes"}, {"omp", "omp"}, {"openclaw", "openclaw"}, {"opencode", "opencode"}, {"zcode", "zcode"}}
 	values := make([]orientAdapter, 0, len(known))
 	for _, item := range known {
 		path, err := deps.lookPath(item.executable)

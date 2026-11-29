@@ -22,7 +22,22 @@
     "caller_identity": {"$ref": "execution.schema.json#/properties/caller_identity"},
     "remote": {"type": "object", "additionalProperties": false, "description": "Frozen SSH provenance; use the local id for commands. The cross-host reference is agentctl://<origin_host_id>/<execution_id>.", "required": ["host", "ssh_destination", "execution_id", "origin_host_id"], "properties": {"host": {"type": "string", "minLength": 1, "maxLength": 256}, "ssh_destination": {"type": "string", "minLength": 1, "maxLength": 128}, "execution_id": {"$ref": "execution.schema.json#/properties/id"}, "origin_host_id": {"$ref": "execution.schema.json#/properties/origin_host_id"}}},
     "transport": {"type": "object", "additionalProperties": false, "required": ["host", "ssh_destination", "request_staged", "journal_written"], "properties": {"host": {"type": "string"}, "ssh_destination": {"type": "string"}, "request_staged": {"type": "boolean"}, "journal_written": {"const": false}, "remote_id": {"$ref":"execution.schema.json#/properties/id"}, "remote_origin_host_id": {"$ref":"execution.schema.json#/properties/origin_host_id"}, "remote_continues": {"$ref":"execution.schema.json#/properties/id"}, "remote_reused": {"type":"boolean"}}},
-	"launch_status": {"enum": ["admitted", "launched", "queued"], "description": "Detached admission is durable before worker creation. admitted and queued require status/await to establish native launch or outcome."},
+	"launch_status": {"enum": ["admitted", "launched", "queued", "handoff"], "description": "Detached admission is durable before worker creation. Handoff requires the host tool to launch the task."},
+    "cloud": {"type": "object", "additionalProperties": false, "required": ["repo", "branch"], "properties": {"repo": {"type": "string"}, "branch": {"type": "string"}}},
+    "cloud_receipt": {"$ref": "execution.schema.json#/properties/cloud_receipt"},
+    "handoff": {
+      "type": "object", "additionalProperties": false,
+      "required": ["host_tool", "model", "repo", "branch"],
+      "oneOf": [{"required": ["prompt_path"]}, {"required": ["prompt_stdin"]}],
+      "properties": {
+        "host_tool": {"const": "CloudAgent"},
+        "model": {"type": "string"},
+        "repo": {"type": "string"},
+        "branch": {"type": "string"},
+        "prompt_path": {"type": "string"},
+        "prompt_stdin": {"const": true}
+      }
+    },
     "deadline_at": {"type": "string", "format": "date-time"},
     "admission": {"$ref": "execution.schema.json#/$defs/provider_admission"},
     "capacity": {"type": "object", "additionalProperties": false, "description": "Which account a pool chose and why. Absent when no pool was named or inferred.", "required": ["pool", "mode", "account", "reason", "facts_status", "considered"], "properties": {"pool": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"}, "mode": {"enum": ["soonest_reset", "drain_before_reset", "priority", "balance"]}, "account": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"}, "reason": {"enum": ["soonest_reset", "drain_before_reset", "configured_order", "all_over_threshold", "first_eligible", "lowest_pressure"]}, "facts_status": {"enum": ["ok", "not_configured", "missing", "stale", "invalid"]}, "facts_age_seconds": {"type": "integer"}, "inferred_from": {"enum": ["model", "family"], "description": "Set when the request named no pool: the selector field that resolved to the one pool running that harness and model. Absent for an explicit selector.pool."}, "considered": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "object", "additionalProperties": false, "required": ["account", "model", "threshold", "eligible", "recent_launches"], "properties": {"account": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"}, "model": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"}, "used_ratio": {"type": "number", "minimum": 0}, "window": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"}, "threshold": {"type": "number"}, "cutoff_exempt": {"type": "boolean"}, "eligible": {"type": "boolean"}, "recent_launches": {"type": "integer", "minimum": 0, "description": "Running work and completions newer than the limiting window observation; bounded by max_age_seconds when usage is unknown."}}}}}},
@@ -82,6 +97,8 @@
               "maxLength": 256,
               "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
             },
+            "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$", "description": "Cloud environment ID for codex-cloud (required at launch)."},
+            "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for codex-cloud or cursor-cloud."},
             "auto_compact_window": {
               "description": "Claude Code compaction window in tokens; other harnesses refuse it.",
               "type": "string",
@@ -244,7 +261,7 @@
       ]
     },
     "plan": {
-      "const": true
+      "type": "boolean"
     },
     "side_effect_class": {
       "enum": ["read_only", "external_side_effect"]
@@ -318,6 +335,11 @@
   },
   "anyOf": [
     {
+      "required": ["launch_status", "handoff", "side_effect_class"],
+      "properties": {"launch_status": {"const": "handoff"}}
+    },
+    {
+      "properties": {"plan": {"const": true}},
       "required": [
         "plan",
         "side_effect_class"

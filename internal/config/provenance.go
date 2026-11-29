@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
 	"github.com/Git-on-my-level/agentctl/internal/nativecatalog"
 )
 
@@ -100,7 +101,11 @@ func CheckProfileProvenance(profile Profile, options ...ProvenanceOptions) Prove
 	sort.Strings(names)
 	for _, name := range names {
 		adapter := profile.Adapters[name]
-		entry := inspectExecutable(adapter.Executable, opts)
+		executable := adapter.Executable
+		if harness, _ := launchrecipe.CanonicalHarness(name); executable == "" && launchrecipe.SupportsCloudEnvironment(harness) {
+			executable = launchrecipe.DefaultExecutable(harness)
+		}
+		entry := inspectExecutable(executable, opts)
 		report.Adapters[name] = entry
 		report.addCheck(ProvenanceCheck{
 			Name:   "adapter." + name + ".executable",

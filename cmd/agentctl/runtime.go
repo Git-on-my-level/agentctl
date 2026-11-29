@@ -167,7 +167,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			WithDetail("diagnostic_code", "cursor_plan_result_unreliable").
 			WithActions(output.NextAction{Label: "Use default Cursor agent mode", Argv: []string{"agentctl", "help", "run"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{"omit Cursor --plan and --mode plan"}})
 	}
-	if !opts.allowMissingResult && !opts.noStoreResult {
+	if !opts.allowMissingResult && !opts.noStoreResult && !launchrecipe.SupportsCloudEnvironment(runtime.Name()) {
 		invocation := adapter.NegotiateInvocation(runtime.Manifest(), opts.argv, adapter.CapabilityResultContent, adapter.InvocationPrompt{Delivery: promptDelivery, Bytes: len(promptBytes)})
 		if problem := requireRunCapability(adapter.ProbeResult{Capabilities: []adapter.Capability{invocation}}, adapter.CapabilityResultContent); problem != nil {
 			problem.Message = "exact invocation cannot reliably return result content"
@@ -228,7 +228,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	if problem := requireRunCapability(probe, adapter.CapabilityLaunch); problem != nil {
 		return problem.WithDetail("adapter", runtime.Name())
 	}
-	if !opts.allowMissingResult && !opts.noStoreResult {
+	if !opts.allowMissingResult && !opts.noStoreResult && !launchrecipe.SupportsCloudEnvironment(runtime.Name()) {
 		if problem := requireRunCapability(probe, adapter.CapabilityResultContent); problem != nil {
 			problem.Message = "adapter cannot reliably return result content"
 			problem.NextActions = append(problem.NextActions, output.NextAction{Label: "Inspect adapter viability", Argv: []string{"agentctl", "capabilities", runtime.Name(), "--require", "launch,result_content"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
@@ -1638,7 +1638,7 @@ func inferAdapter(executable string) string {
 	case "devin":
 		return "devin"
 	case "devin-cloud":
-		return "devin-cloud"
+		return name
 	default:
 		return "generic-process"
 	}
@@ -1689,6 +1689,9 @@ func inferConfiguredAdapter(executable string, configured map[string]config.Adap
 			if err != nil {
 				continue
 			}
+		}
+		if launchrecipe.SupportsCloudEnvironment(harness) {
+			continue
 		}
 		if harness == "claude-code" {
 			harness = "claude"
@@ -2063,6 +2066,8 @@ func (a *app) runtimeAdapter(c common, name, issue, run string) (adapter.Adapter
 		return adapter.NewZCode(), "", nil
 	case "devin":
 		return adapter.NewDevin(), "", nil
+	case "codex-cloud":
+		return adapter.NewCodexCloud(), "", nil
 	case "devin-cloud":
 		return adapter.NewDevinCloud(), "", nil
 	case "process", "generic", "generic-process":
@@ -2328,6 +2333,11 @@ func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journ
 		execution.SourceState = &sourceState
 	}
 	recordNativeSession(&execution, result.SessionRef)
+	if launchrecipe.SupportsCloudEnvironment(execution.Adapter) {
+		if id := stringData(result.Data, "session_id"); id != "" {
+			execution.CloudReceipt = &model.CloudReceipt{SessionID: id, SessionURL: stringData(result.Data, "session_url")}
+		}
+	}
 	if result.TokenUsage != nil {
 		execution.TokenUsage = &model.TokenUsage{Input: result.TokenUsage.Input, Output: result.TokenUsage.Output, CacheRead: result.TokenUsage.CacheRead, CacheWrite: result.TokenUsage.CacheWrite, Reasoning: result.TokenUsage.Reasoning, Saturated: result.TokenUsage.Saturated}
 	}

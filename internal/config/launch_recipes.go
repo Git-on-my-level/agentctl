@@ -34,6 +34,22 @@ type LaunchRecipeCheck struct {
 	Diagnostic     string `json:"diagnostic,omitempty"`
 }
 
+// CloudAdapterEnvironment resolves the default shared by a harness's aliases.
+func CloudAdapterEnvironment(profile Profile, harness string) (string, error) {
+	var environment string
+	for name, adapter := range profile.Adapters {
+		canonical, err := launchrecipe.CanonicalHarness(name)
+		if err != nil || canonical != harness || adapter.Environment == "" {
+			continue
+		}
+		if environment != "" && environment != adapter.Environment {
+			return "", &launchrecipe.Error{Code: "ambiguous_environment", Diagnostic: "harness aliases configure different cloud environments"}
+		}
+		environment = adapter.Environment
+	}
+	return environment, nil
+}
+
 func CheckLaunchRecipes(profile Profile) LaunchRecipeReport {
 	report := LaunchRecipeReport{Compatible: true, Status: "not_configured", Checks: []LaunchRecipeCheck{}, Limits: []string{
 		"static native recipe compatibility only; no native version, authentication, account model availability, or provider identity is verified",
@@ -70,6 +86,9 @@ func CheckLaunchRecipes(profile Profile) LaunchRecipeReport {
 					input.Executable = executable
 				}
 			}
+		}
+		if err == nil && launchrecipe.SupportsCloudEnvironment(harness) {
+			input.Environment, err = CloudAdapterEnvironment(profile, harness)
 		}
 		if err == nil {
 			var recipe launchrecipe.Recipe

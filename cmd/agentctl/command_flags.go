@@ -36,7 +36,7 @@ var commandValueFlags = map[string]map[string]bool{
 		"--arg", "--allow-host", "--credential-ref", "--kind", "--ttl", "--output"),
 	"supervisor":   flagSet("--output"),
 	"bootstrap":    flagSet("--harness", "--home", "--target-dir", "--expected-digest", "--output"),
-	"config":       flagSet("--config-bundle", "--remote", "--ref", "--bundle", "--checkout", "--output"),
+	"config":       flagSet("--config-bundle", "--remote", "--ref", "--bundle", "--checkout", "--output", "--environment"),
 	"skills":       flagSet("--expected-digest", "--output"),
 	"data":         flagSet("--before", "--plan-digest", "--output"),
 	"schema":       flagSet("--output"),
