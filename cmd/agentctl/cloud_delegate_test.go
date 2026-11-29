@@ -104,6 +104,12 @@ func TestCodexCloudPreflightRequiresEnvironment(t *testing.T) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		t.Fatal(err)
 	}
+	binDir := t.TempDir()
+	stub := filepath.Join(binDir, "codex")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	delete(cfg.Profiles["test"].Adapters, "codex-cloud")
 	data, err = json.Marshal(cfg)
 	if err != nil {
