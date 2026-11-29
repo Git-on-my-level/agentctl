@@ -285,3 +285,67 @@ func TestConfigSetProfileCodexCloudEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigSetProfileCodexCloudEnvironmentPreservesProfile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := `{
+  "schema_version": 1,
+  "default_profile": "work",
+  "profiles": {
+    "work": {
+      "adapters": {
+        "cursor": { "executable": "/usr/local/bin/cursor-agent" },
+        "codex-cloud": { "executable": "/usr/local/bin/codex", "environment": "env-1" }
+      },
+      "multica": {
+        "executable": "/usr/local/bin/multica",
+        "server_url": "https://multica.example.com",
+        "app_url": "https://app.multica.example.com",
+        "profile": "work",
+        "workspace_id": "ws-1"
+      },
+      "route": {
+        "hosts": {
+          "studio": "dev@studio"
+        }
+      },
+      "capacity": {
+        "pools": {
+          "local": {
+            "candidates": [{ "harness": "cursor", "account": "default", "model": "fixture-model" }]
+          }
+        }
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	code := a.run(context.Background(), []string{"--config", path, "config", "set-profile", "--name", "work", "--environment", "env-2", "--replace"})
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stdout.String())
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Profiles["work"]
+	if got.Adapters["codex-cloud"] != (config.Adapter{Executable: "/usr/local/bin/codex", Environment: "env-2"}) {
+		t.Fatalf("codex-cloud=%+v", got.Adapters["codex-cloud"])
+	}
+	if got.Adapters["cursor"] != (config.Adapter{Executable: "/usr/local/bin/cursor-agent"}) {
+		t.Fatalf("cursor adapter lost: %+v", got.Adapters)
+	}
+	if got.Multica == nil || got.Multica.WorkspaceID != "ws-1" {
+		t.Fatalf("multica lost: %+v", got.Multica)
+	}
+	if got.Route == nil || got.Route.Hosts["studio"] != "dev@studio" {
+		t.Fatalf("route lost: %+v", got.Route)
+	}
+	if got.Capacity == nil || len(got.Capacity.Pools["local"].Candidates) != 1 {
+		t.Fatalf("capacity lost: %+v", got.Capacity)
+	}
+}
