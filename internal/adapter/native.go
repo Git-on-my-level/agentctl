@@ -386,7 +386,7 @@ func (p *processRecord) ingestObservation(obs parsedObservation) {
 
 func nativePolicyFamily(name string) bool {
 	switch name {
-	case "codex", "cursor", "claude-code", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
+	case "codex", "codex-cloud", "cursor", "claude-code", "claude-cloud", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
 		return true
 	default:
 		return false
@@ -777,7 +777,7 @@ func (p *processRecord) finish(err error) {
 	}
 	// One-shot adapters may print a JSON answer before a later process failure. The
 	// owned process exit is authoritative for this one-shot command.
-	if p.parser != nil && (p.parser.Name() == "openclaw-json" || p.parser.Name() == "hermes-stream-json" || p.parser.Name() == "zcode-json") && p.result != nil {
+	if p.parser != nil && (p.parser.Name() == "openclaw-json" || p.parser.Name() == "hermes-stream-json" || p.parser.Name() == "zcode-json" || p.parser.Name() == "cloud-receipt") && p.result != nil {
 		p.result.ExitCode = p.exitCode
 		if p.cancelled || (p.exitCode != nil && *p.exitCode != 0) {
 			p.result.Success = false
@@ -1585,7 +1585,14 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 			record.addParseWarning(diagnosticStreamLimitExceeded)
 			return
 		}
-		record.ingest(document, false)
+		if parser, cloud := record.parser.(cloudReceiptParser); cloud {
+			// Defer publishing the submission outcome until the CLI has exited.
+			record.mu.Lock()
+			record.result = record.resultFromObservation(parser.Parse(document, false))
+			record.mu.Unlock()
+		} else {
+			record.ingest(document, false)
+		}
 		return
 	}
 	scanner := bufio.NewScanner(r)

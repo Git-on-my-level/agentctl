@@ -227,3 +227,26 @@ func TestTimeoutEndsHelpersOfAWrapper(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func TestCloudCatalogKeepsProviderAvailabilityUnverified(t *testing.T) {
+	calls := 0
+	report := CheckEntries(context.Background(), []Entry{
+		{Harness: "codex-cloud", Executable: "codex", Model: "configured"},
+		{Harness: "claude-cloud", Executable: "claude", Model: "configured"},
+		{Harness: "cursor-cloud", Model: "configured"},
+	}, func(executable string) (string, error) {
+		calls++
+		if executable != "codex" && executable != "claude" {
+			t.Fatalf("unexpected executable lookup %q", executable)
+		}
+		return "/missing/" + executable, nil
+	})
+	if calls != 2 || len(report.Checks) != 3 {
+		t.Fatalf("report=%+v executable lookups=%d", report, calls)
+	}
+	for _, check := range report.Checks {
+		if check.Status != StatusUnverified || check.DiagnosticCode != "catalog_unsupported" {
+			t.Errorf("unexpected cloud catalog evidence %+v", check)
+		}
+	}
+}

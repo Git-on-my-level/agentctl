@@ -169,6 +169,7 @@ func remoteResult(body []byte) (json.RawMessage, *output.Error) {
 }
 
 type remoteReceipt struct {
+	CloudReceipt  *model.CloudReceipt         `json:"cloud_receipt"`
 	RecoveryChain []ids.ExecutionID           `json:"recovery_chain"`
 	Admission     *model.ProviderAdmission    `json:"admission"`
 	DeadlineAt    *time.Time                  `json:"deadline_at"`
@@ -454,6 +455,7 @@ func (a *app) statusRemote(ctx context.Context, renderer output.Renderer, execut
 		return problem
 	}
 	execution.State = receipt.State
+	execution.CloudReceipt = receipt.CloudReceipt
 	execution.RecoveryChain = receipt.RecoveryChain
 	if receipt.Admission != nil {
 		execution.Admission, execution.DeadlineAt = receipt.Admission, receipt.DeadlineAt
@@ -534,6 +536,7 @@ func (a *app) observeRemoteTerminal(ctx context.Context, c common, execution mod
 	next := latest
 	next.State, next.Liveness, next.UpdatedAt, next.TerminalAt = receipt.State, model.LivenessExited, now, &now
 	next.RecoveryChain = receipt.RecoveryChain
+	next.CloudReceipt = receipt.CloudReceipt
 	if receipt.Admission != nil {
 		next.Admission, next.DeadlineAt = receipt.Admission, receipt.DeadlineAt
 	}

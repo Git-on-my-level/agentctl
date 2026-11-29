@@ -201,6 +201,17 @@ when the server advertises `loadSession`; print mode cannot continue. Devin
 steering remains unavailable until a real cancel plus reprompt route is verified.
 Devin ACP verifies the configured model id against the session's `model` option
 before the prompt; a fuzzy native match fails with `acp_config_value_unavailable`.
+Name `codex-cloud`, `claude-cloud`, or `cursor-cloud` explicitly, or
+use a configured cloud pool. Push the GitHub branch first. Use
+`selector.settings.environment` for a Codex or Claude cloud environment
+and `selector.settings.branch` for a Codex or Cursor branch override.
+Codex and Claude `delegate --wait` return the cloud submission receipt.
+After `--detach`, read it using `status` or `await` without `--content`.
+Follow Codex's status and diff actions or Claude's session link. When
+`launch_status=handoff`, call the host's native `CloudAgent` tool with
+the handoff model, repo, branch and original prompt only when launching.
+Deduplicate host calls by request key.
+
 `devin-cloud` is a separate harness, reached only by naming it: it runs a Devin
 cloud session through `devin acp --cloud`, verifies `devin_version` (the configured
 model) and `repos` (the GitHub `origin` of `--cwd`) before the prompt, works from

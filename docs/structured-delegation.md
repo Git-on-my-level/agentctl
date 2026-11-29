@@ -626,3 +626,12 @@ single query. Result extraction requires a successful terminal result and proces
 exit. `continue` drops creation overrides on `--resume`; provider-backed resume
 is not verified and reported degraded. Live steering is unavailable. This native
 adapter does not establish a Multica runtime or change Multica dispatch policy.
+
+## Explicit cloud delegation
+
+Name the cloud harness or a configured pool. The
+[cloud adapters](adapters.md#codex-cloud-claude-cloud-and-cursor-cloud)
+document the native submission receipts and host handoff. For
+`codex-cloud` and `claude-cloud`, `--wait` returns the receipt after the
+local CLI exits and task content remains with the provider. For
+`cursor-cloud`, the parent deduplicates host tool calls by request key.

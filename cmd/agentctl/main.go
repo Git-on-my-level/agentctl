@@ -1679,7 +1679,16 @@ func writeExecutionReported(renderer output.Renderer, e model.Execution, operati
 			actions = append(actions, output.NextAction{Label: label, Argv: argv, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}})
 		}
 	}
-	if e.State.Terminal() && operation != "result" {
+	if e.CloudReceipt != nil {
+		fields = append(fields, output.Field{Name: "session_id", Value: e.CloudReceipt.SessionID})
+		if e.CloudReceipt.SessionURL != "" {
+			fields = append(fields, output.Field{Name: "session_url", Value: e.CloudReceipt.SessionURL})
+		}
+	}
+	if e.Delegation != nil && e.CloudReceipt != nil {
+		actions = append(actions, cloudActions(e.Delegation, e.CloudReceipt)...)
+	}
+	if e.State.Terminal() && operation != "result" && e.CloudReceipt == nil {
 		actions = append(actions, output.NextAction{Label: "Read terminal result", Argv: []string{"agentctl", "result", e.ID.String(), "--output", string(renderer.Mode)}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}})
 	}
 	redacted := e

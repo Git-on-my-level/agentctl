@@ -6,9 +6,11 @@ package delegation
 // Settings are optional service speed and effort constraints. They are not
 // interchangeable; a request may supply either, both, or neither.
 type Settings struct {
-	Speed  string `json:"speed,omitempty"`
-	Effort string `json:"effort,omitempty"`
-	Access string `json:"access,omitempty"`
+	Environment string `json:"environment,omitempty"`
+	Branch      string `json:"branch,omitempty"`
+	Speed       string `json:"speed,omitempty"`
+	Effort      string `json:"effort,omitempty"`
+	Access      string `json:"access,omitempty"`
 	// AutoCompactWindow is a launch setting, not a catalog attribute: it never
 	// selects an entry. Claude Code only; other harnesses refuse it.
 	AutoCompactWindow string `json:"auto_compact_window,omitempty"`

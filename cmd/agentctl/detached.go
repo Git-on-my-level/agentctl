@@ -326,14 +326,18 @@ func writeDetachedPlan(renderer output.Renderer, binding model.DelegationBinding
 		return problem
 	}
 	var document struct {
-		Result map[string]any `json:"result"`
+		Result      map[string]any      `json:"result"`
+		NextActions []output.NextAction `json:"next_actions"`
 	}
 	if err := json.Unmarshal(captured.Bytes(), &document); err != nil {
 		return output.Wrap(output.CodeInternal, "decode detached plan", false, err)
 	}
 	document.Result["lifecycle"] = map[string]any{"owner": "detached_process", "parent_independent": true, "restart_durable": false,
 		"reboot_recovery": false, "collection": "await <id> --content; stops on terminal state or attention", "authority": "native"}
-	if err := renderer.Success(output.Success{Result: document.Result, Lines: []output.Line{{Lead: "delegate.plan", Fields: []output.Field{{Name: "owner", Value: "detached_process"}}}}}); err != nil {
+	if binding.NativePlan.Cloud != nil {
+		document.Result["lifecycle"].(map[string]any)["collection"] = "status <id> or await <id> returns the cloud submission receipt"
+	}
+	if err := renderer.Success(output.Success{Result: document.Result, NextActions: document.NextActions, Lines: []output.Line{{Lead: "delegate.plan", Fields: []output.Field{{Name: "owner", Value: "detached_process"}}}}}); err != nil {
 		return output.Wrap(output.CodeInternal, "write detached plan", false, err)
 	}
 	return nil

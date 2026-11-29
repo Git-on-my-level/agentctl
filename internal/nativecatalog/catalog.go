@@ -77,9 +77,11 @@ var probers = map[string]prober{
 }
 
 var unprobed = map[string]string{
-	"devin-cloud": "reading cloud options opens a remote session",
-	"claude-code": "no reviewed native model catalog",
-	"zcode":       "no reviewed native model catalog",
+	"codex-cloud":  "no reviewed cloud model catalog",
+	"claude-cloud": "no reviewed cloud model catalog",
+	"devin-cloud":  "reading cloud options opens a remote session",
+	"claude-code":  "no reviewed native model catalog",
+	"zcode":        "no reviewed native model catalog",
 }
 
 // CheckEntries probes each harness once and compares every entry with its catalog.
@@ -104,6 +106,12 @@ func CheckEntries(ctx context.Context, entries []Entry, lookPath func(string) (s
 		if entry.Ambiguous {
 			check.Status, check.DiagnosticCode = StatusUnavailable, "ambiguous_executable"
 			check.Diagnostic = "harness aliases configure different executables"
+			report.Checks = append(report.Checks, check)
+			continue
+		}
+		if entry.Harness == "cursor-cloud" {
+			check.Status, check.DiagnosticCode = StatusUnverified, "catalog_unsupported"
+			check.Diagnostic = "model availability belongs to the host CloudAgent tool"
 			report.Checks = append(report.Checks, check)
 			continue
 		}

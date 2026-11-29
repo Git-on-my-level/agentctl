@@ -458,6 +458,7 @@ type Execution struct {
 	SupersededBy         *ids.ExecutionID   `json:"superseded_by"`
 	Promotion            *PromotionLink     `json:"promotion"`
 	TaskContract         *TaskContract      `json:"task_contract,omitempty"`
+	CloudReceipt         *CloudReceipt      `json:"cloud_receipt,omitempty"`
 	Delegation           *DelegationBinding `json:"delegation,omitempty"`
 	TokenUsage           *TokenUsage        `json:"token_usage,omitempty"`
 	RateLimit            *NativeRateLimit   `json:"rate_limit,omitempty"`

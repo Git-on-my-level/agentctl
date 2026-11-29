@@ -115,9 +115,20 @@ type CarryForwardResult struct {
 	Bytes  int    `json:"bytes"`
 }
 
-// DelegationNativePlan is private operational metadata. The store retains it
-// in the immutable idempotency record; normal execution JSON never exposes it.
+// CloudTarget is the repository and branch observed at delegate preflight.
+type CloudTarget struct {
+	Repo   string `json:"repo"`
+	Branch string `json:"branch"`
+}
+
+type CloudReceipt struct {
+	SessionID  string `json:"session_id"`
+	SessionURL string `json:"session_url,omitempty"`
+}
+
+// DelegationNativePlan is private operational metadata retained with the admitted request.
 type DelegationNativePlan struct {
+	Cloud *CloudTarget `json:"cloud,omitempty"`
 	// Env pins reviewed non-secret launcher selectors alongside the argv.
 	Env            []string `json:"env,omitempty"`
 	Argv           []string `json:"argv"`

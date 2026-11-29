@@ -459,3 +459,29 @@ protections forces a rescan; a deletion also invalidates the fast path so a
 backlog continues draining.
 No CLI read runs retention. No separate retention environment switch is used.
 See [retention and cleanup](state-security-and-privacy.md#retention-and-cleanup).
+
+### Cloud delegation settings
+
+List `codex-cloud`, `claude-cloud`, or `cursor-cloud` with a reviewed
+model in `agent_preferences.preferred`. They can also be candidate
+harnesses in `capacity.pools`. Use the exact cloud name or select the
+pool explicitly.
+
+```json
+{
+  "adapters": {
+    "codex-cloud": {"environment": "your-codex-environment-id"},
+    "claude-cloud": {"executable": "/opt/bin/claude", "environment": "ccpool_example"}
+  }
+}
+```
+
+The executable defaults to `codex` or `claude`. Environment IDs are
+optional in agentctl and may be required by installed Codex versions.
+`selector.settings.environment` overrides the adapter setting. Codex
+and Cursor accept `selector.settings.branch` and default to the current
+Git branch. Claude always uses the current branch. Push the branch before
+launch and configure the native provider to access it. Cursor takes its
+repository and branch from the calling host and uses no executable or
+environment override. A model flag records the requested model. Cloud
+model availability and effective model are unverified by agentctl.

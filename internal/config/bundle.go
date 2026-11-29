@@ -45,7 +45,8 @@ type BundleProfile struct {
 }
 
 type BundleAdapter struct {
-	Executable string `json:"executable"`
+	Executable  string `json:"executable,omitempty"`
+	Environment string `json:"environment,omitempty"`
 }
 
 type BundleProvenance struct {
@@ -223,7 +224,7 @@ func (p BundleProfile) profile() Profile {
 	if len(p.Adapters) != 0 {
 		result.Adapters = make(map[string]Adapter, len(p.Adapters))
 		for name, adapter := range p.Adapters {
-			result.Adapters[name] = Adapter{Executable: adapter.Executable}
+			result.Adapters[name] = Adapter{Executable: adapter.Executable, Environment: adapter.Environment}
 		}
 	}
 	return result
