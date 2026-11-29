@@ -15,14 +15,14 @@
     {
       "id": "portable-skill",
       "path": "skills/agentctl-portable/SKILL.md",
-      "sha256": "863b8627254ad0fcc1bf19ecd76babf0e79303b279d5a853ce99c1620b2c1c7e",
+      "sha256": "3a6c8702ebc532b6889badee167c988d83672e1b550a60ddb955af58a8a82e79",
       "install_name": "SKILL.md",
       "kind": "skill"
     },
     {
       "id": "multica-runtime-bundle",
       "path": "distributions/multica/agentctl-portable.bundle.json",
-      "sha256": "16f3693a58e4431fffa87fce9619f9688835870b94d296be475ab6e4a89b3aad",
+      "sha256": "f9db104f4a38381e1f8437a15a48bad8f7355eec7556a458fe06afcc5ea1426f",
       "install_name": "agentctl-portable.bundle.json",
       "kind": "runtime_bundle",
       "harnesses": [

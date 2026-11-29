@@ -9,7 +9,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
@@ -150,21 +149,6 @@ func cloudActions(binding *model.DelegationBinding, receipt *model.CloudReceipt)
 	return []output.NextAction{
 		{Label: "Check Codex Cloud task status", Argv: []string{exe, "cloud", "status", id}, SideEffectClass: output.ReadOnly, Preconditions: []string{}},
 		{Label: "Inspect Codex Cloud task diff", Argv: []string{exe, "cloud", "diff", id}, SideEffectClass: output.ReadOnly, Preconditions: []string{}},
-		{Label: "Apply the reviewed diff in the target checkout after the Codex Cloud task completes", Argv: []string{exe, "cloud", "apply", id}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}},
+		{Label: "Apply the Codex Cloud diff in the target checkout", Argv: []string{exe, "cloud", "apply", id}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"Codex Cloud task completed", "task diff reviewed"}},
 	}
-}
-
-func cloudAdapterEnvironment(profile config.Profile, harness string) (string, *output.Error) {
-	var environment string
-	for name, item := range profile.Adapters {
-		canonical, _ := launchrecipe.CanonicalHarness(name)
-		if canonical != harness || item.Environment == "" {
-			continue
-		}
-		if environment != "" && environment != item.Environment {
-			return "", delegateError(output.CodeAmbiguousReference, "delegate_ambiguous_environment", "harness entries configure different cloud environments")
-		}
-		environment = item.Environment
-	}
-	return environment, nil
 }

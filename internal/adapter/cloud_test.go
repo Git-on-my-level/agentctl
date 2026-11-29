@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestCloudLaunchReceiptUsesExitStatus(t *testing.T) {
@@ -30,5 +31,43 @@ func TestCloudLaunchReceiptUsesExitStatus(t *testing.T) {
 				t.Fatalf("result: %+v", got.Result)
 			}
 		})
+	}
+}
+
+func TestCloudResultWaitsForLauncherExitAfterStdoutCloses(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "launcher")
+	script := "#!/bin/sh\nprintf '%s\\n' 'Created task task_fixture'\nexec 1>&-\nwhile [ ! -f release ]; do sleep 0.01; done\n"
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a := NewCodexCloud().(*cloudAdapter)
+	launch, err := a.Launch(ctx, LaunchRequest{Argv: []string{bin, "cloud", "exec", "--env", "fixture", "task"}, Cwd: dir, StartOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := a.recordFor(launch.Session.Ref)
+	for {
+		record.mu.Lock()
+		drained := record.cloudSubmission != nil || record.result != nil
+		record.mu.Unlock()
+		if drained {
+			break
+		}
+		if err := waitPoll(ctx, time.Millisecond); err != nil {
+			t.Fatal("stdout was not drained:", err)
+		}
+	}
+	req := ResultRequest{Ref: launch.Session.Ref}
+	if got, err := a.Result(ctx, req); err != nil || got.State != StateRunning || got.Success {
+		t.Fatalf("result before launcher exit: %+v, %v", got, err)
+	}
+	if err := a.Cancel(ctx, CancelRequest{Ref: launch.Session.Ref, Signal: "kill"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.Result(ctx, req); err != nil || got.State != StateCancelled || got.Success || got.Data["session_id"] != "task_fixture" {
+		t.Fatalf("result after cancellation: %+v, %v", got, err)
 	}
 }

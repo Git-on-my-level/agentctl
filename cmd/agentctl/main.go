@@ -130,21 +130,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 	}
 	if invocationAllowsAutomaticMaintenance(rest) {
 		defer a.resumePendingUpdate(commonArgs)
-	}
-	internalUpdateWorker := len(rest) > 0 && rest[0] == "_update-worker"
-	updateCommand := len(rest) > 0 && rest[0] == "update"
-	skillsCommand := len(rest) > 0 && rest[0] == "skills"
-	if a.updateNotice != nil && !internalUpdateWorker && !updateCommand && !skillsCommand && invocationAllowsAutomaticMaintenance(rest) {
-		if warning := a.updateNotice(ctx, version, commonArgs); warning != nil {
-			renderer = renderer.WithWarnings(*warning)
-		}
-	}
-	if invocationAllowsAutomaticMaintenance(rest) {
-		if settings, ok := a.anxSettings(commonArgs); ok && settings.Mode != "off" {
-			if _, present, err := anxrun.OpenSpoolIfPresent(settings.SpoolDir); err == nil && present {
-				a.scheduleANXFlush(commonArgs)
-			}
-		}
+		renderer = a.startAutomaticMaintenance(ctx, renderer, commonArgs)
 	}
 	if len(rest) == 0 {
 		return a.help(renderer, "")
@@ -271,6 +257,20 @@ func (a *app) run(ctx context.Context, args []string) int {
 	return 0
 }
 
+func (a *app) startAutomaticMaintenance(ctx context.Context, renderer output.Renderer, c common) output.Renderer {
+	if a.updateNotice != nil {
+		if warning := a.updateNotice(ctx, version, c); warning != nil {
+			renderer = renderer.WithWarnings(*warning)
+		}
+	}
+	if settings, ok := a.anxSettings(c); ok && settings.Mode != "off" {
+		if _, present, err := anxrun.OpenSpoolIfPresent(settings.SpoolDir); err == nil && present {
+			a.scheduleANXFlush(c)
+		}
+	}
+	return renderer
+}
+
 // Automatic release and managed-skill maintenance is separately authorized by
 // operator policy, but it still must not make a command advertised as read-only
 // perform hidden network or filesystem writes. Run it only alongside commands
@@ -286,7 +286,7 @@ func invocationAllowsAutomaticMaintenance(args []string) bool {
 		}
 	}
 	switch args[0] {
-	case "run", "fanout", "promote", "dispatch", "delegate", "continue":
+	case "run", "fanout", "promote", "dispatch", "continue":
 		return true
 	default:
 		return false

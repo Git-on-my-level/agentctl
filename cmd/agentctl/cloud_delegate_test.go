@@ -1,16 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
+	"github.com/Git-on-my-level/agentctl/internal/output"
 	"github.com/Git-on-my-level/agentctl/internal/store"
 )
 
@@ -66,14 +69,7 @@ printf '%s\n' 'Created task task_e_fixture: https://chatgpt.com/codex/cloud/task
 	if code != 0 || !strings.Contains(out, `"session_id":"task_e_fixture"`) || strings.Contains(out, "PRIVATE PROMPT") {
 		t.Fatalf("wait %d %s", code, out)
 	}
-	for _, action := range []string{"status", "diff", "apply"} {
-		if !strings.Contains(out, `"cloud","`+action+`","task_e_fixture"`) {
-			t.Errorf("missing %s action: %s", action, out)
-		}
-	}
-	if strings.Count(out, `"preconditions":[]`) != 3 {
-		t.Errorf("missing empty action preconditions: %s", out)
-	}
+	assertCloudActions(t, out, "task_e_fixture")
 	id, err := ids.ParseExecutionID(resultID(t, out))
 	if err != nil {
 		t.Fatal(err)
@@ -87,11 +83,34 @@ printf '%s\n' 'Created task task_e_fixture: https://chatgpt.com/codex/cloud/task
 	if err != nil || execution.Workspace != nil || execution.CloudReceipt == nil || execution.CloudReceipt.SessionID != "task_e_fixture" {
 		t.Fatalf("cloud execution = %+v, error = %v", execution, err)
 	}
+	if string(execution.Delegation.Requested) != `{"harness":"codex-cloud","model":"fixture-model"}` {
+		t.Fatalf("rollback decoder would see new selector fields: %s", execution.Delegation.Requested)
+	}
+	frozen := execution.Delegation.NativePlan
+	if frozen.Cloud.Branch != "review/one" || !slices.Contains(frozen.Argv, "override-env") {
+		t.Fatalf("launch overrides were not frozen: %+v", frozen)
+	}
+	for _, flags := range [][]string{{"--content"}, {"--require-result-source", "native_result"}, {"--min-result-bytes", "0"}} {
+		code, out := f.invoke("PRIVATE PROMPT", append([]string{"--wait"}, flags...)...)
+		if code == 0 || !strings.Contains(out, "delegate_cloud_content_unavailable") {
+			t.Fatalf("replay with %v: %d %s", flags, code, out)
+		}
+	}
 	code, replay := f.invoke("PRIVATE PROMPT", "--wait")
 	launches, err := os.ReadFile(f.count)
 	if code != 0 || !strings.Contains(replay, `"reused":true`) || err != nil || string(launches) != "launch\n" {
 		t.Fatalf("replay %d %s, launches %q (%v)", code, replay, launches, err)
 	}
+	for _, settings := range []string{
+		`{"environment":"different","branch":"review/one"}`,
+		`{"environment":"override-env","branch":"review/two"}`,
+	} {
+		f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":`+settings+`}`)
+		if code, out := f.invoke("PRIVATE PROMPT", "--wait"); code == 0 || !strings.Contains(out, `"code":"conflict"`) {
+			t.Fatalf("changed overrides matched the old request: %d %s", code, out)
+		}
+	}
+
 }
 
 func TestCodexCloudPreflightRequiresEnvironment(t *testing.T) {
@@ -182,6 +201,87 @@ func TestCloudDelegationRejectsInvalidTargets(t *testing.T) {
 		f.selectRequest(t, tc.selector)
 		if code, out := f.invoke("task"); code == 0 || !strings.Contains(out, tc.diagnostic) {
 			t.Errorf("selector %s returned %d: %s", tc.selector, code, out)
+		}
+	}
+}
+
+func assertCloudActions(t *testing.T, raw, id string) {
+	t.Helper()
+	var doc output.SuccessDocument
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"status": {},
+		"diff":   {},
+		"apply":  {"Codex Cloud task completed", "task diff reviewed"},
+	}
+	for _, action := range doc.NextActions {
+		if len(action.Argv) != 4 || action.Argv[1] != "cloud" {
+			continue
+		}
+		command := action.Argv[2]
+		conditions, ok := want[command]
+		if !ok || action.Argv[3] != id || action.Preconditions == nil || !slices.Equal(action.Preconditions, conditions) || action.Mutates != (command == "apply") {
+			t.Fatalf("unexpected cloud action: %+v", action)
+		}
+		delete(want, command)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing cloud actions %v: %s", want, raw)
+	}
+}
+
+func TestCloudDelegateMaintenanceOnlyRunsForLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		harness, selector string
+		pool, maintenance bool
+	}{
+		{"cursor-cloud", `{"pool":"cloud"}`, true, false},
+		{"cursor-cloud", `{"harness":"cursor-cloud","model":"fixture-model"}`, false, false},
+		{"codex-cloud", `{"harness":"codex-cloud","model":"fixture-model"}`, false, true},
+	} {
+		t.Run(tc.selector, func(t *testing.T) {
+			f := cloudFixture(t, tc.harness, "git@github.com:owner/project", "echo 'Created task task_fixture'", tc.pool)
+			f.selectRequest(t, tc.selector)
+			var stdout, stderr bytes.Buffer
+			a := testApp(&stdout, &stderr)
+			a.stdin = strings.NewReader("task")
+			calls := 0
+			a.updateNotice = func(context.Context, string, common) *output.Warning {
+				calls++
+				return nil
+			}
+			code := a.run(context.Background(), []string{"--config", f.config, "--journal", f.journal, "delegate", "--cwd", f.root, "--request-file", f.request, "--prompt-stdin"})
+			if code != 0 || (calls == 1) != tc.maintenance || calls > 1 {
+				t.Fatalf("exit=%d maintenance=%d: %s", code, calls, stdout.String())
+			}
+		})
+	}
+}
+
+func TestConfigSetProfileCodexCloudEnvironment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	for _, step := range []struct {
+		args []string
+		want config.Adapter
+	}{
+		{[]string{"--adapter", "codex-cloud=/first/codex", "--environment", "env-1"}, config.Adapter{Executable: "/first/codex", Environment: "env-1"}},
+		{[]string{"--adapter", "codex-cloud=/second/codex", "--replace"}, config.Adapter{Executable: "/second/codex", Environment: "env-1"}},
+		{[]string{"--replace", "--environment", "env-2"}, config.Adapter{Executable: "/second/codex", Environment: "env-2"}},
+	} {
+		var stdout, stderr bytes.Buffer
+		a := testApp(&stdout, &stderr)
+		args := append([]string{"--config", path, "config", "set-profile", "--name", "cloud"}, step.args...)
+		if code := a.run(context.Background(), args); code != 0 {
+			t.Fatalf("exit %d: %s", code, stdout.String())
+		}
+		cfg, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Profiles["cloud"].Adapters["codex-cloud"]; got != step.want {
+			t.Fatalf("adapter=%+v want %+v", got, step.want)
 		}
 	}
 }

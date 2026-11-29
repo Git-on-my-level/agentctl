@@ -285,14 +285,45 @@ func (a *app) delegateRemote(ctx context.Context, renderer output.Renderer, c co
 		return stage.problem(delegateError(output.CodeRemoteFailure, "delegate_remote_receipt_invalid", "remote staging directory is invalid"))
 	}
 	staged := shellQuote(dir + "/request.json")
+	// Authorized routes are checked again during admission because the pool
+	// can change between the route check and launch.
 	args := append(remoteLaunchFlags(opts), "--authority", "native", "--journal-busy-budget", c.journalBusyBudget.String())
-	command := "cd " + shellQuote(opts.cwd) + " && " + launch + " --request-file " + staged + " " + remoteCommand(args...)
-	// Let agentctl classify a missing cwd rather than allowing shell cd to hide it.
-	command = "if [ -d " + shellQuote(opts.cwd) + " ]; then " + command + "; else " + launch + " --request-file " + staged + " " + remoteCommand(args...) + "; fi"
-	// Preserve the launch's status while cleaning up on success, failure, or plan.
+	if request.Selector.Pool != "" || opts.needsResultContent() {
+		args = append(args, "--ssh-forwarded")
+	}
+	if opts.needsResultContent() {
+		args = append(args, "--ssh-require-content")
+	}
+	command := func(flags []string) string {
+		invoke := launch + " --request-file " + staged + " " + remoteCommand(flags...)
+		// Let agentctl classify a missing cwd instead of masking it with cd.
+		quotedCWD := shellQuote(opts.cwd)
+		return "if [ -d " + quotedCWD + " ]; then cd " + quotedCWD + " && " + invoke + "; else " + invoke + "; fi"
+	}
 	cleanup := "rm -f -- " + staged + "; rmdir -- " + shellQuote(dir)
-	command = "trap " + shellQuote(cleanup) + " 0; " + command
-	body, problem := sshStep(ctx, destination, command, prompt)
+	trap := "trap " + shellQuote(cleanup) + " 0; "
+	if request.Selector.Pool != "" && len(replay) == 0 {
+		check := append(append([]string(nil), args...), "--ssh-check-route")
+		if !opts.plan {
+			check = append(check, "--plan")
+		}
+		// Keep the staged request on success for launch, and remove it on failure.
+		route, problem := sshStep(ctx, destination, trap+command(check)+" && trap - 0", []byte("SSH route check"))
+		if problem != nil {
+			return problem
+		}
+		raw, problem := route.result()
+		if problem != nil {
+			return problem
+		}
+		var result struct {
+			Checked bool `json:"route_checked"`
+		}
+		if json.Unmarshal(raw, &result) != nil || !result.Checked {
+			return route.problem(delegateError(output.CodeRemoteFailure, "delegate_remote_receipt_invalid", "remote route check receipt is invalid"))
+		}
+	}
+	body, problem := sshStep(ctx, destination, trap+command(args), prompt)
 	if problem != nil {
 		return problem
 	}
@@ -310,6 +341,8 @@ func (a *app) delegateRemote(ctx context.Context, renderer output.Renderer, c co
 		}
 		return a.collectDelegation(ctx, renderer, c, replay[0], opts, true)
 	}
+	defer a.resumePendingUpdate(c)
+	renderer = a.startAutomaticMaintenance(ctx, renderer, c)
 	return a.recordRemote(ctx, renderer, c, host, destination, request.Selector, request.RequestKey, body, opts, mutation, nil)
 }
 

@@ -61,3 +61,17 @@ func TestLaunchRecipesDoNotInventPermissionSupport(t *testing.T) {
 		t.Fatalf("empty catalog misreported: %#v", got)
 	}
 }
+
+func TestCheckLaunchRecipesCodexCloudEnvironment(t *testing.T) {
+	p := Profile{
+		AgentPreferences: &AgentPreferences{Preferred: []AgentPreference{{Agent: "codex-cloud", Model: "fixture"}}},
+		Adapters:         map[string]Adapter{"CODEX-CLOUD": {Environment: "env-1"}},
+	}
+	if report := CheckLaunchRecipes(p); !report.Compatible {
+		t.Fatalf("configured cloud environment rejected: %+v", report)
+	}
+	p.Adapters["codex-cloud"] = Adapter{Environment: "env-2"}
+	if report := CheckLaunchRecipes(p); report.Compatible || report.Checks[0].DiagnosticCode != "ambiguous_environment" {
+		t.Fatalf("conflicting cloud environments accepted: %+v", report)
+	}
+}

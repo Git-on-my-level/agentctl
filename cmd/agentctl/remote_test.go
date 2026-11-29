@@ -56,6 +56,7 @@ while [ "$1" = -o ]; do shift 2; done
 if [ -f fail ]; then cat diagnostic >&2; cat fail-output; exit "$(cat fail)"; fi
 case "$3" in
  umask*) TMPDIR="$PWD" /bin/sh -c "$3" ;;
+ *"'--ssh-check-route'"*) cat >/dev/null; echo '{"ok":true,"schema_version":1,"result":{"route_checked":true}}' ;;
  *"'delegate'"*)
   printf '%s' "$3" > launch-command
   cat > delegated-prompt
@@ -1438,5 +1439,104 @@ func TestAwaitAnyJournalTimeoutOverridesOldProbeError(t *testing.T) {
 	}
 	if waitCode != 9 || !strings.Contains(waitOut, "while the journal was busy") || strings.Contains(waitOut, "await_any_remote_probe_failed") {
 		t.Fatalf("old probe error masked current journal timeout: %d %s", waitCode, waitOut)
+	}
+}
+
+// The fake SSH transport executes the destination's delegate command using
+// this test executable as agentctl, with its own profile and journal.
+func TestSSHDelegateReceiver(t *testing.T) {
+	if os.Getenv("AGENTCTL_TEST_SSH_RECEIVER") == "" {
+		return
+	}
+	for i, arg := range os.Args {
+		if arg == "--" {
+			var stdout, stderr bytes.Buffer
+			a := testApp(&stdout, &stderr)
+			a.stdin = os.Stdin
+			args := []string{"--config", os.Getenv("AGENTCTL_TEST_SSH_CONFIG"), "--journal", os.Getenv("AGENTCTL_TEST_SSH_JOURNAL")}
+			code := a.run(context.Background(), append(args, os.Args[i+1:]...))
+			_, _ = stdout.WriteTo(os.Stdout)
+			_, _ = stderr.WriteTo(os.Stderr)
+			_ = os.RemoveAll(os.Getenv("AGENTCTL_STATE_HOME"))
+			os.Exit(code)
+		}
+	}
+	t.Fatal("missing destination CLI arguments")
+}
+
+func TestSSHDelegateRejectsCloudRoutesBeforeSubmission(t *testing.T) {
+	for _, harness := range []string{"cursor-cloud", "codex-cloud"} {
+		t.Run(harness, func(t *testing.T) {
+			sender := newRemoteFixture(t)
+			receiver := cloudFixture(t, harness, "git@github.com:owner/project", "exit 5", true)
+			cfg, err := config.Load(receiver.config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile := cfg.Profiles["test"]
+			profile.Route = &config.Route{ThisHost: "other-workstation", Hosts: map[string]string{"remote": "other-workstation"}}
+			cfg.Profiles["test"] = profile
+			if err := config.Save(receiver.config, cfg, true); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AGENTCTL_TEST_SSH_RECEIVER", "1")
+			t.Setenv("AGENTCTL_TEST_SSH_CONFIG", receiver.config)
+			t.Setenv("AGENTCTL_TEST_SSH_JOURNAL", receiver.journal)
+			binary, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			shim := "#!/bin/sh\ntee -a " + shellQuote(filepath.Join(sender.root, "received-prompts")) +
+				" | " + shellQuote(binary) + " -test.run '^TestSSHDelegateReceiver$' -- \"$@\"\n"
+			if err := os.WriteFile(filepath.Join(sender.root, "agentctl"), []byte(shim), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", sender.root+string(os.PathListSeparator)+os.Getenv("PATH"))
+			ssh := "#!/bin/sh\nwhile [ \"$1\" = -o ]; do shift 2; done\nTMPDIR=" + shellQuote(sender.root) + " exec /bin/sh -c \"$3\"\n"
+			if err := os.WriteFile(os.Getenv("AGENTCTL_SSH"), []byte(ssh), 0700); err != nil {
+				t.Fatal(err)
+			}
+			var flags [][]string
+			diagnostic := "delegate_cloud_content_unavailable"
+			if harness == "cursor-cloud" {
+				diagnostic = "delegate_cloud_host_unavailable"
+				flags = [][]string{nil, {"--plan"}}
+			} else {
+				flags = [][]string{{"--wait", "--content"}, {"--wait", "--require-result-source", "native_result"}, {"--wait", "--min-result-bytes", "1"}}
+			}
+			for _, selector := range []string{`"harness":"` + harness + `","model":"fixture-model"`, `"pool":"cloud"`} {
+				sender.selectRequest(t, "{"+selector+`,"host":"remote"}`)
+				for _, args := range flags {
+					code, out := sender.invoke("private task text", args...)
+					if code == 0 || !strings.Contains(out, diagnostic) {
+						t.Fatalf("%s %v: %d %s", selector, args, code, out)
+					}
+				}
+			}
+			prompts := string(mustRead(t, filepath.Join(sender.root, "received-prompts")))
+			if prompts == "" || strings.Contains(prompts, "private task text") {
+				t.Fatalf("unexpected forwarded prompts: %q", prompts)
+			}
+			for _, path := range []string{sender.journal, receiver.journal, receiver.count} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatalf("rejected route touched %s: %v", path, err)
+				}
+			}
+			if harness == "codex-cloud" {
+				for _, args := range [][]string{{"init", "--quiet", "-b", "fixture/main"}, {"remote", "add", "origin", "git@github.com:owner/project"}} {
+					if out, err := exec.Command("git", append([]string{"-C", sender.root}, args...)...).CombinedOutput(); err != nil {
+						t.Fatalf("git %v: %v %s", args, err, out)
+					}
+				}
+				code, out := sender.invoke("valid plan prompt", "--plan")
+				if code != 0 || !strings.Contains(out, `"harness":"codex-cloud"`) {
+					t.Fatalf("allowed pool plan: %d %s", code, out)
+				}
+			}
+			if staged, err := filepath.Glob(filepath.Join(sender.root, "agentctl-delegate.*")); err != nil || len(staged) != 0 {
+				t.Fatalf("staged requests remain: %v, %v", staged, err)
+			}
+
+		})
 	}
 }

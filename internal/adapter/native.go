@@ -105,6 +105,7 @@ type processRecord struct {
 	observations     []parsedObservation
 	events           []Event
 	result           *Result
+	cloudSubmission  *Result
 	finalContent     string
 	acp              *acpSession
 	sawDevinPrint    bool
@@ -764,6 +765,10 @@ func (p *processRecord) finish(err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.waitErr = err
+	if p.cloudSubmission != nil {
+		p.result = p.cloudSubmission
+		p.cloudSubmission = nil
+	}
 	if p.exitCode == nil {
 		code := 0
 		if err != nil {
@@ -1588,7 +1593,7 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 		if parser, cloud := record.parser.(cloudReceiptParser); cloud {
 			// Defer publishing the submission outcome until the CLI has exited.
 			record.mu.Lock()
-			record.result = record.resultFromObservation(parser.Parse(document, false))
+			record.cloudSubmission = record.resultFromObservation(parser.Parse(document, false))
 			record.mu.Unlock()
 		} else {
 			record.ingest(document, false)

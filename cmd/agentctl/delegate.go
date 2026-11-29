@@ -37,6 +37,8 @@ type delegateOptions struct {
 	requestFile, promptFile, cwd, authority string
 	promptStdin, plan, wait, contentOnly    bool
 	detach                                  bool
+	sshForwarded, sshRequiresContent        bool
+	sshCheckRoute, minBytesSet              bool
 	timeout                                 time.Duration
 	labels                                  []string
 	requireSource                           string
@@ -53,6 +55,12 @@ func parseDelegate(args []string) (delegateOptions, *output.Error) {
 		}
 		seen[flag] = true
 		switch flag {
+		case "--ssh-forwarded":
+			opts.sshForwarded = true
+		case "--ssh-check-route":
+			opts.sshCheckRoute = true
+		case "--ssh-require-content":
+			opts.sshRequiresContent = true
 		case "--detach":
 			opts.detach = true
 		case "--plan":
@@ -107,7 +115,7 @@ func parseDelegate(args []string) (delegateOptions, *output.Error) {
 				if err != nil || n < 0 || n > 1<<20 {
 					return opts, delegateError(output.CodeUsage, "delegate_invalid_result_bound", "minimum result bytes must be between 0 and 1048576")
 				}
-				opts.minBytes = n
+				opts.minBytes, opts.minBytesSet = n, true
 			}
 		default:
 			return opts, delegateError(output.CodeUsage, "delegate_unknown_flag", "unknown delegate flag").WithDetail("flag", flag)
@@ -115,6 +123,9 @@ func parseDelegate(args []string) (delegateOptions, *output.Error) {
 	}
 	if opts.requestFile == "" || boolCount(opts.promptFile != "", opts.promptStdin) != 1 {
 		return opts, delegateError(output.CodeUsage, "delegate_input_required", "delegate requires --request-file and exactly one of --prompt-file or --prompt-stdin")
+	}
+	if (opts.sshRequiresContent || opts.sshCheckRoute) && !opts.sshForwarded || opts.sshCheckRoute && !opts.plan {
+		return opts, delegateError(output.CodeUsage, "delegate_invalid_transport", "SSH routing checks require forwarded delegation; route-only checks require --plan")
 	}
 	if opts.authority != "auto" && opts.authority != "native" && opts.authority != "multica" {
 		return opts, delegateError(output.CodeUsage, "delegate_invalid_authority", "authority must be auto, native, or multica")
@@ -374,13 +385,20 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		return output.Wrap(output.CodeInternal, "digest delegate key", false, err)
 	}
 	mutation := contracts.MutationKey{Scope: "execution:delegate", Key: key, InputDigest: inputDigest}
-	previous, found, problem := a.findDelegation(ctx, c, mutation)
-	if problem != nil {
-		return problem
+	var previous model.Execution
+	var found bool
+	if !opts.sshCheckRoute {
+		previous, found, problem = a.findDelegation(ctx, c, mutation)
+		if problem != nil {
+			return problem
+		}
 	}
 	if found {
 		if previous.Delegation == nil {
 			return delegateError(output.CodeInternal, "delegate_binding_missing", "delegated execution is missing its resolution binding").WithDetail("execution_id", previous.ID.String())
+		}
+		if problem := validateDelegateRoute(previous.Delegation.Resolved.Harness, opts); problem != nil {
+			return problem
 		}
 		if opts.plan {
 			return writeDelegatePlan(renderer, *previous.Delegation, nil, previous.ID.String(), previous)
@@ -396,6 +414,9 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	// Admission can race our first read. A local preflight failure must not
 	// hide work another caller already reserved under this same semantic key.
 	recoverAdmission := func(original *output.Error) *output.Error {
+		if opts.sshCheckRoute {
+			return original
+		}
 		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		previous, found, lookupProblem := a.findDelegation(lookupCtx, c, mutation)
@@ -407,6 +428,9 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		}
 		if previous.Delegation == nil {
 			return delegateExecutionError(output.CodeInternal, "delegated execution has no resolution binding", previous)
+		}
+		if problem := validateDelegateRoute(previous.Delegation.Resolved.Harness, opts); problem != nil {
+			return problem
 		}
 		if opts.plan {
 			return writeDelegatePlan(renderer, *previous.Delegation, nil, previous.ID.String(), previous)
@@ -421,8 +445,14 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		return recoverAdmission(multicaDelegationUnavailable(host))
 	}
 	if !local {
-		if harness, _ := launchrecipe.CanonicalHarness(request.Selector.Harness); harness == "cursor-cloud" {
-			return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_host_unavailable", "cursor-cloud handoff must run on the calling host")
+		if opts.sshForwarded {
+			return delegateError(output.CodeCapabilityUnavailable, "delegate_remote_host_mismatch", "forwarded delegation must resolve to the destination host")
+		}
+		harness, _ := launchrecipe.CanonicalHarness(request.Selector.Harness)
+		remoteOpts := opts
+		remoteOpts.sshForwarded = true
+		if problem := validateDelegateRoute(harness, remoteOpts); problem != nil {
+			return problem
 		}
 		return a.delegateRemote(ctx, renderer, c, profile, host, request, requestBody, prompt.Bytes, opts, mutation)
 	}
@@ -477,6 +507,15 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		return recoverAdmission(multicaDelegationUnavailable(host))
 	}
 	selected := resolution.Resolved
+	if problem := validateDelegateRoute(selected.Harness, opts); problem != nil {
+		return recoverAdmission(problem)
+	}
+	if opts.sshCheckRoute {
+		if err := renderer.Success(output.Success{Result: map[string]bool{"route_checked": true}}); err != nil {
+			return output.Wrap(output.CodeInternal, "write SSH route check", false, err)
+		}
+		return nil
+	}
 	trust := profile.Delegation != nil && profile.Delegation.CursorWorkspaceTrust
 	codingGrant := profile.Delegation != nil && profile.Delegation.UnattendedCodingPermissions
 	access, autoCompactWindow, environment, branch := "", "", "", ""
@@ -503,13 +542,10 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		if !cloudPromptValid(prompt.Bytes) {
 			return recoverAdmission(delegateError(output.CodeUsage, "delegate_invalid_cloud_prompt", "cloud prompt must be valid UTF-8 without NUL bytes"))
 		}
-		if opts.contentOnly || opts.requireSource != "" || opts.minBytes != 0 {
-			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_content_unavailable", "cloud delegation returns a submission receipt or handoff; collect task content from the provider"))
-		}
 		if cloudCLI && environment == "" {
-			environment, problem = cloudAdapterEnvironment(profile, selected.Harness)
-			if problem != nil {
-				return recoverAdmission(problem)
+			environment, err = config.CloudAdapterEnvironment(profile, selected.Harness)
+			if err != nil {
+				return recoverAdmission(delegateError(output.CodeAmbiguousReference, "delegate_ambiguous_environment", err.Error()))
 			}
 			if environment == "" {
 				return recoverAdmission(delegateError(output.CodeUsage, "delegate_cloud_environment_required", "codex-cloud requires an environment ID for --env. Set selector.settings.environment or adapters.codex-cloud.environment."))
@@ -567,6 +603,10 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	if handoff {
 		binding.NativePlan = nil
 		return writeCursorCloudHandoff(renderer, *binding, *cloud, prompt, opts)
+	}
+	if !opts.plan {
+		defer a.resumePendingUpdate(c)
+		renderer = a.startAutomaticMaintenance(ctx, renderer, c)
 	}
 	prompt.Delivery = recipe.PromptDelivery
 	admissionReused := false
@@ -651,16 +691,19 @@ func canonicalDelegateSelector(in delegation.Selector) delegation.Selector {
 	return in
 }
 
-// journalSelector drops auto_compact_window from the journaled request. An older
-// binary decodes that record strictly and would read the execution as corrupt,
-// so a rollback must not strand it. The applied value stays in resolved settings,
-// and the request digest still covers the original.
+// Older binaries strictly decode the journaled selector. Keep launch settings
+// introduced after that decoder in the request digest and frozen launch plan.
 func journalSelector(selector delegation.Selector) delegation.Selector {
-	if selector.Settings == nil || selector.Settings.AutoCompactWindow == "" {
+	if selector.Settings == nil {
 		return selector
 	}
 	settings := *selector.Settings
+	if settings.AutoCompactWindow == "" && settings.Environment == "" && settings.Branch == "" {
+		return selector
+	}
 	settings.AutoCompactWindow = ""
+	settings.Environment = ""
+	settings.Branch = ""
 	selector.Settings = &settings
 	if settings == (delegation.Settings{}) {
 		selector.Settings = nil
@@ -770,7 +813,24 @@ func writeDelegatePlan(renderer output.Renderer, binding model.DelegationBinding
 	return nil
 }
 
+func (opts delegateOptions) needsResultContent() bool {
+	return opts.contentOnly || opts.requireSource != "" || opts.minBytesSet || opts.minBytes != 0 || opts.sshRequiresContent
+}
+
+func validateDelegateRoute(harness string, opts delegateOptions) *output.Error {
+	if harness == "cursor-cloud" && opts.sshForwarded {
+		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_host_unavailable", "cursor-cloud handoff must run on the calling host")
+	}
+	if (launchrecipe.SupportsCloudEnvironment(harness) || harness == "cursor-cloud") && opts.needsResultContent() {
+		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_content_unavailable", "cloud delegation returns a submission receipt or handoff; collect task content from the provider")
+	}
+	return nil
+}
+
 func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c common, execution model.Execution, opts delegateOptions, reused bool) (problem *output.Error) {
+	if problem := validateDelegateRoute(execution.Adapter, opts); problem != nil {
+		return problem.WithDetail("execution_id", execution.ID.String())
+	}
 	var closeWaiter func()
 	var waiterID ids.ExecutionID
 	physical := execution.ID

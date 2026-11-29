@@ -207,7 +207,10 @@ Supply the ID through `selector.settings.environment` or the configured
 `adapters.codex-cloud.environment` default. Use `selector.settings.branch`
 for a Codex or Cursor branch override. Codex Cloud `delegate --wait` returns
 the submission receipt. After `--detach`, read it using `status` or `await`
-without `--content`. Follow the Codex Cloud status and diff actions. When
+without `--content`. Content flags and result assertions are unavailable for
+these cloud routes, including on replay. Follow the Codex Cloud status and diff
+actions and check the apply action’s `preconditions`. Cursor Cloud handoff runs
+on the calling host, including when selected by a pool. When
 `launch_status=handoff`, call the host native CloudAgent tool with the
 handoff model, repo, branch and original prompt only when launching.
 Deduplicate host calls by request key.

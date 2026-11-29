@@ -444,9 +444,10 @@ func TestDetachedLifecycleThroughBuiltBinary(t *testing.T) {
 		launch.Env = append(os.Environ(), "AGENTCTL_UPDATE_MODE=off")
 		launch.Stdin = strings.NewReader("private cloud task")
 		out, err := launch.CombinedOutput()
-		if err != nil || strings.Count(string(out), `"preconditions":[]`) != 4 {
+		if err != nil {
 			t.Fatalf("cloud admission: %v %s", err, out)
 		}
+		assertCloudActions(t, string(out), "<task-id>")
 		id := resultID(t, string(out))
 		code, owners := f.command(t, "", "workspace", "owners", "--path", f.root)
 		if code != 0 || strings.Contains(owners, id) || !strings.Contains(owners, `"evidence_complete":true`) {
