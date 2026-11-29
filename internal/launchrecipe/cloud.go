@@ -9,7 +9,7 @@ import (
 var cloudEnvironmentPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$`)
 
 func SupportsCloudEnvironment(harness string) bool {
-	return harness == "codex-cloud" || harness == "claude-cloud"
+	return harness == "codex-cloud"
 }
 
 func ValidCloudEnvironment(environment string) bool {
@@ -51,23 +51,10 @@ func buildCloud(in Input, harness, model, speed, effort string) (Recipe, error) 
 	if err != nil {
 		return Recipe{}, err
 	}
-	var argv []string
-	switch harness {
-	case "codex-cloud":
-		argv = []string{exe, "cloud", "exec"}
-		if in.Environment != "" {
-			argv = append(argv, "--env", in.Environment)
-		}
-		if in.Branch != "" {
-			argv = append(argv, "--branch", in.Branch)
-		}
-		argv = append(argv, "-c", "model="+strconv.Quote(model), "--")
-	case "claude-cloud":
-		argv = []string{exe, "--cloud"}
-		if in.Environment != "" {
-			argv = append(argv, "--environment", in.Environment)
-		}
-		argv = append(argv, "--model", model)
+	argv := []string{exe, "cloud", "exec", "--env", in.Environment}
+	if in.Branch != "" {
+		argv = append(argv, "--branch", in.Branch)
 	}
+	argv = append(argv, "-c", "model="+strconv.Quote(model), "--")
 	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryArgv}, nil
 }

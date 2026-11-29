@@ -71,7 +71,7 @@
         "admission": {"$ref": "#/$defs/admission"},
         "adapters": {
           "type": "object",
-          "patternProperties": {"^(?:[Cc][Oo][Dd][Ee][Xx]|[Cc][Ll][Aa][Uu][Dd][Ee])-[Cc][Ll][Oo][Uu][Dd]$": {"$ref": "#/$defs/cloud_adapter"}},
+          "patternProperties": {"^[Cc][Oo][Dd][Ee][Xx]-[Cc][Ll][Oo][Uu][Dd]$": {"$ref": "#/$defs/cloud_adapter"}},
           "additionalProperties": { "$ref": "#/$defs/adapter" }
         },
         "multica": { "$ref": "#/$defs/multica" },
@@ -123,6 +123,7 @@
     },
     "cloud_adapter": {
       "type": "object", "additionalProperties": false,
+      "required": ["environment"],
       "properties": {
         "executable": {"type": "string", "minLength": 1},
         "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$"}

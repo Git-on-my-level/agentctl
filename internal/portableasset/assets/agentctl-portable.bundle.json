@@ -6,7 +6,7 @@
   "skill": {
     "path": "agentctl-portable/SKILL.md",
     "source": "skills/agentctl-portable/SKILL.md",
-    "sha256": "6b0ee00c430a5d95d5bc223d50380199c691072f14ac9b447c28742937b4146d"
+    "sha256": "863b8627254ad0fcc1bf19ecd76babf0e79303b279d5a853ce99c1620b2c1c7e"
   },
   "runtime": {
     "entrypoint": "agentctl",

@@ -503,9 +503,6 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		if !cloudPromptValid(prompt.Bytes) {
 			return recoverAdmission(delegateError(output.CodeUsage, "delegate_invalid_cloud_prompt", "cloud prompt must be valid UTF-8 without NUL bytes"))
 		}
-		if selected.Harness == "claude-cloud" && adapter.ClaudeCloudSessionReference(string(prompt.Bytes)) {
-			return recoverAdmission(delegateError(output.CodeUsage, "delegate_cloud_prompt_is_session_reference", "use a task description for Claude Cloud delegation"))
-		}
 		if opts.contentOnly || opts.requireSource != "" || opts.minBytes != 0 {
 			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_content_unavailable", "cloud delegation returns a submission receipt or handoff; collect task content from the provider"))
 		}
@@ -514,17 +511,15 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 			if problem != nil {
 				return recoverAdmission(problem)
 			}
-		}
-		if selected.Harness == "claude-cloud" && branch != "" {
-			return recoverAdmission(delegateError(output.CodeUsage, "delegate_invalid_cloud_branch", "claude-cloud uses the checked-out branch"))
+			if environment == "" {
+				return recoverAdmission(delegateError(output.CodeUsage, "delegate_cloud_environment_required", "codex-cloud requires an environment ID for --env. Set selector.settings.environment or adapters.codex-cloud.environment."))
+			}
 		}
 		cloud, problem = resolveCloudTarget(ctx, cwd, selected.Harness, branch)
 		if problem != nil {
 			return recoverAdmission(problem)
 		}
-		if selected.Harness != "claude-cloud" {
-			branch = cloud.Branch
-		}
+		branch = cloud.Branch
 	}
 	recipe, err := launchrecipe.Build(launchrecipe.Input{Harness: selected.Harness, Model: selected.Model, Speed: selected.Speed, Effort: selected.Effort, Executable: executable, CursorWorkspaceTrust: trust, Access: access, UnattendedCodingPermissions: codingGrant, AutoCompactWindow: autoCompactWindow, Environment: environment, Branch: branch})
 	if err != nil {
@@ -756,9 +751,6 @@ func writeDelegatePlan(renderer output.Renderer, binding model.DelegationBinding
 	actions := cloudActions(&binding, receipt)
 	if binding.NativePlan != nil && binding.NativePlan.Cloud != nil {
 		result["cloud"] = binding.NativePlan.Cloud
-		if binding.Resolved.Harness == "claude-cloud" {
-			result["native"].(map[string]any)["prompt_argument_index"] = 2
-		}
 		result["lifecycle"].(map[string]any)["collection"] = "submission receipt only; use provider task status for remote completion"
 	}
 	if len(replay) != 0 && replay[0].Admission != nil {
@@ -988,7 +980,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 			}
 			actions = cloudActions(binding, execution.CloudReceipt)
 			if !execution.State.Terminal() {
-				actions = append([]output.NextAction{{Label: "Inspect cloud submission receipt", Argv: []string{"agentctl", "status", execution.ID.String()}, SideEffectClass: output.ReadOnly}}, actions...)
+				actions = append([]output.NextAction{{Label: "Inspect cloud submission receipt", Argv: []string{"agentctl", "status", execution.ID.String()}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}}, actions...)
 			}
 		}
 		if item, ok := executionCapability(execution, adapter.CapabilityResume); ok && execution.State == model.StateCompleted && item.Status == model.CapabilitySupported {

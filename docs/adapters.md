@@ -778,21 +778,20 @@ Every adapter requires fixture tests for:
 Live smoke tests are optional and separately gated because they may consume
 provider resources or mutate session caches.
 
-### Codex Cloud, Claude Cloud, and Cursor Cloud
+### Codex Cloud and Cursor Cloud
 
 Name the cloud harness in `selector.harness`, or choose a configured
-`selector.pool` that contains it. All three use a pushed GitHub branch and
+`selector.pool` that contains it. Both use a pushed GitHub branch and
 stay out of local workspace ownership. Cloud access, model availability,
 and branch availability are resolved by the provider. Structured Multica
 delegation remains unavailable.
 
 | Harness | Native authority | How to collect |
 | --- | --- | --- |
-| `codex-cloud` | `codex cloud exec [--env ID] --branch BRANCH -c 'model="MODEL"' -- PROMPT` | `--wait` returns the cloud task ID after submission. Use the returned status and diff commands to follow progress and review changes. Apply is explicit. |
-| `claude-cloud` | `claude --cloud PROMPT [--environment ID] --model MODEL` | Follow the returned Claude Code session URL or ID. Claude uses the current checkout's branch. |
+| `codex-cloud` | `codex cloud exec --env ID --branch BRANCH -c 'model="MODEL"' -- PROMPT` | `--wait` returns the cloud task ID after submission. Use the returned status and diff commands to follow progress and review changes. Apply is explicit. |
 | `cursor-cloud` | Host-native `CloudAgent` tool | Both plan and execution requests return `launch_status: "handoff"` with the model, GitHub `owner/repo`, branch and prompt source. Invoke `CloudAgent` from the calling host using the original prompt. |
 
-Codex and Claude plans show prompt-free argv, launch environment, and
+Codex Cloud plans show prompt-free argv, launch environment, and
 `cloud.repo` and `cloud.branch` derived from local Git metadata. A plan
 runs no provider CLI. With `--detach`, use `agentctl await <id>` or
 `agentctl status <id>` for the local launcher's `cloud_receipt`. A

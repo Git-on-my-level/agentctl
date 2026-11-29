@@ -630,8 +630,10 @@ adapter does not establish a Multica runtime or change Multica dispatch policy.
 ## Explicit cloud delegation
 
 Name the cloud harness or a configured pool. The
-[cloud adapters](adapters.md#codex-cloud-claude-cloud-and-cursor-cloud)
+[cloud adapters](adapters.md#codex-cloud-and-cursor-cloud)
 document the native submission receipts and host handoff. For
-`codex-cloud` and `claude-cloud`, `--wait` returns the receipt after the
-local CLI exits and task content remains with the provider. For
-`cursor-cloud`, the parent deduplicates host tool calls by request key.
+`codex-cloud`, `--wait` returns the receipt after the local CLI exits.
+Task content remains with the provider. If neither the request nor the
+profile supplies an environment ID, preflight exits 2 with
+`delegate_cloud_environment_required` before launch. For `cursor-cloud`,
+the parent deduplicates host tool calls by request key.

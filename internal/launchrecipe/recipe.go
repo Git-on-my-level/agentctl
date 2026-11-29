@@ -108,8 +108,11 @@ func Build(in Input) (Recipe, error) {
 	if err != nil {
 		return Recipe{}, err
 	}
+	if SupportsCloudEnvironment(harness) && in.Environment == "" {
+		return Recipe{}, fail("missing_cloud_environment", "codex-cloud requires an environment ID for --env")
+	}
 	if in.Environment != "" && (!SupportsCloudEnvironment(harness) || !ValidCloudEnvironment(in.Environment)) {
-		return Recipe{}, fail("invalid_cloud_environment", "environment requires codex-cloud or claude-cloud and a valid environment ID")
+		return Recipe{}, fail("invalid_cloud_environment", "environment requires codex-cloud and a valid environment ID")
 	}
 	if in.Branch != "" && ((harness != "codex-cloud" && harness != "cursor-cloud") || !ValidCloudBranch(in.Branch)) {
 		return Recipe{}, fail("invalid_cloud_branch", "branch requires codex-cloud or cursor-cloud and a valid git branch name")
@@ -132,7 +135,7 @@ func Build(in Input) (Recipe, error) {
 		recipe, err = buildZCode(in.Executable, model, speed, effort, access)
 	case "devin":
 		recipe, err = buildDevin(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
-	case "codex-cloud", "claude-cloud", "cursor-cloud":
+	case "codex-cloud", "cursor-cloud":
 		recipe, err = buildCloud(in, harness, model, speed, effort)
 	case "devin-cloud":
 		recipe, err = buildDevinCloud(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
@@ -243,7 +246,7 @@ func CanonicalHarness(raw string) (string, error) {
 		return "zcode", nil
 	case "devin":
 		return "devin", nil
-	case "devin-cloud", "codex-cloud", "claude-cloud", "cursor-cloud":
+	case "devin-cloud", "codex-cloud", "cursor-cloud":
 		return h, nil
 	case "claude", "claude-code":
 		return "claude-code", nil
@@ -304,7 +307,7 @@ func defaultExecutable(harness string) string {
 		return "zcode"
 	case "devin", "devin-cloud":
 		return "devin"
-	case "claude-code", "claude-cloud":
+	case "claude-code":
 		return "claude"
 	default:
 		return ""

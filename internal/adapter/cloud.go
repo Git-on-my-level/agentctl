@@ -7,23 +7,12 @@ import (
 )
 
 var (
-	codexCloudURL  = regexp.MustCompile(`https://chatgpt\.com/(?:codex/(?:cloud/)?tasks/|remote/)(task_[A-Za-z0-9_-]{1,200})(?:$|[[:space:]?#)"'])`)
-	claudeCloudURL = regexp.MustCompile(`https://claude\.ai/code/((?:session|cse)_[A-Za-z0-9_-]{1,200})(?:$|[[:space:]?#)"'])`)
-	codexCloudID   = regexp.MustCompile(`^task_[A-Za-z0-9_-]{1,200}$`)
-	claudeCloudID  = regexp.MustCompile(`^(?:session|cse)_[A-Za-z0-9_-]{1,200}$`)
+	codexCloudURL = regexp.MustCompile(`https://chatgpt\.com/(?:codex/(?:cloud/)?tasks/|remote/)(task_[A-Za-z0-9_-]{1,200})(?:$|[[:space:]?#)"'])`)
+	codexCloudID  = regexp.MustCompile(`^task_[A-Za-z0-9_-]{1,200}$`)
 )
-
-// ClaudeCloudSessionReference recognizes descriptions the CLI treats as attach targets.
-func ClaudeCloudSessionReference(prompt string) bool {
-	value := strings.TrimSpace(prompt)
-	return claudeCloudID.MatchString(value) || strings.HasPrefix(value, "https://claude.ai/code/") || strings.HasPrefix(value, "claude.ai/code/")
-}
 
 func NewCodexCloud() Adapter {
 	return newCloudAdapter("codex-cloud", "codex", codexCloudURL, codexCloudID)
-}
-func NewClaudeCloud() Adapter {
-	return newCloudAdapter("claude-cloud", "claude", claudeCloudURL, claudeCloudID)
 }
 
 func newCloudAdapter(name, binary string, link, id *regexp.Regexp) Adapter {
@@ -45,22 +34,8 @@ func newCloudAdapter(name, binary string, link, id *regexp.Regexp) Adapter {
 type cloudAdapter struct{ *NativeAdapter }
 
 func (a *cloudAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, error) {
-	if a.Name() == "claude-cloud" && req.PromptDelivery == PromptDeliveryArgv && req.PromptArgs == 1 && len(req.Argv) >= 3 && req.Argv[1] == "--cloud" {
-		last := len(req.Argv) - 1
-		prompt := req.Argv[last]
-		argv := append([]string(nil), req.Argv[:2]...)
-		if strings.HasPrefix(prompt, "-") {
-			argv[1] += "=" + prompt
-		} else {
-			argv = append(argv, prompt)
-		}
-		req.Argv = append(argv, req.Argv[2:last]...)
-	}
 	if a.Name() == "codex-cloud" && (len(req.Argv) < 3 || req.Argv[1] != "cloud" || req.Argv[2] != "exec") {
 		return LaunchResult{}, invalidRequest("codex-cloud requires cloud exec")
-	}
-	if a.Name() == "claude-cloud" && (len(req.Argv) < 2 || (req.Argv[1] != "--cloud" && !strings.HasPrefix(req.Argv[1], "--cloud="))) {
-		return LaunchResult{}, invalidRequest("claude-cloud requires --cloud")
 	}
 	return a.NativeAdapter.Launch(ctx, req)
 }

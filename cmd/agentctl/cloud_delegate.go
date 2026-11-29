@@ -126,10 +126,8 @@ func writeCursorCloudHandoff(renderer output.Renderer, binding model.DelegationB
 	if binding.Capacity != nil {
 		result["capacity"] = binding.Capacity
 	}
-	action := output.NextAction{Label: "Invoke Grok Bot's native CloudAgent tool with the handoff model, repo, branch and original prompt", Argv: []string{}, Mutates: true, SideEffectClass: output.ExternalSideEffect,
-		Preconditions: []string{"caller intends to launch the task", "reuse the original prompt bytes and deduplicate CloudAgent calls by request key"}}
-	if err := renderer.Success(output.Success{Result: result, NextActions: []output.NextAction{action}, Lines: []output.Line{{Lead: "delegate.handoff", Fields: []output.Field{
-		{Name: "host_tool", Value: handoff.HostTool}, {Name: "model", Value: handoff.Model}, {Name: "repo", Value: handoff.Repo}, {Name: "branch", Value: handoff.Branch}, {Name: "next", Value: action.Label},
+	if err := renderer.Success(output.Success{Result: result, NextActions: []output.NextAction{}, Lines: []output.Line{{Lead: "delegate.handoff", Fields: []output.Field{
+		{Name: "host_tool", Value: handoff.HostTool}, {Name: "model", Value: handoff.Model}, {Name: "repo", Value: handoff.Repo}, {Name: "branch", Value: handoff.Branch}, {Name: "next", Value: "Invoke the host native CloudAgent tool with the handoff parameters and original prompt. Deduplicate calls by request key."},
 	}}}}); err != nil {
 		return output.Wrap(output.CodeInternal, "write cloud handoff", false, err)
 	}
@@ -150,9 +148,9 @@ func cloudActions(binding *model.DelegationBinding, receipt *model.CloudReceipt)
 	}
 	exe := binding.NativePlan.Argv[0]
 	return []output.NextAction{
-		{Label: "Check Codex Cloud task status", Argv: []string{exe, "cloud", "status", id}, SideEffectClass: output.ReadOnly},
-		{Label: "Inspect Codex Cloud task diff", Argv: []string{exe, "cloud", "diff", id}, SideEffectClass: output.ReadOnly},
-		{Label: "Apply the reviewed Codex Cloud diff in the target checkout", Argv: []string{exe, "cloud", "apply", id}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"task completed and diff reviewed"}},
+		{Label: "Check Codex Cloud task status", Argv: []string{exe, "cloud", "status", id}, SideEffectClass: output.ReadOnly, Preconditions: []string{}},
+		{Label: "Inspect Codex Cloud task diff", Argv: []string{exe, "cloud", "diff", id}, SideEffectClass: output.ReadOnly, Preconditions: []string{}},
+		{Label: "Apply the reviewed diff in the target checkout after the Codex Cloud task completes", Argv: []string{exe, "cloud", "apply", id}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}},
 	}
 }
 

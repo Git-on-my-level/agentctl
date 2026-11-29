@@ -8,12 +8,9 @@ func TestCloudAdapterConfiguration(t *testing.T) {
 		valid                            bool
 	}{
 		{"codex-cloud", "", "env-1", true},
-		{"claude-cloud", "", "ccpool_example", true},
-		{"codex-cloud", "/bin/codex-private", "", true},
-		{"claude-cloud", "", "", true},
+		{"codex-cloud", "/bin/codex-private", "", false},
+		{"codex-cloud", "/bin/codex-private", "env", true},
 		{"codex-cloud", "", "-option", false},
-		{"claude-cloud", "/bin/claude", "env\nother", false},
-		{"claude-cloud", " ", "env", false},
 		{"codex", "/bin/codex", "env", false},
 		{"cursor-cloud", "/bin/cursor", "", false},
 	} {

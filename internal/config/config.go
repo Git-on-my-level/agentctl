@@ -231,6 +231,9 @@ func (c Config) Validate() error {
 			if strings.TrimSpace(adapterName) == "" || (strings.TrimSpace(adapter.Executable) == "" && (!cloud || adapter.Executable != "")) || harness == "cursor-cloud" {
 				return fmt.Errorf("profile %q has invalid adapter entry", name)
 			}
+			if cloud && adapter.Environment == "" {
+				return fmt.Errorf("profile %q adapter %q requires environment for codex cloud exec --env", name, adapterName)
+			}
 			if adapter.Environment != "" && (!cloud || !launchrecipe.ValidCloudEnvironment(adapter.Environment)) {
 				return fmt.Errorf("profile %q adapter %q has invalid environment", name, adapterName)
 			}

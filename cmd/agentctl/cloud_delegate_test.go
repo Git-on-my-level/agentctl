@@ -45,66 +45,81 @@ func cloudFixture(t *testing.T, harness, origin, body string, pool bool) delegat
 	return f
 }
 
-func TestNewCloudCLIDelegations(t *testing.T) {
-	for _, tc := range []struct{ harness, script, receipt, needle string }{
-		{"codex-cloud", `[ "$1/$2/$3/$4/$5/$6/$7/$8/$9/${10}" = 'cloud/exec/--env/override-env/--branch/review/one/-c/model="fixture-model"/--/PRIVATE PROMPT' ] || exit 3
-printf '%s\n' 'Created task task_e_fixture: https://chatgpt.com/codex/cloud/tasks/task_e_fixture'`, "task_e_fixture", `"cloud","exec","--env","override-env","--branch","review/one","-c"`},
-		{"claude-cloud", `[ "$1/$2/$3/$4/$5/$6" = '--cloud/PRIVATE PROMPT/--environment/default-env/--model/fixture-model' ] || exit 3
-printf '%s\n' 'https://claude.ai/code/cse_fixture?private=value'`, "cse_fixture", `"--cloud","--environment","default-env","--model","fixture-model"`},
-	} {
-		t.Run(tc.harness, func(t *testing.T) {
-			f := cloudFixture(t, tc.harness, "git@github.com:owner/project.git", tc.script, tc.harness == "claude-cloud")
-			if tc.harness == "claude-cloud" {
-				f.selectRequest(t, `{"pool":"cloud"}`)
-			}
-			branch := "fixture/main"
-			if tc.harness == "codex-cloud" {
-				code, plan := f.invoke("PRIVATE PROMPT", "--plan")
-				if code != 0 || !strings.Contains(plan, `"--env","default-env","--branch","fixture/main"`) {
-					t.Fatalf("default plan %d %s", code, plan)
-				}
-				f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"environment":"override-env","branch":"review/one"}}`)
-				branch = "review/one"
-			}
-			code, plan := f.invoke("PRIVATE PROMPT", "--plan", "--detach")
-			if code != 0 || !strings.Contains(plan, tc.needle) || !strings.Contains(plan, `"branch":"`+branch+`","repo":"owner/project"`) || strings.Contains(plan, "PRIVATE PROMPT") {
-				t.Fatalf("plan %d %s", code, plan)
-			}
-			for _, path := range []string{f.journal, f.count, f.probe} {
-				if _, err := os.Stat(path); !os.IsNotExist(err) {
-					t.Fatalf("plan created %s or stat failed: %v", path, err)
-				}
-			}
-			code, out := f.invoke("PRIVATE PROMPT", "--wait")
-			if code != 0 || !strings.Contains(out, `"session_id":"`+tc.receipt+`"`) || strings.Contains(out, "PRIVATE PROMPT") || strings.Contains(out, "private=value") {
-				t.Fatalf("wait %d %s", code, out)
-			}
-			if tc.harness == "codex-cloud" {
-				for _, action := range []string{"status", "diff", "apply"} {
-					if !strings.Contains(out, `"cloud","`+action+`","task_e_fixture"`) {
-						t.Errorf("missing %s action: %s", action, out)
-					}
-				}
-			}
-			id, err := ids.ParseExecutionID(resultID(t, out))
-			if err != nil {
-				t.Fatal(err)
-			}
-			journal, err := store.Open(f.journal, store.Options{ReadOnly: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			execution, err := journal.GetExecution(context.Background(), id)
-			journal.Close()
-			if err != nil || execution.Workspace != nil || execution.CloudReceipt == nil || execution.CloudReceipt.SessionID != tc.receipt {
-				t.Fatalf("cloud execution = %+v, error = %v", execution, err)
-			}
-			code, replay := f.invoke("PRIVATE PROMPT", "--wait")
-			launches, err := os.ReadFile(f.count)
-			if code != 0 || !strings.Contains(replay, `"reused":true`) || err != nil || string(launches) != "launch\n" {
-				t.Fatalf("replay %d %s, launches %q (%v)", code, replay, launches, err)
-			}
-		})
+func TestCodexCloudDelegation(t *testing.T) {
+	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", `[ "$1/$2/$3/$4/$5/$6/$7/$8/$9/${10}" = 'cloud/exec/--env/override-env/--branch/review/one/-c/model="fixture-model"/--/PRIVATE PROMPT' ] || exit 3
+printf '%s\n' 'Created task task_e_fixture: https://chatgpt.com/codex/cloud/tasks/task_e_fixture'`, false)
+	code, plan := f.invoke("PRIVATE PROMPT", "--plan")
+	if code != 0 || !strings.Contains(plan, `"--env","default-env","--branch","fixture/main"`) {
+		t.Fatalf("default plan %d %s", code, plan)
+	}
+	f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"environment":"override-env","branch":"review/one"}}`)
+	code, plan = f.invoke("PRIVATE PROMPT", "--plan", "--detach")
+	if code != 0 || !strings.Contains(plan, `"cloud","exec","--env","override-env","--branch","review/one","-c"`) || !strings.Contains(plan, `"branch":"review/one","repo":"owner/project"`) || strings.Contains(plan, "PRIVATE PROMPT") {
+		t.Fatalf("plan %d %s", code, plan)
+	}
+	for _, path := range []string{f.journal, f.count, f.probe} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("plan created %s or stat failed: %v", path, err)
+		}
+	}
+	code, out := f.invoke("PRIVATE PROMPT", "--wait")
+	if code != 0 || !strings.Contains(out, `"session_id":"task_e_fixture"`) || strings.Contains(out, "PRIVATE PROMPT") {
+		t.Fatalf("wait %d %s", code, out)
+	}
+	for _, action := range []string{"status", "diff", "apply"} {
+		if !strings.Contains(out, `"cloud","`+action+`","task_e_fixture"`) {
+			t.Errorf("missing %s action: %s", action, out)
+		}
+	}
+	if strings.Count(out, `"preconditions":[]`) != 3 {
+		t.Errorf("missing empty action preconditions: %s", out)
+	}
+	id, err := ids.ParseExecutionID(resultID(t, out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal, err := store.Open(f.journal, store.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution, err := journal.GetExecution(context.Background(), id)
+	journal.Close()
+	if err != nil || execution.Workspace != nil || execution.CloudReceipt == nil || execution.CloudReceipt.SessionID != "task_e_fixture" {
+		t.Fatalf("cloud execution = %+v, error = %v", execution, err)
+	}
+	code, replay := f.invoke("PRIVATE PROMPT", "--wait")
+	launches, err := os.ReadFile(f.count)
+	if code != 0 || !strings.Contains(replay, `"reused":true`) || err != nil || string(launches) != "launch\n" {
+		t.Fatalf("replay %d %s, launches %q (%v)", code, replay, launches, err)
+	}
+}
+
+func TestCodexCloudPreflightRequiresEnvironment(t *testing.T) {
+	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", "exit 5", false)
+	var cfg config.Config
+	data, err := os.ReadFile(f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	delete(cfg.Profiles["test"].Adapters, "codex-cloud")
+	data, err = json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.config, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := f.invoke("task", "--plan")
+	if code != 2 || !strings.Contains(out, `"diagnostic_code":"delegate_cloud_environment_required"`) {
+		t.Fatalf("missing environment %d: %s", code, out)
+	}
+	f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"environment":"request-env"}}`)
+	code, out = f.invoke("task", "--plan")
+	if code != 0 || !strings.Contains(out, `"--env","request-env"`) {
+		t.Fatalf("request environment %d: %s", code, out)
 	}
 }
 
@@ -115,7 +130,7 @@ func TestCursorCloudHandoffNeverStartsAProcess(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	for _, flags := range [][]string{{"--plan"}, nil, {"--detach"}, {"--wait"}} {
 		code, out := f.invoke("PRIVATE PROMPT", flags...)
-		for _, want := range []string{`"launch_status":"handoff"`, `"host_tool":"CloudAgent"`, `"model":"fixture-model"`, `"repo":"owner/project"`, `"branch":"review/one"`, `"prompt_stdin":true`, "Invoke Grok Bot", `"pool":"cloud"`} {
+		for _, want := range []string{`"launch_status":"handoff"`, `"host_tool":"CloudAgent"`, `"model":"fixture-model"`, `"repo":"owner/project"`, `"branch":"review/one"`, `"prompt_stdin":true`, `"next_actions":[]`, `"pool":"cloud"`} {
 			if code != 0 || !strings.Contains(out, want) {
 				t.Fatalf("handoff %v exit %d missing %s: %s", flags, code, want, out)
 			}
@@ -139,7 +154,7 @@ func TestCursorCloudHandoffNeverStartsAProcess(t *testing.T) {
 }
 
 func TestCloudDelegationRejectsInvalidTargets(t *testing.T) {
-	for _, harness := range []string{"codex-cloud", "claude-cloud", "cursor-cloud"} {
+	for _, harness := range []string{"codex-cloud", "cursor-cloud"} {
 		t.Run(harness, func(t *testing.T) {
 			f := cloudFixture(t, harness, "https://gitlab.com/owner/project.git", "exit 5", false)
 			code, out := f.invoke("task", "--plan")

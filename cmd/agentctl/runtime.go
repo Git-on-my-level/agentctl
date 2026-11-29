@@ -142,7 +142,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			promptArgs = 1
 			// OpenClaw requires the appended prompt as an -m/--message value.
 			// Inserting a positional delimiter would consume that value slot.
-			if len(prompt.Bytes) != 0 && prompt.Bytes[0] == '-' && !strings.EqualFold(opts.adapter, "openclaw") && opts.adapter != "claude-cloud" && !containsArg(opts.argv, "--") {
+			if len(prompt.Bytes) != 0 && prompt.Bytes[0] == '-' && !strings.EqualFold(opts.adapter, "openclaw") && !containsArg(opts.argv, "--") {
 				opts.argv = append(opts.argv, "--")
 				promptArgs = 2
 			}
@@ -2068,8 +2068,6 @@ func (a *app) runtimeAdapter(c common, name, issue, run string) (adapter.Adapter
 		return adapter.NewDevin(), "", nil
 	case "codex-cloud":
 		return adapter.NewCodexCloud(), "", nil
-	case "claude-cloud":
-		return adapter.NewClaudeCloud(), "", nil
 	case "devin-cloud":
 		return adapter.NewDevinCloud(), "", nil
 	case "process", "generic", "generic-process":
