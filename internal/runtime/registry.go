@@ -67,6 +67,7 @@ func DefaultRegistry() *Registry {
 			_ = r.Register(name, factory)
 		}
 	}
+	registerSingleton([]string{"antigravity"}, adapter.NewAntigravity())
 	registerSingleton([]string{"codex"}, adapter.NewCodex())
 	registerSingleton([]string{"cursor"}, adapter.NewCursor())
 	registerSingleton([]string{"claude", "claude-code"}, adapter.NewClaudeCode())
@@ -128,6 +129,8 @@ func (r *Registry) Resolve(spec AdapterSpec) (adapter.Adapter, error) {
 
 func canonicalAdapterName(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "agy":
+		return "antigravity"
 	case "claude-code":
 		return "claude"
 	case "generic-process":

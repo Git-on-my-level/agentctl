@@ -746,7 +746,7 @@ func legacyNumericPIDs(execution model.Execution) []int {
 
 func legacyLaunchKind(kind string) bool {
 	switch kind {
-	case "process", "codex_thread", "cursor_session", "claude_session", "omp_session", "zcode_session", "devin_session":
+	case "process", "antigravity_conversation", "codex_thread", "cursor_session", "claude_session", "omp_session", "zcode_session", "devin_session":
 		return true
 	default:
 		return false

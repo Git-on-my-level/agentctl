@@ -105,7 +105,7 @@ func CheckProfileProvenance(profile Profile, options ...ProvenanceOptions) Prove
 		if harness, _ := launchrecipe.CanonicalHarness(name); executable == "" && launchrecipe.SupportsCloudEnvironment(harness) {
 			executable = launchrecipe.DefaultExecutable(harness)
 		}
-		entry := inspectExecutable(executable, opts)
+		entry := inspectAdapterExecutable(name, executable, opts)
 		report.Adapters[name] = entry
 		report.addCheck(ProvenanceCheck{
 			Name:   "adapter." + name + ".executable",
@@ -268,6 +268,23 @@ func parseAbsoluteURL(raw string) (string, error) {
 // urlParse is a small seam kept local so URL checks remain read-only and
 // deterministic.
 var urlParse = func(raw string) (*url.URL, error) { return url.Parse(raw) }
+
+func inspectAdapterExecutable(adapterName, executable string, opts ProvenanceOptions) ExecutableProvenance {
+	entry := inspectExecutable(executable, opts)
+	if entry.Resolvable {
+		return entry
+	}
+	if harness, err := launchrecipe.CanonicalHarness(adapterName); err == nil && harness == "antigravity" && strings.TrimSpace(executable) == "agy" {
+		if home, homeErr := os.UserHomeDir(); homeErr == nil && home != "" {
+			fallback := inspectExecutable(filepath.Join(home, ".local", "bin", "agy"), opts)
+			if fallback.Resolvable {
+				fallback.Configured = strings.TrimSpace(executable)
+				return fallback
+			}
+		}
+	}
+	return entry
+}
 
 func digestExecutable(path string) (string, error) {
 	info, err := os.Stat(path)

@@ -7,6 +7,7 @@ import (
 
 func TestUnattendedRecipes(t *testing.T) {
 	for _, tc := range []struct{ harness, access, flag, permission string }{
+		{"antigravity", "coding", "--dangerously-skip-permissions", PermissionsFull},
 		{"codex", "coding", "--dangerously-bypass-approvals-and-sandbox", PermissionsFull},
 		{"codex", "read_only", `approval_policy="never"`, PermissionsReadOnly},
 		{"cursor", "coding", "--force", PermissionsFull},

@@ -547,7 +547,7 @@ not advance it. Null means unknown history, never a fresh or stale task claim.
 For full metadata export, follow `next_cursor` with `--cursor`, preserving filters.
 Cursors freeze creation cutoff, not live states or acknowledgements. Summary
 and export never read answers or acknowledge. Preflight failures are not counted.
-Harnesses can explicitly set `AGENTCTL_CALLER_HARNESS` (hermes, claude-code, codex,
+Harnesses can explicitly set `AGENTCTL_CALLER_HARNESS` (antigravity, hermes, claude-code, codex,
 cursor, omp, zcode, devin, other) on invocation; old/unset callers remain unknown.
 The declaration is stripped from inherited child environments; nested callers
 must identify themselves. `recent --caller unknown` finds unattributed records.

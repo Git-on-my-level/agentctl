@@ -99,6 +99,7 @@ Verified against the installed CLIs on 2026-10-01, except where dated below.
 
 | Adapter | Route | Evidence |
 | --- | --- | --- |
+| Antigravity 1.5.25 | `live_input` with `--prompt-delivery stream` and `--input-format stream-json --output-format stream-json` | On 2026-12-05, a second prompt queued at the first `user_input` acknowledgement produced a second result in the same conversation. |
 | Claude Code 2.1.286 | `live_input` with `--prompt-delivery stream` and `--input-format stream-json --output-format stream-json --replay-user-messages`; `interrupt_resume` for a one-shot argv | Live message queued mid-turn and injected between tool calls. `--resume <id>` after an interrupt kept the earlier context. |
 | Codex 0.159.0 | `interrupt_resume` through `codex exec resume <thread>` | The resumed thread kept the earlier context. `--sandbox` is carried as `-c sandbox_mode=...` because `resume` has no such flag. An argv with a flag `resume` does not accept is not steerable. |
 | Cursor 2026.09.23 | none | `--resume <chat>` after an interrupt answers without the interrupted turn's prompt, so the task would be lost. `cursor-agent acp` behaves the same after `session/cancel` and is not mapped. |

@@ -26,7 +26,7 @@ func enableCallerEnvironment(a *app) {
 }
 
 func TestExecutionCallerUsesOnlyExplicitBoundedDeclaration(t *testing.T) {
-	for _, value := range []string{"", "hermes", "claude-code", "codex", "cursor", "omp", "zcode", "devin", "other", "CODEX", " codex", "codex\n", "private-session-token"} {
+	for _, value := range []string{"", "antigravity", "hermes", "claude-code", "codex", "cursor", "omp", "zcode", "devin", "other", "CODEX", " codex", "codex\n", "private-session-token"} {
 		t.Run(value, func(t *testing.T) {
 			a := &app{getenv: func(key string) string {
 				if key == adapter.CallerHarnessEnv {
@@ -41,7 +41,7 @@ func TestExecutionCallerUsesOnlyExplicitBoundedDeclaration(t *testing.T) {
 				if caller != nil || problem != nil {
 					t.Fatalf("absent declaration caller=%#v problem=%v", caller, problem)
 				}
-			case "hermes", "claude-code", "codex", "cursor", "omp", "zcode", "devin", "other":
+			case "antigravity", "hermes", "claude-code", "codex", "cursor", "omp", "zcode", "devin", "other":
 				if problem != nil || caller == nil || string(caller.Harness) != value || caller.Provenance != model.CallerDeclared {
 					t.Fatalf("caller=%#v problem=%v", caller, problem)
 				}

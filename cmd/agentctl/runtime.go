@@ -132,21 +132,30 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	}
 	// promptDelivery and promptArgs record how agentctl attached the prompt,
 	// which is what lets a later steering message use the same channel.
-	promptDelivery, promptArgs := "", 0
+	promptDelivery, promptArgs, inlinePromptFlag := "", 0, ""
 	if prompt != nil {
 		promptDelivery = prompt.Delivery
 		if prompt.Delivery == "argv" {
 			if !utf8.Valid(prompt.Bytes) || strings.IndexByte(string(prompt.Bytes), 0) >= 0 {
 				return output.NewError(output.CodeUsage, "argv prompt must be valid UTF-8 without NUL bytes", false)
 			}
-			promptArgs = 1
-			// OpenClaw requires the appended prompt as an -m/--message value.
-			// Inserting a positional delimiter would consume that value slot.
-			if len(prompt.Bytes) != 0 && prompt.Bytes[0] == '-' && !strings.EqualFold(opts.adapter, "openclaw") && !containsArg(opts.argv, "--") {
-				opts.argv = append(opts.argv, "--")
-				promptArgs = 2
+			// Antigravity print mode takes the prompt as the value of -p/--print/--prompt.
+			// When a prompt starts with '-', inserting '--' would consume the option value slot,
+			// so bind it inline as <flag>=<prompt>.
+			if len(prompt.Bytes) != 0 && prompt.Bytes[0] == '-' && trailingAntigravityPrintFlag(opts.adapter, opts.argv) {
+				inlinePromptFlag = opts.argv[len(opts.argv)-1]
+				opts.argv[len(opts.argv)-1] = inlinePromptFlag + "=" + string(prompt.Bytes)
+				promptArgs = 1
+			} else {
+				promptArgs = 1
+				// OpenClaw requires the appended prompt as an -m/--message value.
+				// Inserting a positional delimiter would consume that value slot.
+				if len(prompt.Bytes) != 0 && prompt.Bytes[0] == '-' && !strings.EqualFold(opts.adapter, "openclaw") && !containsArg(opts.argv, "--") {
+					opts.argv = append(opts.argv, "--")
+					promptArgs = 2
+				}
+				opts.argv = append(opts.argv, string(prompt.Bytes))
 			}
-			opts.argv = append(opts.argv, string(prompt.Bytes))
 		}
 	}
 	runtime, profileName, problem := a.runtimeAdapter(c, opts.adapter, opts.issue, opts.run)
@@ -446,7 +455,9 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	if opts.detachNative {
 		// Parent preflight used the complete invocation. The private payload
 		// carries the prompt separately, so the worker must attach it once.
-		if promptArgs > 0 {
+		if inlinePromptFlag != "" && len(opts.argv) > 0 {
+			opts.argv[len(opts.argv)-1] = inlinePromptFlag
+		} else if promptArgs > 0 {
 			opts.argv = opts.argv[:len(opts.argv)-promptArgs]
 		}
 		return a.startReservedDetachedNative(ctx, renderer, c, opts, execution)
@@ -1574,6 +1585,20 @@ func taskContractDigest(payload *taskContractPayload) string {
 	return payload.Digest
 }
 
+func trailingAntigravityPrintFlag(adapterName string, argv []string) bool {
+	if len(argv) < 2 {
+		return false
+	}
+	last := argv[len(argv)-1]
+	if last != "-p" && last != "--print" && last != "--prompt" {
+		return false
+	}
+	if strings.EqualFold(adapterName, "antigravity") || strings.EqualFold(adapterName, "agy") {
+		return true
+	}
+	return adapterName == "" && strings.EqualFold(filepath.Base(argv[0]), "agy")
+}
+
 func containsArg(argv []string, value string) bool {
 	for _, arg := range argv {
 		if arg == value {
@@ -1619,6 +1644,8 @@ func inferAdapter(executable string) string {
 	name := strings.ToLower(filepath.Base(executable))
 	name = strings.TrimSuffix(name, ".exe")
 	switch name {
+	case "agy", "antigravity":
+		return "antigravity"
 	case "codex":
 		return "codex"
 	case "cursor", "cursor-agent":
@@ -2048,6 +2075,8 @@ func probeVersionWithTimeout(ctx context.Context, runtime adapter.Adapter, reque
 
 func (a *app) runtimeAdapter(c common, name, issue, run string) (adapter.Adapter, string, *output.Error) {
 	switch name {
+	case "agy", "antigravity":
+		return adapter.NewAntigravity(), "", nil
 	case "codex":
 		return adapter.NewCodex(), "", nil
 	case "cursor":

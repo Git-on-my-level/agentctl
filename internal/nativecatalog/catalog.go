@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -79,6 +80,7 @@ var probers = map[string]prober{
 var unprobed = map[string]string{
 	"codex-cloud": "no reviewed cloud model catalog",
 	"devin-cloud": "reading cloud options opens a remote session",
+	"antigravity": "no reviewed native model catalog",
 	"claude-code": "no reviewed native model catalog",
 	"zcode":       "no reviewed native model catalog",
 }
@@ -114,7 +116,7 @@ func CheckEntries(ctx context.Context, entries []Entry, lookPath func(string) (s
 			report.Checks = append(report.Checks, check)
 			continue
 		}
-		switch resolved, err := lookPath(entry.Executable); {
+		switch resolved, err := resolveCatalogExecutable(entry.Harness, entry.Executable, lookPath); {
 		case err != nil:
 			check.Status, check.DiagnosticCode = StatusUnavailable, "adapter_missing"
 			check.Diagnostic = fmt.Sprintf("executable %q is not installed on this host", entry.Executable)
@@ -137,6 +139,21 @@ func CheckEntries(ctx context.Context, entries []Entry, lookPath func(string) (s
 	}
 	report.Status = summarize(report.Checks)
 	return report
+}
+
+func resolveCatalogExecutable(harness, executable string, lookPath func(string) (string, error)) (string, error) {
+	resolved, err := lookPath(executable)
+	if err == nil {
+		return resolved, nil
+	}
+	if harness == "antigravity" && executable == "agy" {
+		if home, homeErr := os.UserHomeDir(); homeErr == nil && home != "" {
+			if candidate, candErr := lookPath(filepath.Join(home, ".local", "bin", "agy")); candErr == nil {
+				return candidate, nil
+			}
+		}
+	}
+	return "", err
 }
 
 func normalizeEffort(effort string) string {

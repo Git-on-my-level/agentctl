@@ -33,7 +33,7 @@
           "minItems": 1,
           "uniqueItems": true,
           "items": {
-            "enum": ["claude", "codex", "cursor", "hermes", "omp", "multica"]
+            "enum": ["antigravity", "claude", "codex", "cursor", "hermes", "omp", "multica"]
           }
         }
       }

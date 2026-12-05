@@ -272,6 +272,7 @@ build their argv from the same verified route, so an adapter that reports
 
 | Harness | Native resume | Evidence (2026-10-01) |
 | --- | --- | --- |
+| Antigravity 1.5.25 | yes | On 2026-12-05, a second stream invocation used `--conversation <recorded-id>` and returned the original conversation ID. |
 | Claude Code | yes | `--resume <session>` with streaming input; three-turn conversation kept both facts it was given, and a follow-up turn accepted a live steering message |
 | Codex | yes | `codex exec resume <thread>`; same three-turn check, and a follow-up turn accepted interrupt-and-resume steering twice |
 | Cursor | yes | `--resume <chat>` after a completed turn kept context across three turns. (An interrupted Cursor turn does not, which is why Cursor cannot be steered.) |

@@ -209,7 +209,7 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 	} else {
 		obs = p.parser.Parse(line, false)
 	}
-	if live != nil && !stderr && live.acknowledge(line) {
+	if live != nil && !stderr && (p.parser.Name() != antigravityFormat || obs.SourceState == "antigravity.user_input") && live.acknowledge(line) {
 		// The native CLI took a user message into the session: sequence 1 is
 		// the launch prompt, later ones are steering messages. Only this
 		// metadata is reported; message text never enters the journal.
@@ -387,7 +387,7 @@ func (p *processRecord) ingestObservation(obs parsedObservation) {
 
 func nativePolicyFamily(name string) bool {
 	switch name {
-	case "codex", "codex-cloud", "cursor", "claude-code", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
+	case "antigravity", "codex", "codex-cloud", "cursor", "claude-code", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
 		return true
 	default:
 		return false
@@ -739,7 +739,7 @@ func (p *processRecord) resultFromObservation(obs parsedObservation) *Result {
 	if obs.SourceState != "" {
 		data["terminal_source_state"] = obs.SourceState
 	}
-	result := &Result{Success: obs.Success, State: obs.State, Summary: summary, Content: content, ContentType: contentType, ContentTruncated: truncated, Error: obs.Error, SessionRef: p.ref, Data: data}
+	result := &Result{Success: obs.Success, State: obs.State, Summary: summary, Content: content, ContentType: contentType, ContentTruncated: truncated, Error: obs.Error, SessionRef: p.ref, Data: data, TokenUsage: obs.TokenUsage}
 	applyParseWarning(result, p.parseWarnings)
 	return result
 }
@@ -782,7 +782,7 @@ func (p *processRecord) finish(err error) {
 	}
 	// One-shot adapters may print a JSON answer before a later process failure. The
 	// owned process exit is authoritative for this one-shot command.
-	if p.parser != nil && (p.parser.Name() == "openclaw-json" || p.parser.Name() == "hermes-stream-json" || p.parser.Name() == "zcode-json" || p.parser.Name() == "cloud-receipt") && p.result != nil {
+	if p.parser != nil && (p.parser.Name() == antigravityFormat || p.parser.Name() == "openclaw-json" || p.parser.Name() == "hermes-stream-json" || p.parser.Name() == "zcode-json" || p.parser.Name() == "cloud-receipt") && p.result != nil {
 		p.result.ExitCode = p.exitCode
 		if p.cancelled || (p.exitCode != nil && *p.exitCode != 0) {
 			p.result.Success = false
@@ -1057,6 +1057,9 @@ func (a *NativeAdapter) Probe(ctx context.Context, req ProbeRequest) (ProbeResul
 	if path == "" {
 		return ProbeResult{}, dependencyError("adapter has no executable discovery rule", nil)
 	}
+	if a.Name() == "antigravity" {
+		path = resolveAntigravityExecutable(path)
+	}
 	resolved, err := resolveExecutable(path)
 	if err != nil {
 		return ProbeResult{}, dependencyError("native executable is unavailable", err)
@@ -1272,6 +1275,9 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		}()
 	}
 	argv := append([]string(nil), req.Argv...)
+	if a.Name() == "antigravity" {
+		argv[0] = resolveAntigravityExecutable(argv[0])
+	}
 	if a.config.TransformArgv != nil {
 		argv = a.config.TransformArgv(argv)
 	}
@@ -1429,8 +1435,12 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 	started = true
 	ref := SourceRef{Adapter: a.Name(), Kind: a.config.LaunchKind, OpaqueID: strconv.Itoa(cmd.Process.Pid), PID: cmd.Process.Pid}
 	parser := a.config.Parser
-	if _, ok := parser.(opencodeJSONParser); ok {
+	switch parser.(type) {
+	case opencodeJSONParser:
 		parser = opencodeJSONParser{reasoningFallback: openCodeReasoningFallbackEnabled(argv)}
+	case *antigravityParser:
+		mode, _ := parseAntigravityInvocation(argv)
+		parser = &antigravityParser{sessionID: mode.conversation}
 	}
 	record := &processRecord{cmd: cmd, parser: parser, ref: ref, binding: ref.Binding(), startedAt: startedAt, updatedAt: startedAt, done: make(chan struct{}), maxOutput: a.config.OutputLimit, resultPath: req.ResultPath, outputDir: req.OutputDir, wholeStdout: a.config.WholeStdout, live: live, launchIdentity: captureProcessLaunch(cmd.Process.Pid, startedAt)}
 	if req.ExecutionContext != nil {
@@ -1483,6 +1493,9 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		// against a child that is writing while it reads.
 		if _, err := live.send(req.Stdin); err != nil {
 			a.cancelRecord(record, "kill", 0)
+			live.close()
+			record.pipes.Wait()
+			_ = cmd.Wait()
 			release()
 			return LaunchResult{}, err
 		}

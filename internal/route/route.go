@@ -26,6 +26,8 @@ func AdapterForModelFamily(family string) (string, error) {
 		return "openclaw", nil
 	case "hermes":
 		return "hermes", nil
+	case "antigravity", "agy":
+		return "antigravity", nil
 	case "opencode":
 		return "opencode", nil
 	case "zcode":

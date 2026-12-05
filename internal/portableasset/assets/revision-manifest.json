@@ -8,21 +8,21 @@
     {
       "id": "distribution-allowlist",
       "path": "distributions/allowlist.json",
-      "sha256": "d1cf202ad40adcfeb65d3840e88b3ed2af4ba0e1f18a6e15044ef3231eb0dbaf",
+      "sha256": "e69b305884636c40a540cde1c0d0d76d71a8be0bde4abca9cc71aa056d1f1f08",
       "kind": "control_manifest",
       "install": false
     },
     {
       "id": "portable-skill",
       "path": "skills/agentctl-portable/SKILL.md",
-      "sha256": "3a6c8702ebc532b6889badee167c988d83672e1b550a60ddb955af58a8a82e79",
+      "sha256": "11f8873873042a4b02c983c54cbcef156803f88c028870b83b917323ef47415d",
       "install_name": "SKILL.md",
       "kind": "skill"
     },
     {
       "id": "multica-runtime-bundle",
       "path": "distributions/multica/agentctl-portable.bundle.json",
-      "sha256": "f9db104f4a38381e1f8437a15a48bad8f7355eec7556a458fe06afcc5ea1426f",
+      "sha256": "9a3a52b2385ffee00cb126f02a1f745d90055b66e4733b9e9169fb8aca4d117f",
       "install_name": "agentctl-portable.bundle.json",
       "kind": "runtime_bundle",
       "harnesses": [
@@ -31,6 +31,7 @@
     }
   ],
   "harnesses": [
+    "antigravity",
     "hermes",
     "codex",
     "claude",
