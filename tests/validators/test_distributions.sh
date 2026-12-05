@@ -20,7 +20,7 @@ if "$DIST/install.sh" --harness codex >/dev/null 2>&1; then
   fail "installer accepted an implicit home"
 fi
 
-for harness in hermes codex claude cursor omp; do
+for harness in antigravity hermes codex claude cursor omp; do
   target="$HOME/targets/$harness"
   mkdir -p "$target"
   printf '%s\n' "keep-$harness" >"$target/unmanaged.txt"

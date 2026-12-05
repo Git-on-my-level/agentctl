@@ -85,8 +85,8 @@ func Build(in Input) (Recipe, error) {
 	}
 	effort, err := normalizeEffort(in.Effort)
 	if err != nil {
-		if harness == "claude-code" && strings.TrimSpace(in.Effort) != "" {
-			return Recipe{}, fail("effort_unavailable", "claude-code --effort supports low, medium, high, xhigh, and max")
+		if (harness == "claude-code" || harness == "antigravity") && strings.TrimSpace(in.Effort) != "" {
+			return Recipe{}, fail("effort_unavailable", harness+" --effort supports low, medium, high, xhigh, and max")
 		}
 		return Recipe{}, err
 	}
@@ -119,6 +119,8 @@ func Build(in Input) (Recipe, error) {
 	}
 	var recipe Recipe
 	switch harness {
+	case "antigravity":
+		recipe, err = buildAntigravity(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
 	case "cursor":
 		recipe, err = buildCursor(in.Executable, model, speed, effort, in.CursorWorkspaceTrust, access, in.UnattendedCodingPermissions)
 	case "codex":
@@ -180,7 +182,7 @@ func requireReviewedAccess(harness, access string) error {
 		return nil
 	}
 	switch harness {
-	case "cursor", "codex", "zcode":
+	case "cursor", "codex", "zcode", "antigravity":
 		return nil
 	case "devin", "devin-cloud":
 		return fail("access_unavailable", "devin ACP has no verified read-only enforcement mode; omit access or choose another harness")
@@ -194,6 +196,10 @@ func requireReviewedAccess(harness, access string) error {
 func permissionLabel(harness, access string, grant bool) string {
 	if SupportsCloudEnvironment(harness) || harness == "cursor-cloud" {
 		return PermissionsUnsupported
+	}
+	// Antigravity plan mode is an instruction to plan, without a write sandbox.
+	if harness == "antigravity" && access == AccessReadOnly {
+		return PermissionsConstrained
 	}
 	if access == AccessReadOnly {
 		return PermissionsReadOnly
@@ -209,7 +215,7 @@ func permissionLabel(harness, access string, grant bool) string {
 		return PermissionsConstrained
 	}
 	switch harness {
-	case "cursor", "codex", "devin":
+	case "cursor", "codex", "devin", "antigravity":
 		return PermissionsFull
 	case "claude-code":
 		// bypassPermissions skips prompts, unlike auto mode's classifier.
@@ -230,6 +236,8 @@ func fail(code, diagnostic string) *Error {
 func CanonicalHarness(raw string) (string, error) {
 	h := strings.ToLower(strings.TrimSpace(raw))
 	switch h {
+	case "antigravity", "agy":
+		return "antigravity", nil
 	case "cursor", "cursor-agent":
 		return "cursor", nil
 	case "codex":
@@ -291,6 +299,8 @@ func normalizeEffort(raw string) (string, error) {
 
 func defaultExecutable(harness string) string {
 	switch harness {
+	case "antigravity":
+		return "agy"
 	case "cursor":
 		return "cursor-agent"
 	case "codex", "codex-cloud":

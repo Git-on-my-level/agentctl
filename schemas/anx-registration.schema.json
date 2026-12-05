@@ -51,6 +51,7 @@
     },
     "adapter": {
       "enum": [
+        "antigravity",
         "claude-code",
         "codex",
         "cursor",
@@ -249,6 +250,7 @@
       "properties": {
         "provider": {
           "enum": [
+            "antigravity",
             "claude",
             "codex",
             "cursor",

@@ -767,6 +767,8 @@ func multicaManifest() Manifest {
 func baseManifest(name, version, kind, format string, capabilities []CapabilityDeclaration) Manifest {
 	executable := kind
 	switch name {
+	case "antigravity":
+		executable = "agy"
 	case "codex":
 		executable = "codex"
 	case "cursor":
@@ -876,6 +878,15 @@ func NegotiateInvocation(manifest Manifest, argv []string, name CapabilityName, 
 			constraints["requires_nonempty_prompt"] = true
 			if !hermesInvocationSatisfied(argv) || len(prompts) != 1 || prompts[0].Delivery != PromptDeliveryStdin || prompts[0].Bytes <= 0 {
 				return Capability{Name: name, Status: CapabilityUnavailable, Source: "manifest", SemanticsVersion: declaration.SemanticsVersion, Constraints: constraints, Reason: "Hermes requires chat --format stream-json --query-file - with nonempty managed stdin"}
+			}
+		}
+		if manifest.Adapter == "antigravity" && len(argv) != 0 && (name == CapabilityLaunch || name == CapabilityResultContent) {
+			var prompt InvocationPrompt
+			if len(prompts) == 1 {
+				prompt = prompts[0]
+			}
+			if err := validateAntigravityPrompt(argv, prompt.Delivery, prompt.Bytes); err != nil {
+				return Capability{Name: name, Status: CapabilityUnavailable, Source: "manifest", SemanticsVersion: declaration.SemanticsVersion, Constraints: constraints, Reason: err.Error()}
 			}
 		}
 		if isACP && (name == CapabilityLaunch || name == CapabilityResultContent) {

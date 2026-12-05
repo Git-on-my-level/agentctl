@@ -290,14 +290,15 @@ type OperationFailure struct {
 type CallerHarness string
 
 const (
-	CallerHermes     CallerHarness = "hermes"
-	CallerClaudeCode CallerHarness = "claude-code"
-	CallerCodex      CallerHarness = "codex"
-	CallerCursor     CallerHarness = "cursor"
-	CallerOMP        CallerHarness = "omp"
-	CallerZCode      CallerHarness = "zcode"
-	CallerDevin      CallerHarness = "devin"
-	CallerOther      CallerHarness = "other"
+	CallerAntigravity CallerHarness = "antigravity"
+	CallerHermes      CallerHarness = "hermes"
+	CallerClaudeCode  CallerHarness = "claude-code"
+	CallerCodex       CallerHarness = "codex"
+	CallerCursor      CallerHarness = "cursor"
+	CallerOMP         CallerHarness = "omp"
+	CallerZCode       CallerHarness = "zcode"
+	CallerDevin       CallerHarness = "devin"
+	CallerOther       CallerHarness = "other"
 )
 
 type CallerProvenance string
@@ -313,7 +314,7 @@ type ExecutionCaller struct {
 
 func (c ExecutionCaller) Validate() error {
 	switch c.Harness {
-	case CallerHermes, CallerClaudeCode, CallerCodex, CallerCursor, CallerOMP, CallerZCode, CallerDevin, CallerOther:
+	case CallerAntigravity, CallerHermes, CallerClaudeCode, CallerCodex, CallerCursor, CallerOMP, CallerZCode, CallerDevin, CallerOther:
 	default:
 		return errors.New("invalid caller harness")
 	}

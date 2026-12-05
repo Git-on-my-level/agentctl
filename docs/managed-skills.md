@@ -44,7 +44,7 @@ The selected Skill Hub manifest uses schema v1:
     {
       "name": "example-skill",
       "path": "software-development/example-skill",
-      "targets": ["claude", "codex", "cursor", "hermes", "omp"]
+      "targets": ["antigravity", "claude", "codex", "cursor", "hermes", "omp"]
     }
   ]
 }

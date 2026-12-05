@@ -717,3 +717,31 @@ func TestZCodeReadOnlyUsesPlanModeDenylistAndProfile(t *testing.T) {
 		t.Fatalf("coding recipe=%#v err=%v", coding, err)
 	}
 }
+
+func TestAntigravityRecipe(t *testing.T) {
+	for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
+		got, err := Build(Input{Harness: "agy", Model: "gemini-4-neon", Effort: effort})
+		want := []string{"agy", "--input-format", "stream-json", "--output-format", "stream-json", "--model", "gemini-4-neon"}
+		if effort != "" {
+			want = append(want, "--effort", effort)
+		}
+		want = append(want, "--disable-slash-commands")
+		if err != nil || !slices.Equal(got.Argv, want) || got.PromptDelivery != PromptDeliveryStream || got.Permissions != PermissionsConstrained {
+			t.Fatalf("effort=%q: recipe=%+v, error=%v", effort, got, err)
+		}
+	}
+	got, err := Build(Input{Harness: "antigravity", Model: "gemini-4-neon", Access: AccessReadOnly, UnattendedCodingPermissions: true})
+	if err != nil || !slices.Equal(got.Argv[len(got.Argv)-2:], []string{"--mode", "plan"}) ||
+		slices.Contains(got.Argv, "--disable-slash-commands") || slices.Contains(got.Argv, "--dangerously-skip-permissions") ||
+		got.Permissions != PermissionsConstrained {
+		t.Fatalf("plan recipe=%+v, err=%v", got, err)
+	}
+	for _, input := range []Input{
+		{Effort: "ultra"}, {Effort: "unknown"}, {Speed: "fast"}, {Speed: "regular"},
+	} {
+		input.Harness, input.Model = "antigravity", "gemini-4-neon"
+		if _, err := Build(input); err == nil {
+			t.Fatalf("unavailable setting accepted: %+v", input)
+		}
+	}
+}

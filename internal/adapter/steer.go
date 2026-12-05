@@ -63,6 +63,7 @@ type steerRoute struct {
 }
 
 var steerRoutes = map[string]steerRoute{
+	"antigravity": {live: antigravityLiveProtocol, liveArgv: []string{"--input-format", "stream-json", "--output-format", "stream-json"}, resume: antigravityResumeArgv},
 	"claude-code": {live: claudeLiveProtocol, liveArgv: []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages"}, resume: claudeResumeArgv, interruptible: true},
 	"hermes":      {resume: hermesResumeArgv, unavailable: "Hermes interrupt and resume has not been verified; continue only after a completed turn"},
 	"codex":       {resume: codexResumeArgv, interruptible: true},

@@ -20,7 +20,7 @@ func (a *app) executionCaller() (*model.ExecutionCaller, *output.Error) {
 	caller := &model.ExecutionCaller{Harness: model.CallerHarness(value), Provenance: model.CallerDeclared}
 	if err := caller.Validate(); err != nil {
 		// Do not echo arbitrary environment text: it may contain private data.
-		return nil, output.NewError(output.CodeUsage, "AGENTCTL_CALLER_HARNESS must be one of hermes, claude-code, codex, cursor, omp, zcode, devin, other", false).
+		return nil, output.NewError(output.CodeUsage, "AGENTCTL_CALLER_HARNESS must be one of antigravity, hermes, claude-code, codex, cursor, omp, zcode, devin, other", false).
 			WithDetail("diagnostic_code", "caller_harness_invalid")
 	}
 	return caller, nil

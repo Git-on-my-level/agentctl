@@ -76,7 +76,7 @@
       "additionalProperties": false,
       "required": ["harness", "provenance"],
       "properties": {
-        "harness": {"enum": ["hermes", "claude-code", "codex", "cursor", "omp", "zcode", "devin", "other"]},
+        "harness": {"enum": ["antigravity", "hermes", "claude-code", "codex", "cursor", "omp", "zcode", "devin", "other"]},
         "provenance": {"const": "caller_declared"}
       }
     },

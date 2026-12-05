@@ -56,7 +56,7 @@ func (a *app) capabilitiesCommand(ctx context.Context, renderer output.Renderer,
 	if probe && (name != "generic" && name != "generic-process" || executable != "") {
 		observation, err := value.Probe(ctx, adapter.ProbeRequest{Executable: executable, Profile: c.profile, Fresh: true})
 		if err != nil {
-			return mapAdapterError("adapter probe failed", err).WithDetail("adapter", name).WithDetail("known_adapters", []string{"codex", "cursor", "claude", "omp", "openclaw", "opencode", "hermes", "zcode", "devin", "devin-cloud", "codex-cloud", "generic-process", "multica"})
+			return mapAdapterError("adapter probe failed", err).WithDetail("adapter", name).WithDetail("known_adapters", []string{"antigravity", "codex", "cursor", "claude", "omp", "openclaw", "opencode", "hermes", "zcode", "devin", "devin-cloud", "codex-cloud", "generic-process", "multica"})
 		}
 		result["probe"] = observation
 		lines = append(lines, output.Line{Lead: "probe", Fields: []output.Field{{Name: "adapter", Value: manifest.Adapter}, {Name: "version", Value: observation.AdapterVersion}, {Name: "capabilities", Value: len(observation.Capabilities)}}})
@@ -113,6 +113,8 @@ func (a *app) adapterForIntrospection(name string, c common) (adapter.Adapter, *
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "generic", "generic-process":
 		return adapter.NewGenericProcess(), nil
+	case "agy", "antigravity":
+		return adapter.NewAntigravity(), nil
 	case "codex":
 		return adapter.NewCodex(), nil
 	case "cursor":
@@ -150,7 +152,7 @@ func (a *app) adapterForIntrospection(name string, c common) (adapter.Adapter, *
 		m := profile.Multica
 		return adapter.NewMultica(adapter.MulticaConfig{Binary: m.Executable, Profile: m.Profile, Endpoint: m.ServerURL, Workspace: m.WorkspaceID}), nil
 	default:
-		return nil, output.NewError(output.CodeUsage, "unknown adapter", false).WithDetail("adapter", name).WithDetail("known_adapters", []string{"codex", "cursor", "claude", "omp", "openclaw", "opencode", "hermes", "zcode", "devin", "devin-cloud", "codex-cloud", "generic-process", "multica"})
+		return nil, output.NewError(output.CodeUsage, "unknown adapter", false).WithDetail("adapter", name).WithDetail("known_adapters", []string{"antigravity", "codex", "cursor", "claude", "omp", "openclaw", "opencode", "hermes", "zcode", "devin", "devin-cloud", "codex-cloud", "generic-process", "multica"})
 	}
 }
 

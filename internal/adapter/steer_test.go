@@ -54,7 +54,7 @@ func TestNegotiateSteerIsInvocationScoped(t *testing.T) {
 }
 
 func TestEveryManifestDeclaresSteerAndResume(t *testing.T) {
-	for _, manifest := range []Manifest{genericManifest(), codexManifest(), cursorManifest(), claudeManifest(), ompManifest(), zcodeManifest(), devinManifest(), multicaManifest()} {
+	for _, manifest := range []Manifest{antigravityManifest(), genericManifest(), codexManifest(), cursorManifest(), claudeManifest(), ompManifest(), zcodeManifest(), devinManifest(), multicaManifest()} {
 		count := 0
 		for _, declaration := range manifest.Capabilities {
 			if declaration.Name == CapabilitySteer || declaration.Name == CapabilityResume {

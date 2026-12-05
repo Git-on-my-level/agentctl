@@ -1619,6 +1619,8 @@ func inferAdapter(executable string) string {
 	name := strings.ToLower(filepath.Base(executable))
 	name = strings.TrimSuffix(name, ".exe")
 	switch name {
+	case "agy", "antigravity":
+		return "antigravity"
 	case "codex":
 		return "codex"
 	case "cursor", "cursor-agent":
@@ -2048,6 +2050,8 @@ func probeVersionWithTimeout(ctx context.Context, runtime adapter.Adapter, reque
 
 func (a *app) runtimeAdapter(c common, name, issue, run string) (adapter.Adapter, string, *output.Error) {
 	switch name {
+	case "agy", "antigravity":
+		return adapter.NewAntigravity(), "", nil
 	case "codex":
 		return adapter.NewCodex(), "", nil
 	case "cursor":

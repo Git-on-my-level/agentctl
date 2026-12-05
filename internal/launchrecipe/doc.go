@@ -10,7 +10,8 @@
 //     UnattendedCodingPermissions is true, access is coding (the default),
 //     and the harness has a reviewed flag: Cursor --force, Codex
 //     --dangerously-bypass-approvals-and-sandbox, Claude Code
-//     --permission-mode bypassPermissions, OpenCode --auto, and Devin ACP
+//     --permission-mode bypassPermissions, Antigravity
+//     --dangerously-skip-permissions, OpenCode --auto, and Devin ACP
 //     one-operation approval. Read-only access never receives them. Other
 //     harnesses are labeled unsupported and are not given an inferred bypass.
 //   - Cursor --trust is included only when CursorWorkspaceTrust is true.
