@@ -225,3 +225,10 @@ while IFS= read -r extra; do :; done
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
 }
+
+func TestAntigravityRejectsNonUTF8StreamPromptBeforeLaunch(t *testing.T) {
+	argv := []string{"agy", "--input-format", "stream-json", "--output-format", "stream-json"}
+	if err := ValidateInvocationPrompt("antigravity", argv, PromptDeliveryStream, []byte{0xff, 0xfe}); err == nil {
+		t.Fatal("expected non-UTF-8 stream prompt to fail preflight validation")
+	}
+}

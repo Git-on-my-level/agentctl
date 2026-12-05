@@ -730,11 +730,8 @@ func TestAntigravityRecipe(t *testing.T) {
 			t.Fatalf("effort=%q: recipe=%+v, error=%v", effort, got, err)
 		}
 	}
-	got, err := Build(Input{Harness: "antigravity", Model: "gemini-4-neon", Access: AccessReadOnly, UnattendedCodingPermissions: true})
-	if err != nil || !slices.Equal(got.Argv[len(got.Argv)-2:], []string{"--mode", "plan"}) ||
-		slices.Contains(got.Argv, "--disable-slash-commands") || slices.Contains(got.Argv, "--dangerously-skip-permissions") ||
-		got.Permissions != PermissionsConstrained {
-		t.Fatalf("plan recipe=%+v, err=%v", got, err)
+	if _, err := Build(Input{Harness: "antigravity", Model: "gemini-4-neon", Access: AccessReadOnly, UnattendedCodingPermissions: true}); err == nil {
+		t.Fatal("antigravity read_only accepted despite --mode plan not enforcing write restrictions")
 	}
 	for _, input := range []Input{
 		{Effort: "ultra"}, {Effort: "unknown"}, {Speed: "fast"}, {Speed: "regular"},

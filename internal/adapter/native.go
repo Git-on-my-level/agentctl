@@ -1493,6 +1493,9 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		// against a child that is writing while it reads.
 		if _, err := live.send(req.Stdin); err != nil {
 			a.cancelRecord(record, "kill", 0)
+			live.close()
+			record.pipes.Wait()
+			_ = cmd.Wait()
 			release()
 			return LaunchResult{}, err
 		}

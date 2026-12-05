@@ -185,10 +185,9 @@ model read them. Native child execution metadata is defined in the
   `model` and optionally `effort` (`low`, `medium`, `high`, `xhigh`, or `max`).
 - Coding delegates disable slash expansion and use the native permissions
   policy unless `delegation.unattended_coding_permissions` grants
-  `--dangerously-skip-permissions`. A `read_only` request selects
-  `--mode plan` and keeps slash expansion enabled, which the native CLI
-  needs for plan mode. agentctl labels the recipe `constrained` because
-  plan mode applies a planning instruction under the native permission policy.
+  `--dangerously-skip-permissions`. `read_only` access is unavailable because
+  `--mode plan` applies a planning instruction without enforcing write
+  restrictions under the native permission policy.
   [Google Antigravity execution modes](https://antigravity.google/docs/cli/modes/)
 - Only a structured `result` with `status: SUCCESS` and a clean process exit
   can complete the execution. The terminal response takes precedence. An

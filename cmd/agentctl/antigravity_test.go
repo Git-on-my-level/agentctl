@@ -90,3 +90,15 @@ func TestConfigBundleAcceptsAntigravity(t *testing.T) {
 		t.Fatalf("validate exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 }
+
+func TestAntigravityDashLeadingPrintPrompt(t *testing.T) {
+	if !trailingAntigravityPrintFlag("antigravity", []string{"agy", "--output-format", "stream-json", "-p"}) {
+		t.Fatal("expected trailing -p to match antigravity")
+	}
+	if !trailingAntigravityPrintFlag("", []string{"/usr/local/bin/agy", "--output-format", "stream-json", "--print"}) {
+		t.Fatal("expected inferred agy trailing --print to match")
+	}
+	if trailingAntigravityPrintFlag("claude-code", []string{"claude", "-p"}) {
+		t.Fatal("unexpected match for non-antigravity adapter")
+	}
+}

@@ -15,14 +15,9 @@ func buildAntigravity(executable, model, speed, effort, access string, grant boo
 	if effort != "" {
 		argv = append(argv, "--effort", effort)
 	}
-	if access == AccessReadOnly {
-		// Plan mode prepends a slash command and needs expansion enabled.
-		argv = append(argv, "--mode", "plan")
-	} else {
-		argv = append(argv, "--disable-slash-commands")
-		if applyCodingPermissions(access, grant) {
-			argv = append(argv, "--dangerously-skip-permissions")
-		}
+	argv = append(argv, "--disable-slash-commands")
+	if applyCodingPermissions(access, grant) {
+		argv = append(argv, "--dangerously-skip-permissions")
 	}
 	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryStream}, nil
 }

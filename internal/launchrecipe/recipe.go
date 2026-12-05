@@ -182,8 +182,10 @@ func requireReviewedAccess(harness, access string) error {
 		return nil
 	}
 	switch harness {
-	case "cursor", "codex", "zcode", "antigravity":
+	case "cursor", "codex", "zcode":
 		return nil
+	case "antigravity":
+		return fail("access_unavailable", "antigravity --mode plan does not enforce write restrictions; read_only access is unavailable")
 	case "devin", "devin-cloud":
 		return fail("access_unavailable", "devin ACP has no verified read-only enforcement mode; omit access or choose another harness")
 	case "claude-code":
@@ -196,10 +198,6 @@ func requireReviewedAccess(harness, access string) error {
 func permissionLabel(harness, access string, grant bool) string {
 	if SupportsCloudEnvironment(harness) || harness == "cursor-cloud" {
 		return PermissionsUnsupported
-	}
-	// Antigravity plan mode is an instruction to plan, without a write sandbox.
-	if harness == "antigravity" && access == AccessReadOnly {
-		return PermissionsConstrained
 	}
 	if access == AccessReadOnly {
 		return PermissionsReadOnly
