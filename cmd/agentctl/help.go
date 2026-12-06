@@ -1,10 +1,12 @@
 package main
 
 import (
+	"io"
 	"sort"
 	"strings"
 
 	"github.com/Git-on-my-level/agentctl/internal/output"
+	"github.com/Git-on-my-level/agentctl/internal/portableasset"
 )
 
 type commandHelp struct {
@@ -228,6 +230,11 @@ func helpTopics() map[string]commandHelp {
 			Defaults: []string{"--dry-run reads without files, locks, subprocesses or ANX calls", "apply preserves registration, sequence and request-key hash; resets attempts and backoff", "fills free pending capacity without evictions; pending and acknowledged phases are skipped", "repeat after an explicit anx flush if deferred_capacity is nonzero", "local errors exit 70; invalid arguments exit 2; repeating after partial progress is safe"},
 			Examples: [][]string{{"agentctl", "anx", "requeue-dead", "--dry-run"}, {"agentctl", "anx", "requeue-dead"}}, Related: []string{"anx"},
 		},
+		"portable": {
+			Name: "portable", Summary: "Read an on-demand section of the portable agentctl skill.", Usage: "agentctl help portable [<topic>]", SideEffectClass: output.ReadOnly,
+			Defaults: []string{"without a topic, lists the embedded reference topics", "with a topic, text output prints the Markdown and JSON output returns it in result.body", "references are embedded in this binary and match its version; they are not installed into harness skill roots", "the topic's own agentctl help entry wins if they differ"},
+			Examples: [][]string{{"agentctl", "help", "portable"}, {"agentctl", "help", "portable", "structured-delegation", "--output", "text"}}, Related: []string{"delegate", "bootstrap update"},
+		},
 		"schema": {Name: "schema", Summary: "List normative JSON schema files or show one by name.", Usage: "agentctl schema list | agentctl schema <name>", SideEffectClass: output.ReadOnly, Defaults: []string{"an unknown name returns not_found with the available names and a list action", "delegate-request also points to agentctl help delegate"}, Examples: [][]string{{"agentctl", "schema", "list"}, {"agentctl", "schema", "delegate-request"}}},
 	}
 }
@@ -235,6 +242,9 @@ func helpTopics() map[string]commandHelp {
 func (a *app) help(renderer output.Renderer, rawTopic string) int {
 	topic := strings.ToLower(strings.Join(strings.Fields(rawTopic), " "))
 	topics := helpTopics()
+	if words := strings.Fields(topic); len(words) > 0 && words[0] == "portable" {
+		return a.helpPortable(renderer, words[1:])
+	}
 	if topic != "" {
 		aliases := map[string]string{
 			"list":    "recent",
@@ -297,5 +307,49 @@ func (a *app) help(renderer output.Renderer, rawTopic string) int {
 	}
 	result := map[string]any{"name": "agentctl", "version": version, "commands": commands, "global_flags": []string{"--output json|text (default json; --json is an alias for --output json)", "--profile <name>", "--context-file <path>", "--explain", "--config <path>", "--config-bundle <explicit-local-path>", "--journal <path>", "--journal-busy-budget <duration> (default 120s for run, delegate, dispatch, continue, await, await-any, result, reconcile, and steer; 0 restores two attempts; env AGENTCTL_JOURNAL_BUSY_BUDGET)"}, "discovery": []string{"agentctl help <topic>", "agentctl doctor"}}
 	_ = renderer.Success(output.Success{Result: result, Lines: lines, NextActions: []output.NextAction{{Label: "Check readiness", Argv: []string{"agentctl", "doctor"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}}}})
+	return 0
+}
+
+// helpPortable serves one embedded portable skill reference.  The always-loaded
+// SKILL.md is an index; these sections are read only when a task needs them.
+func (a *app) helpPortable(renderer output.Renderer, words []string) int {
+	listAction := output.NextAction{Label: "List portable skill references", Argv: []string{"agentctl", "help", "portable"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}}
+	references, err := portableasset.References()
+	if err != nil {
+		return a.fail(renderer, output.Wrap(output.CodeInternal, "load embedded portable skill references", false, err))
+	}
+	available := make([]string, 0, len(references))
+	for _, reference := range references {
+		available = append(available, reference.Topic)
+	}
+	if len(words) == 0 {
+		item := helpTopics()["portable"]
+		topics := make([]map[string]any, 0, len(references))
+		lines := []output.Line{{Lead: "help", Fields: []output.Field{{Name: "topic", Value: item.Name}, {Name: "summary", Value: item.Summary}}}, {Lead: "usage", Fields: []output.Field{{Name: "argv", Value: item.Usage}}}}
+		actions := make([]output.NextAction, 0, len(references))
+		for _, reference := range references {
+			topics = append(topics, map[string]any{"topic": reference.Topic, "bytes": len(reference.Bytes), "digest": reference.Digest})
+			lines = append(lines, output.Line{Lead: "reference", Fields: []output.Field{{Name: "topic", Value: reference.Topic}, {Name: "bytes", Value: len(reference.Bytes)}}})
+			actions = append(actions, output.NextAction{Label: "Read " + reference.Topic, Argv: []string{"agentctl", "help", "portable", reference.Topic}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
+		}
+		_ = renderer.Success(output.Success{Result: map[string]any{"name": item.Name, "summary": item.Summary, "usage": item.Usage, "defaults": item.Defaults, "references": topics}, Lines: lines, NextActions: actions})
+		return 0
+	}
+	topic := strings.TrimSuffix(strings.Join(words, "-"), ".md")
+	reference, ok, err := portableasset.LookupReference(topic)
+	if err != nil {
+		return a.fail(renderer, output.Wrap(output.CodeInternal, "load embedded portable skill reference", false, err))
+	}
+	if !ok {
+		return a.fail(renderer, output.NewError(output.CodeNotFound, "portable skill reference not found", false).WithDetail("topic", topic).WithDetail("available", available).WithActions(listAction))
+	}
+	if renderer.Mode == output.Text {
+		if _, err := io.WriteString(renderer.Writer, string(reference.Bytes)); err != nil {
+			return a.fail(renderer, output.Wrap(output.CodeInternal, "write output", false, err))
+		}
+		return 0
+	}
+	result := map[string]any{"topic": reference.Topic, "bytes": len(reference.Bytes), "digest": reference.Digest, "body": string(reference.Bytes)}
+	_ = renderer.Success(output.Success{Result: result, NextActions: []output.NextAction{listAction}})
 	return 0
 }

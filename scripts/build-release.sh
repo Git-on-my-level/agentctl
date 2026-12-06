@@ -112,7 +112,7 @@ for required in \
   scripts/install.sh scripts/uninstall.sh \
   scripts/install-supervisor.sh scripts/uninstall-supervisor.sh \
   scripts/install-systemd-supervisor.sh scripts/uninstall-systemd-supervisor.sh \
-  skills/agentctl-portable/SKILL.md; do
+  skills/agentctl-portable/SKILL.md skills/agentctl-portable/references/structured-delegation.md; do
   [ -f "$ROOT/$required" ] || die "required release file is missing: $required"
 done
 
@@ -145,6 +145,7 @@ for target in $TARGETS; do
     "$ROOT/scripts/install-systemd-supervisor.sh" "$ROOT/scripts/uninstall-systemd-supervisor.sh" \
     "$package_dir/scripts/"
   cp "$ROOT/skills/agentctl-portable/SKILL.md" "$package_dir/skills/agentctl-portable/SKILL.md"
+  cp -R "$ROOT/skills/agentctl-portable/references" "$package_dir/skills/agentctl-portable/references"
   cp "$ROOT/distributions/allowlist.json" "$ROOT/distributions/revision-manifest.json" \
     "$ROOT/distributions/install.sh" "$ROOT/distributions/uninstall.sh" "$ROOT/distributions/status.sh" "$ROOT/distributions/doctor.sh" \
     "$ROOT/distributions/lib.sh" "$package_dir/distributions/"

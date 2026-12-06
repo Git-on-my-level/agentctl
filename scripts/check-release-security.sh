@@ -48,7 +48,7 @@ while read -r _ archive_name; do
     scripts/install.sh scripts/uninstall.sh \
     scripts/install-supervisor.sh scripts/uninstall-supervisor.sh \
     scripts/install-systemd-supervisor.sh scripts/uninstall-systemd-supervisor.sh \
-    skills/agentctl-portable/SKILL.md; do
+    skills/agentctl-portable/SKILL.md skills/agentctl-portable/references/structured-delegation.md; do
     [ -f "$target/$name/$required" ] || die "archive is missing $required: $archive_name"
   done
   binary="$target/$name/agentctl"
