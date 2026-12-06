@@ -17,13 +17,17 @@ import (
 	"strings"
 )
 
-//go:embed assets/SKILL.md assets/revision-manifest.json assets/agentctl-portable.bundle.json
+//go:embed assets/SKILL.md assets/revision-manifest.json assets/agentctl-portable.bundle.json assets/references/*.md
 var files embed.FS
 
 const (
 	skillPath    = "assets/SKILL.md"
 	manifestPath = "assets/revision-manifest.json"
 	bundlePath   = "assets/agentctl-portable.bundle.json"
+	// referencesDir holds the on-demand portable skill references.  They are
+	// served by `agentctl help portable <topic>` from the binary, so they always
+	// match the running version and are not installed into harness skill roots.
+	referencesDir = "assets/references"
 )
 
 // Asset is one immutable distribution asset.
@@ -108,4 +112,48 @@ func Manifest() ([]byte, error) {
 		return nil, fmt.Errorf("read embedded revision manifest: %w", err)
 	}
 	return append([]byte(nil), data...), nil
+}
+
+// Reference is one on-demand section of the portable skill.  Topic is the
+// file name without its .md suffix.
+type Reference struct {
+	Topic  string
+	Bytes  []byte
+	Digest string
+}
+
+// References returns every embedded portable skill reference sorted by topic.
+func References() ([]Reference, error) {
+	entries, err := files.ReadDir(referencesDir)
+	if err != nil {
+		return nil, fmt.Errorf("read embedded references: %w", err)
+	}
+	references := make([]Reference, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".md") {
+			continue
+		}
+		data, err := files.ReadFile(path.Join(referencesDir, name))
+		if err != nil {
+			return nil, fmt.Errorf("read embedded reference %s: %w", name, err)
+		}
+		digest := sha256.Sum256(data)
+		references = append(references, Reference{Topic: strings.TrimSuffix(name, ".md"), Bytes: append([]byte(nil), data...), Digest: "sha256:" + hex.EncodeToString(digest[:])})
+	}
+	return references, nil
+}
+
+// LookupReference returns one embedded reference by topic.
+func LookupReference(topic string) (Reference, bool, error) {
+	references, err := References()
+	if err != nil {
+		return Reference{}, false, err
+	}
+	for _, reference := range references {
+		if reference.Topic == topic {
+			return reference, true, nil
+		}
+	}
+	return Reference{}, false, nil
 }
