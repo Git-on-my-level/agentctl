@@ -240,11 +240,17 @@ func (a *app) run(ctx context.Context, args []string) int {
 		err = a.examplesCommand(renderer, rest[1:])
 	default:
 		err = output.NewError(output.CodeUsage, "unknown command", false).WithDetail("command", rest[0])
-		if suggestion, ok := suggestCommand(rest[0]); ok {
-			err = err.WithDetail("suggestion", suggestion).WithActions(output.NextAction{
-				Label: "Show help for the closest command", Argv: []string{"agentctl", "help", suggestion},
-				Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{},
-			})
+		if rest[0] != "ps" && rest[0] != "agents" {
+			if suggestion, ok := suggestCommand(rest[0]); ok {
+				actionArgv := []string{"agentctl", "help", suggestion}
+				if _, hasTopic := helpTopics()[suggestion]; !hasTopic {
+					actionArgv = []string{"agentctl", suggestion}
+				}
+				err = err.WithDetail("suggestion", suggestion).WithActions(output.NextAction{
+					Label: "Show help for the closest command", Argv: actionArgv,
+					Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{},
+				})
+			}
 		}
 	}
 	if err != nil {

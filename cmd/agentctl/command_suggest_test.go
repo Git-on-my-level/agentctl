@@ -52,3 +52,36 @@ func TestUnknownCommandNamesClosestHelp(t *testing.T) {
 		t.Fatalf("next=%v", doc.Error.NextActions)
 	}
 }
+
+func TestUnknownCommandPreservesLegacyAliases(t *testing.T) {
+	for _, tc := range []struct {
+		cmd      string
+		wantArgv string
+	}{
+		{cmd: "ps", wantArgv: "agentctl help recent"},
+		{cmd: "agents", wantArgv: "agentctl help delegate"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := testApp(&stdout, &stderr).run(context.Background(), []string{tc.cmd})
+		if code != 2 {
+			t.Fatalf("%s: exit=%d stdout=%s stderr=%s", tc.cmd, code, stdout.String(), stderr.String())
+		}
+		var doc struct {
+			Error struct {
+				Details     map[string]any `json:"details"`
+				NextActions []struct {
+					Argv []string `json:"argv"`
+				} `json:"next_actions"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+			t.Fatalf("%s: %v %s", tc.cmd, err, stdout.String())
+		}
+		if _, hasSuggestion := doc.Error.Details["suggestion"]; hasSuggestion {
+			t.Fatalf("%s: unexpected suggestion in details=%v", tc.cmd, doc.Error.Details)
+		}
+		if len(doc.Error.NextActions) != 1 || strings.Join(doc.Error.NextActions[0].Argv, " ") != tc.wantArgv {
+			t.Fatalf("%s: next=%v want %q", tc.cmd, doc.Error.NextActions, tc.wantArgv)
+		}
+	}
+}
