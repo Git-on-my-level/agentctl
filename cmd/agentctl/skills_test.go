@@ -297,3 +297,69 @@ func TestSkillsDriftedCheckoutIsRecordedAndDoctorStillListsSkills(t *testing.T) 
 		t.Fatalf("successful update did not clear the failure: %+v %v", attempt, err)
 	}
 }
+
+func TestSkillsDoctorEvaluatesRecordedSelectionAfterConfigChanges(t *testing.T) {
+	configPath, home := configuredSkillSource(t)
+	ctx := context.Background()
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	if code := a.run(ctx, []string{"--config", configPath, "skills", "reconcile", "--home", home}); code != 0 {
+		t.Fatalf("reconcile exit=%d output=%s", code, stdout.String())
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := skillpack.HubSelection{
+		Remote: cfg.Skills.Source.Remote, Ref: cfg.Skills.Source.Ref, ManifestPath: cfg.Skills.Source.ManifestPath,
+	}
+	checkout, _, err := skillpack.DefaultHubPaths(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := gitFixtureCommand(t, checkout, "rev-parse", "HEAD")
+
+	for _, manifestPath := range []string{recorded.ManifestPath, "manifests/different.json"} {
+		t.Run(manifestPath, func(t *testing.T) {
+			configured := skillpack.HubSelection{
+				Remote: recorded.Remote + "-new", Ref: recorded.Ref, ManifestPath: manifestPath,
+			}
+			cfg.Skills.Source.Remote = configured.Remote
+			cfg.Skills.Source.ManifestPath = configured.ManifestPath
+			if err := config.Save(configPath, cfg, true); err != nil {
+				t.Fatal(err)
+			}
+
+			stdout.Reset()
+			if code := a.run(ctx, []string{"--config", configPath, "skills", "doctor", "--home", home}); code != 0 {
+				t.Fatalf("doctor exit=%d output=%s", code, stdout.String())
+			}
+			var doctor struct {
+				Result struct {
+					Source   skillpack.HubStatus `json:"source"`
+					HubDrift struct {
+						Reason              string                 `json:"reason"`
+						ConfiguredSelection skillpack.HubSelection `json:"configured_selection"`
+						RecordedSelection   skillpack.HubSelection `json:"recorded_selection"`
+						EvaluatedCommit     string                 `json:"evaluated_commit"`
+					} `json:"hub_drift"`
+					Report skillpack.Report `json:"report"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &doctor); err != nil {
+				t.Fatal(err)
+			}
+			drift, report := doctor.Result.HubDrift, doctor.Result.Report
+			if drift.Reason != "remote_changed" || drift.EvaluatedCommit != head ||
+				drift.ConfiguredSelection != configured || drift.RecordedSelection != recorded ||
+				doctor.Result.Source.Selection != configured {
+				t.Fatalf("doctor omitted checkout or selection drift: %s", stdout.String())
+			}
+			if report.Healthy || report.Source.Commit != head || report.Source.Remote != recorded.Remote ||
+				report.Source.ManifestPath != recorded.ManifestPath || len(report.Actions) != 1 ||
+				report.Actions[0].State != "current" {
+				t.Fatalf("doctor did not evaluate the installed skill against the recorded checkout: %s", stdout.String())
+			}
+		})
+	}
+}

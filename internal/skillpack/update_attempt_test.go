@@ -48,3 +48,41 @@ func TestUpdateAttemptCarriesFirstFailureAndBoundsMessage(t *testing.T) {
 		t.Fatalf("record mode = %v %v", info, err)
 	}
 }
+
+func TestConcurrentUpdateAttemptsPreserveFailureCount(t *testing.T) {
+	home := t.TempDir()
+	reconcile, err := acquireLock(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reconcile.Close()
+
+	first := time.Date(2026, 11, 18, 5, 0, 0, 0, time.UTC)
+	if err := RecordUpdateAttempt(home, UpdateAttempt{AttemptedAt: first, Trigger: "auto"}); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 16
+	start := make(chan struct{})
+	results := make(chan error, workers)
+	for i := range workers {
+		go func() {
+			<-start
+			results <- RecordUpdateAttempt(home, UpdateAttempt{
+				AttemptedAt: first.Add(time.Duration(i+1) * time.Second),
+				Trigger:     "auto",
+			})
+		}()
+	}
+	close(start)
+	for range workers {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+
+	attempt, err := ReadUpdateAttempt(home)
+	if err != nil || attempt == nil || attempt.ConsecutiveFailures != workers+1 ||
+		attempt.FirstFailedAt == nil || !attempt.FirstFailedAt.Equal(first) {
+		t.Fatalf("concurrent failures were not preserved: %+v, %v", attempt, err)
+	}
+}

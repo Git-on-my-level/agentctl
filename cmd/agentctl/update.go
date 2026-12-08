@@ -229,14 +229,13 @@ func (a *app) skillsUpdateStatus(ctx context.Context, c common) map[string]any {
 		result["error"] = err.Error()
 		return result
 	}
-	result["configured"], result["healthy"], result["checked_on"], result["commit"], result["drift"] = status.Configured, status.InSync, status.CheckedOn, status.AppliedCommit, status.Drift
+	healthy := status.InSync
+	result["configured"], result["checked_on"], result["commit"], result["drift"] = status.Configured, status.CheckedOn, status.AppliedCommit, status.Drift
 	if attempt, attemptErr := skillpack.ReadUpdateAttempt(home); attemptErr != nil {
 		result["last_attempt_error"] = attemptErr.Error()
 	} else if attempt != nil {
 		result["last_attempt"] = attempt
-		if !attempt.Succeeded {
-			result["healthy"] = false
-		}
+		healthy = healthy && attempt.Succeeded
 	}
 	if status.InSync && status.Configured {
 		detected, problem := parseBootstrapHarnesses(home, "", "", a.getenv)
@@ -249,8 +248,10 @@ func (a *app) skillsUpdateStatus(ctx context.Context, c common) map[string]any {
 			result["healthy"], result["error"] = false, planErr.Error()
 			return result
 		}
-		result["healthy"], result["conflicts"], result["changed"], result["unsupported"] = report.Healthy, report.Conflicts, report.Changed, report.Unsupported
+		healthy = healthy && report.Healthy
+		result["conflicts"], result["changed"], result["unsupported"] = report.Conflicts, report.Changed, report.Unsupported
 	}
+	result["healthy"] = healthy
 	return result
 }
 

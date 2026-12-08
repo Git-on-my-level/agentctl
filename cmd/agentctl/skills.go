@@ -236,14 +236,18 @@ func (a *app) skillsCommand(ctx context.Context, renderer output.Renderer, c com
 // refuse a drifted checkout.
 func (a *app) skillsDoctorDrifted(renderer output.Renderer, home string, detected []string, policy string, hubStatus skillpack.HubStatus) *output.Error {
 	drift := map[string]any{"drift": hubStatus.Drift, "applied_commit": hubStatus.AppliedCommit, "checkout_commit": hubStatus.CheckoutCommit, "checkout_clean": hubStatus.CheckoutClean, "skills_evaluated": false}
+	checkoutStatus := hubStatus
 	if hubStatus.RecordedSelection != nil {
 		drift["reason"] = skillpack.SelectionDriftReason(*hubStatus.RecordedSelection, hubStatus.Selection)
+		drift["configured_selection"] = hubStatus.Selection
+		drift["recorded_selection"] = *hubStatus.RecordedSelection
+		checkoutStatus.Selection = *hubStatus.RecordedSelection
 	}
 	report := skillpack.Report{}
 	// The installed copies are judged against the tree that is actually on
 	// disk, which is the checkout HEAD, and the result says so.
 	if hubStatus.CheckoutCommit != "" {
-		source := skillpack.SourceFromHubStatus(hubStatus)
+		source := skillpack.SourceFromHubStatus(checkoutStatus)
 		source.Commit = hubStatus.CheckoutCommit
 		planned, err := skillpack.Plan(skillpack.Options{Source: source, Home: home, DetectedHarnesses: detected})
 		if err == nil {

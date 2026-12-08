@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const updateAttemptSchemaVersion = 1
@@ -52,6 +55,39 @@ func RecordUpdateAttempt(home string, attempt UpdateAttempt) error {
 	if err != nil {
 		return err
 	}
+	directory := filepath.Dir(path)
+	if err := validateNoSymlinkComponents(directory); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return err
+	}
+	if err := validateNoSymlinkComponents(directory); err != nil {
+		return err
+	}
+	// Failed reconciles must be recordable even while skills.lock is held.
+	lock, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	info, err := lock.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: Skill Hub update record lock is unmanaged", ErrConflict)
+	}
+	for {
+		err = unix.Flock(int(lock.Fd()), unix.LOCK_EX)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
+
 	attempt.SchemaVersion = updateAttemptSchemaVersion
 	attempt.AttemptedAt = attempt.AttemptedAt.UTC()
 	attempt.Error = boundAttemptError(attempt.Error)
@@ -65,12 +101,6 @@ func RecordUpdateAttempt(home string, attempt UpdateAttempt) error {
 			count = previous.ConsecutiveFailures + 1
 		}
 		attempt.FirstFailedAt, attempt.ConsecutiveFailures = &first, count
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	if err := validateNoSymlinkComponents(filepath.Dir(path)); err != nil {
-		return err
 	}
 	data, err := json.MarshalIndent(attempt, "", "  ")
 	if err != nil {
