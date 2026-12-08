@@ -235,7 +235,13 @@ func (a *app) skillsUpdateStatus(ctx context.Context, c common) map[string]any {
 		result["last_attempt_error"] = attemptErr.Error()
 	} else if attempt != nil {
 		result["last_attempt"] = attempt
-		healthy = healthy && attempt.Succeeded
+		matchesSelection := attempt.SelectionDigest == skillSelectionDigest(status.Selection)
+		if attempt.SelectionDigest != "" {
+			result["last_attempt_matches_selection"] = matchesSelection
+		}
+		if attempt.SelectionDigest == "" || matchesSelection {
+			healthy = healthy && attempt.Succeeded
+		}
 	}
 	if status.InSync && status.Configured {
 		detected, problem := parseBootstrapHarnesses(home, "", "", a.getenv)
@@ -313,6 +319,9 @@ func (a *app) applySkillsAutoClean(ctx context.Context, home string, selection s
 // is best effort and never changes the update result.
 func (a *app) recordSkillsUpdateAttempt(ctx context.Context, home string, selection skillpack.HubSelection, explicit bool, report skillpack.Report, err error) {
 	attempt := skillpack.UpdateAttempt{AttemptedAt: a.currentTime(), Trigger: "auto", Succeeded: err == nil, Healthy: err == nil && report.Healthy, Conflicts: report.Conflicts}
+	if normalized, selectionErr := skillpack.NormalizeHubSelection(selection); selectionErr == nil {
+		attempt.SelectionDigest = skillSelectionDigest(normalized)
+	}
 	if explicit {
 		attempt.Trigger = "explicit"
 	}
@@ -324,6 +333,11 @@ func (a *app) recordSkillsUpdateAttempt(ctx context.Context, home string, select
 		}
 	}
 	_ = skillpack.RecordUpdateAttempt(home, attempt)
+}
+
+func skillSelectionDigest(selection skillpack.HubSelection) string {
+	// Normalized selections cannot contain NUL, so it separates the fields unambiguously.
+	return sha256Digest([]byte(selection.Remote + "\x00" + selection.Ref + "\x00" + selection.ManifestPath))
 }
 
 func (a *app) liveOwnerIDs() ([]string, error) {

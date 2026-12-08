@@ -220,7 +220,7 @@ func TestUpdateStatusAndWorkerKeepExplicitConfigSelection(t *testing.T) {
 	}
 }
 
-func TestUpdateStatusStaysUnhealthyAfterSkillFetchFails(t *testing.T) {
+func TestUpdateStatusReportsFetchFailuresForSelectedSkillHub(t *testing.T) {
 	configPath, home := configuredSkillSource(t)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
@@ -232,9 +232,10 @@ func TestUpdateStatusStaysUnhealthyAfterSkillFetchFails(t *testing.T) {
 	}
 
 	type skillsStatus struct {
-		Healthy     bool                     `json:"healthy"`
-		Changed     *int                     `json:"changed"`
-		LastAttempt *skillpack.UpdateAttempt `json:"last_attempt"`
+		Healthy            bool                     `json:"healthy"`
+		Changed            *int                     `json:"changed"`
+		LastAttempt        *skillpack.UpdateAttempt `json:"last_attempt"`
+		LastAttemptMatches *bool                    `json:"last_attempt_matches_selection"`
 	}
 	readStatus := func() skillsStatus {
 		t.Helper()
@@ -268,7 +269,8 @@ func TestUpdateStatusStaysUnhealthyAfterSkillFetchFails(t *testing.T) {
 		t.Fatal("update succeeded with the Git remote unavailable")
 	}
 	if status := readStatus(); status.Healthy || status.Changed == nil || *status.Changed != 0 ||
-		status.LastAttempt == nil || status.LastAttempt.Succeeded {
+		status.LastAttempt == nil || status.LastAttempt.Succeeded ||
+		status.LastAttemptMatches == nil || !*status.LastAttemptMatches {
 		t.Fatalf("expected a failed attempt and a clean local plan: %s", stdout.String())
 	}
 
@@ -280,6 +282,20 @@ func TestUpdateStatusStaysUnhealthyAfterSkillFetchFails(t *testing.T) {
 	}
 	if status := readStatus(); !status.Healthy || status.LastAttempt == nil || !status.LastAttempt.Succeeded {
 		t.Fatalf("expected health to recover after a successful update: %s", stdout.String())
+	}
+
+	alternateConfig := filepath.Join(filepath.Dir(configPath), "alternate.json")
+	cfg.Skills.Source.Ref = "alternate"
+	if err := config.Save(alternateConfig, cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	if code := a.run(ctx, []string{"--config", alternateConfig, "skills", "update", "--home", home}); code == 0 {
+		t.Fatalf("update unexpectedly accepted a different ref: %s", stdout.String())
+	}
+	if status := readStatus(); !status.Healthy || status.LastAttempt == nil || status.LastAttempt.Succeeded ||
+		status.LastAttemptMatches == nil || *status.LastAttemptMatches {
+		t.Fatalf("expected the alternate failure to leave this selection healthy: %s", stdout.String())
 	}
 }
 

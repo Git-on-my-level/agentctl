@@ -39,10 +39,12 @@ Each automatic or explicit update records its outcome in
 `~/.local/state/agentctl/skill-update-last.json` (`succeeded`, `error_code`,
 bounded `error`, `drift`, and for repeated failures `first_failed_at` and
 `consecutive_failures`). The daily worker has no terminal, so this record is
-where its failure becomes visible: `agentctl update status` reports it as
-`skills.last_attempt` and marks skills unhealthy while the last attempt failed,
-and `agentctl skills doctor` reports it as `last_update`. A successful update
-clears the failure.
+where its failure becomes visible. `agentctl update status` shows the home-wide
+record as `skills.last_attempt`. Its `selection_digest` identifies the normalized
+remote, ref, and manifest. `last_attempt_matches_selection` tells whether that
+attempt applies to the current configuration. A failed matching attempt marks
+skills unhealthy. Older records without a digest still apply to the home.
+`agentctl skills doctor` shows the same record as `last_update`.
 
 ## Manifest
 

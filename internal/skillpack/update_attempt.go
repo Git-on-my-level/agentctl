@@ -24,15 +24,16 @@ const maxAttemptErrorBytes = 512
 // Hub update. The daily worker has no terminal, so this file is the only place
 // its failure is visible; status and doctor read it back.
 type UpdateAttempt struct {
-	SchemaVersion int       `json:"schema_version"`
-	AttemptedAt   time.Time `json:"attempted_at"`
-	Trigger       string    `json:"trigger"`
-	Succeeded     bool      `json:"succeeded"`
-	Healthy       bool      `json:"healthy"`
-	Conflicts     int       `json:"conflicts"`
-	ErrorCode     string    `json:"error_code,omitempty"`
-	Error         string    `json:"error,omitempty"`
-	Drift         []string  `json:"drift,omitempty"`
+	SchemaVersion   int       `json:"schema_version"`
+	AttemptedAt     time.Time `json:"attempted_at"`
+	Trigger         string    `json:"trigger"`
+	SelectionDigest string    `json:"selection_digest,omitempty"`
+	Succeeded       bool      `json:"succeeded"`
+	Healthy         bool      `json:"healthy"`
+	Conflicts       int       `json:"conflicts"`
+	ErrorCode       string    `json:"error_code,omitempty"`
+	Error           string    `json:"error,omitempty"`
+	Drift           []string  `json:"drift,omitempty"`
 	// FirstFailedAt and ConsecutiveFailures survive repeated failures so a
 	// retry on every invocation does not hide how long the update has failed.
 	FirstFailedAt       *time.Time `json:"first_failed_at,omitempty"`
