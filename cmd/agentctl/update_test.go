@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Git-on-my-level/agentctl/internal/config"
+	"github.com/Git-on-my-level/agentctl/internal/skillpack"
 	"github.com/Git-on-my-level/agentctl/internal/testutil"
 	"github.com/Git-on-my-level/agentctl/internal/updatecheck"
 )
@@ -215,6 +217,85 @@ func TestUpdateStatusAndWorkerKeepExplicitConfigSelection(t *testing.T) {
 	path, err := configPath(parsed)
 	if err != nil || path != selected {
 		t.Fatalf("worker path=%q err=%v", path, err)
+	}
+}
+
+func TestUpdateStatusReportsFetchFailuresForSelectedSkillHub(t *testing.T) {
+	configPath, home := configuredSkillSource(t)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	ctx := context.Background()
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	if code := a.run(ctx, []string{"--config", configPath, "skills", "reconcile", "--home", home}); code != 0 {
+		t.Fatalf("reconcile exit=%d output=%s", code, stdout.String())
+	}
+
+	type skillsStatus struct {
+		Healthy            bool                     `json:"healthy"`
+		Changed            *int                     `json:"changed"`
+		LastAttempt        *skillpack.UpdateAttempt `json:"last_attempt"`
+		LastAttemptMatches *bool                    `json:"last_attempt_matches_selection"`
+	}
+	readStatus := func() skillsStatus {
+		t.Helper()
+		stdout.Reset()
+		if code := a.run(ctx, []string{"--config", configPath, "update", "status"}); code != 0 {
+			t.Fatalf("status exit=%d output=%s", code, stdout.String())
+		}
+		var envelope struct {
+			Result struct {
+				Skills skillsStatus `json:"skills"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		return envelope.Result.Skills
+	}
+	if status := readStatus(); !status.Healthy || status.Changed == nil || *status.Changed != 0 {
+		t.Fatalf("expected a healthy checkout and install: %s", stdout.String())
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := cfg.Skills.Source.Remote
+	unavailable := remote + "-unavailable"
+	if err := os.Rename(remote, unavailable); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.updateSkillsAutoClean(ctx, common{configPath: configPath}, true); err == nil {
+		t.Fatal("update succeeded with the Git remote unavailable")
+	}
+	if status := readStatus(); status.Healthy || status.Changed == nil || *status.Changed != 0 ||
+		status.LastAttempt == nil || status.LastAttempt.Succeeded ||
+		status.LastAttemptMatches == nil || !*status.LastAttemptMatches {
+		t.Fatalf("expected a failed attempt and a clean local plan: %s", stdout.String())
+	}
+
+	if err := os.Rename(unavailable, remote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.updateSkillsAutoClean(ctx, common{configPath: configPath}, true); err != nil {
+		t.Fatal(err)
+	}
+	if status := readStatus(); !status.Healthy || status.LastAttempt == nil || !status.LastAttempt.Succeeded {
+		t.Fatalf("expected health to recover after a successful update: %s", stdout.String())
+	}
+
+	alternateConfig := filepath.Join(filepath.Dir(configPath), "alternate.json")
+	cfg.Skills.Source.Ref = "alternate"
+	if err := config.Save(alternateConfig, cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	if code := a.run(ctx, []string{"--config", alternateConfig, "skills", "update", "--home", home}); code == 0 {
+		t.Fatalf("update unexpectedly accepted a different ref: %s", stdout.String())
+	}
+	if status := readStatus(); !status.Healthy || status.LastAttempt == nil || status.LastAttempt.Succeeded ||
+		status.LastAttemptMatches == nil || *status.LastAttemptMatches {
+		t.Fatalf("expected the alternate failure to leave this selection healthy: %s", stdout.String())
 	}
 }
 
