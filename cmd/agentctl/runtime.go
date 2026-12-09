@@ -758,12 +758,17 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			return a.finishNativeTurn(launchCtx, renderer, c, execution)
 		}
 		if launchCtx.Err() == nil && nativeApprovalWaitExpired(approvalWaitSince, a.now()) {
-			cancelErr := runtime.Cancel(context.Background(), adapter.CancelRequest{Ref: launch.Session.Ref, Signal: "term", Grace: nativeOwnerCancelGrace})
-			if cancelErr != nil {
-				cancelErr = runtime.Cancel(context.Background(), adapter.CancelRequest{Ref: launch.Session.Ref, Signal: "kill"})
+			if cancelErr := runtime.Cancel(context.Background(), adapter.CancelRequest{Ref: launch.Session.Ref, Signal: "term", Grace: nativeOwnerCancelGrace}); cancelErr != nil {
+				_ = runtime.Cancel(context.Background(), adapter.CancelRequest{Ref: launch.Session.Ref, Signal: "kill"})
 			}
-			if slot != nil && cancelErr == nil {
-				slot.ChildReaped()
+			// Wait out process-group exit before releasing admission or
+			// collecting nested children.
+			execution, _, waitErr, waitProblem := a.waitForNativeExitWithLease(launchCtx, c, runtime, launch.Session.Ref, execution)
+			if waitProblem != nil {
+				return waitProblem
+			}
+			if waitErr != nil && !errors.Is(waitErr, context.Canceled) && !errors.Is(waitErr, context.DeadlineExceeded) {
+				return mapAdapterError("wait for native process exit", waitErr).WithDetail("execution_id", execution.ID.String())
 			}
 			a.settleSteerInbox(c, execution.ID, inbox)
 			writeJournal, current, openProblem := a.openExecutionWriteOwned(c, execution.ID)
@@ -772,16 +777,21 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			}
 			if current.State.Terminal() {
 				writeJournal.Close()
-				return writeExecution(renderer, current, "run")
+				execution = current
+			} else {
+				timedOut := nativeApprovalWaitFailure(launch.Session.Ref, waitErr == nil)
+				execution, err = a.finalizeResultConverging(context.Background(), c, writeJournal, current, timedOut, a.now().UTC(), opts.noStoreResult)
+				writeJournal.Close()
+				if err != nil {
+					return mapStoreError("record native approval timeout", err)
+				}
+				a.anxRegisterTerminal(c, execution.ID)
 			}
-			result := nativeApprovalWaitFailure(launch.Session.Ref, cancelErr == nil)
-			execution, err = a.finalizeResultConverging(context.Background(), c, writeJournal, current, result, a.now().UTC(), opts.noStoreResult)
-			writeJournal.Close()
-			if err != nil {
-				return mapStoreError("record native approval timeout", err)
+			if waitErr == nil {
+				slot.ChildReaped()
+				slot.Close()
 			}
-			a.anxRegisterTerminal(c, execution.ID)
-			return writeExecution(renderer, execution, "run")
+			return a.finishNativeTurn(launchCtx, renderer, c, execution)
 		}
 		// Apply steering only after this tick's observation. A late message
 		// must not run on the loop before a completed result is recorded, and
@@ -2577,6 +2587,8 @@ func allowlistedFailureMessage(failure model.OutcomeFailure) string {
 		return "Native command approval remained unresolved for 10 minutes; the execution was cancelled."
 	case nativeCommandDeclinedDiagnostic:
 		return "Codex declined a command because headless approval is disabled; the execution was cancelled."
+	case "codex_rollout_evidence_unavailable":
+		return "Codex completed a turn, but its current rollout could not be verified."
 	case "native_event_write_failed":
 		return "native event recording failed; child reaped"
 	case "native_owner_failed":
@@ -2703,6 +2715,8 @@ func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, provid
 		return nativeApprovalWaitDiagnostic, "timeout", "permission", false
 	case nativeCommandDeclinedDiagnostic:
 		return nativeCommandDeclinedDiagnostic, "permission", "permission", false
+	case "codex_rollout_evidence_unavailable":
+		return "codex_rollout_evidence_unavailable", "observation", "", false
 	case "opencode_provider_invalid_request":
 		return diagnosticCode, "provider", "provider", false
 	case "native_event_write_failed", "native_owner_failed", "detached_worker_start_failed":

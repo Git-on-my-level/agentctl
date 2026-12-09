@@ -285,6 +285,30 @@ func TestCodexUnrelatedToolOutputQuotingDenialDoesNotFail(t *testing.T) {
 	}
 }
 
+func TestLatestCodexRolloutSkipsUnreadableSibling(t *testing.T) {
+	threadID := "550e8400-e29b-41d4-a716-446655440099"
+	home := t.TempDir()
+	bad := filepath.Join(home, "sessions", "2020", "01", "01")
+	if err := os.MkdirAll(bad, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bad, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(bad, 0o700) })
+	rollout := filepath.Join(home, "sessions", "2026", "11", "25", "rollout-2026-11-25T00-00-00-00000000-"+threadID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(rollout), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rollout, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, found, err := latestCodexRollout(home, threadID)
+	if err != nil || !found || file.Path != rollout {
+		t.Fatalf("latest=%#v found=%v err=%v", file, found, err)
+	}
+}
+
 func TestCodexMissingOrMalformedRolloutFailsClosed(t *testing.T) {
 	for _, test := range []struct {
 		name      string

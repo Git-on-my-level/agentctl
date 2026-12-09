@@ -229,12 +229,17 @@ func latestCodexRollout(codexHome, threadID string) (codexRolloutFile, bool, err
 	var candidates []codexRolloutFile
 	entries := 0
 	err = filepath.WalkDir(resolved, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			// Keep searching after an unreadable sibling. The entry cap below
+			// still bounds a readable tree.
+			if entry != nil && entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		entries++
 		if entries > codexRolloutMaxEntries {
 			return errors.New("session entry bound exceeded")
-		}
-		if walkErr != nil {
-			return walkErr
 		}
 		if entry.IsDir() || !isCodexRolloutFilename(entry.Name(), threadID) {
 			return nil
