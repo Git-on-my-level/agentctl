@@ -55,7 +55,7 @@ func (a *app) portableSkillDigest() (string, string, *output.Error) {
 		home, _ = os.UserHomeDir()
 	}
 	if home != "" {
-		for _, root := range []string{".agents/skills", ".codex/skills", ".hermes/skills", ".claude/skills", ".cursor/skills", ".omp/agent/skills"} {
+		for _, root := range []string{".gemini/config/skills", ".agents/skills", ".codex/skills", ".hermes/skills", ".claude/skills", ".cursor/skills", ".omp/agent/skills"} {
 			candidates = append(candidates, filepath.Join(home, filepath.FromSlash(root), "agentctl-portable", "SKILL.md"))
 		}
 	}

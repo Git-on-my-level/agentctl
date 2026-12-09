@@ -59,6 +59,7 @@ force. See [child work and its coverage boundaries](docs/child-work.md).
 
 | Agent | Executable |
 | --- | --- |
+| Antigravity | `agy` |
 | Claude Code | `claude` |
 | Codex | `codex` |
 | Cursor | `cursor-agent` |
@@ -73,7 +74,9 @@ force. See [child work and its coverage boundaries](docs/child-work.md).
 Follow-up turns and steering depend on what each CLI supports;
 `agentctl capabilities <agent>` reports the current answer. agentctl can also
 dispatch work to [Multica](docs/optional-integrations.md) agents on other
-machines.
+machines. Antigravity uses the native CLI login and supports managed streaming
+input and same-conversation follow-ups. See [the Antigravity adapter](docs/adapters.md#antigravity)
+for commands and permission behavior.
 
 ## Install
 

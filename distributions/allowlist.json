@@ -26,6 +26,7 @@
     }
   ],
   "harnesses": [
+    "antigravity",
     "hermes",
     "codex",
     "claude",

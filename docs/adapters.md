@@ -117,7 +117,7 @@ Launch receives an argv array after `--`; no shell re-parsing is permitted:
 agentctl run -- codex exec --json -m gpt-5.6-sol "task"
 ```
 
-For known executable names, `run` infers the adapter (`codex`, `cursor-agent`,
+For known executable names, `run` infers the adapter (`agy`, `codex`, `cursor-agent`,
 `claude`, `devin`, `devin-cloud`, `omp`, `openclaw`, `opencode`, and `zcode`). `--adapter <name>` remains an explicit override when an
 executable is ambiguous or the caller has a reviewed authority mapping. The
 argv after `--` is preserved through admission; OpenClaw adds an isolated
@@ -142,7 +142,7 @@ Capability negotiation is invocation-scoped. Backend probing establishes what
 an installed adapter can support; the exact argv establishes what this launch
 actually supports. When stored result content is required, Codex and ZCode require
 `--json`, Cursor and Claude require `--output-format stream-json`, OMP
-requires `--mode json`, OpenCode requires `run --format json`, OpenClaw requires
+requires `--mode json`, Antigravity requires headless `--output-format stream-json`, OpenCode requires `run --format json`, OpenClaw requires
 `agent --local --json -m <nonempty prompt>`, and Devin accepts ACP (`devin acp`) or expert print mode (`-p`). A missing or conflicting mode fails before dependency
 probing, journal creation, or child launch. agentctl reports the required mode
 but never silently rewrites the caller's argv.
@@ -171,6 +171,38 @@ model read them. Native child execution metadata is defined in the
 [execution envelope](execution-envelope.md#native-child-environment).
 
 ## Initial adapters
+
+### Antigravity
+
+- The canonical adapter is `antigravity` (`agy` is an alias). Discovery checks
+  PATH and then `~/.local/bin/agy`. The read-only version probe runs
+  `agy --version`. Sign in once in an interactive Antigravity CLI session
+  before running headless. The probe reports installation and version.
+- An expert one-shot invocation can use
+  `agentctl run -- agy --output-format stream-json -p "Summarize this change"`.
+  Managed delegation uses `--input-format stream-json --output-format stream-json`
+  and submits the prompt as an NDJSON user message. Configure the exact
+  `model` and optionally `effort` (`low`, `medium`, `high`, `xhigh`, or `max`).
+- Coding delegates disable slash expansion and use the native permissions
+  policy unless `delegation.unattended_coding_permissions` grants
+  `--dangerously-skip-permissions`. `read_only` access is unavailable because
+  `--mode plan` applies a planning instruction without enforcing write
+  restrictions under the native permission policy.
+  [Google Antigravity execution modes](https://antigravity.google/docs/cli/modes/)
+- Only a structured `result` with `status: SUCCESS` and a clean process exit
+  can complete the execution. The terminal response takes precedence. An
+  empty response can use the bounded text deltas of the latest assistant
+  response step, labeled `assistant_message_fallback`. Progress events carry
+  metadata. The result carries the numeric native
+  usage counters, which can be cumulative within an open stream.
+- Managed streaming supports queued live input and acknowledges it when the
+  native CLI finishes the corresponding `user_input` step. A completed
+  managed execution can be continued with `--conversation <recorded-id>`.
+  A new turn uses the recorded conversation and original recipe. Native
+  observations and control are limited to the owned process.
+  [Google Antigravity headless mode](https://antigravity.google/docs/cli/headless/)
+- Bootstrap and managed skill packs use `~/.gemini/config/skills`.
+  [Google Antigravity customization discovery](https://antigravity.google/docs/customization-discovery/)
 
 ### Codex
 
@@ -777,3 +809,33 @@ Every adapter requires fixture tests for:
 
 Live smoke tests are optional and separately gated because they may consume
 provider resources or mutate session caches.
+
+### Codex Cloud and Cursor Cloud
+
+Name the cloud harness in `selector.harness`, or choose a configured
+`selector.pool` that contains it. Both use a pushed GitHub branch and
+stay out of local workspace ownership. Cloud access, model availability,
+and branch availability are resolved by the provider. Structured Multica
+delegation remains unavailable.
+
+| Harness | Native authority | How to collect |
+| --- | --- | --- |
+| `codex-cloud` | `codex cloud exec --env ID --branch BRANCH -c 'model="MODEL"' -- PROMPT` | `--wait` returns the cloud task ID after submission. Use the returned status and diff commands to follow progress and review changes. Apply is explicit. |
+| `cursor-cloud` | Host-native `CloudAgent` tool | Both plan and execution requests return `launch_status: "handoff"` with the model, GitHub `owner/repo`, branch and prompt source. Invoke `CloudAgent` from the calling host using the original prompt. |
+
+Codex Cloud plans show prompt-free argv, launch environment, and
+`cloud.repo` and `cloud.branch` derived from local Git metadata. A plan
+runs no provider CLI. With `--detach`, use `agentctl await <id>` or
+`agentctl status <id>` for the local launcher's `cloud_receipt`. A
+completed local execution means the launch CLI returned a recognized
+receipt and exited successfully. The cloud task continues under provider
+authority. A failed or interrupted submission can leave remote work
+behind. Inspect any returned receipt and check the provider before using
+a new request key. Replaying the original key recovers the journaled launch.
+
+Cursor handoff reads the checkout's repository-local origin, including linked
+worktrees, and starts no process or journal record. The caller owns
+execution and request-key deduplication. A `prompt_stdin: true` handoff
+uses the bytes originally supplied by the caller. A file handoff returns
+the resolved `prompt_path`. A plan previews the same handoff without
+authorizing a tool call.

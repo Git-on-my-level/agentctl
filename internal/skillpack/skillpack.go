@@ -341,7 +341,7 @@ func validateManifest(manifest Manifest) error {
 		targetSeen := map[string]bool{}
 		for _, target := range skill.Targets {
 			switch target {
-			case "claude", "codex", "cursor", "hermes", "omp", "multica":
+			case "antigravity", "claude", "codex", "cursor", "hermes", "omp", "multica":
 			default:
 				return fmt.Errorf("skill %q has unsupported target %q", skill.Name, target)
 			}
@@ -733,6 +733,8 @@ func validateNoSymlinkComponents(path string) error {
 
 func harnessRoot(home, harness string) string {
 	switch harness {
+	case "antigravity":
+		return filepath.Join(home, ".gemini", "config", "skills")
 	case "claude":
 		return filepath.Join(home, ".claude", "skills")
 	case "codex", "omp":

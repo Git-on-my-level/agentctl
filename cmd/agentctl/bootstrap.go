@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/output"
 	"github.com/Git-on-my-level/agentctl/internal/portableasset"
@@ -118,11 +119,16 @@ type bootstrapHarnessSpec struct {
 	Canonical             func(string) string
 	Compatibility         []func(string) string
 	ConfigCandidates      func(string) []string
+	HomeExecutable        func(string) string
+	DetectionDirectories  func(string) []string
 	InstructionCandidates func(string) []string
 	CreateMissing         bool
 }
 
 var bootstrapHarnessSpecs = []bootstrapHarnessSpec{
+	{Name: "antigravity", Executables: []string{"agy"}, HomeExecutable: adapter.AntigravityHomeLauncher,
+		Canonical:            func(home string) string { return filepath.Join(home, ".gemini", "config", "skills") },
+		DetectionDirectories: configCandidates(".gemini", "antigravity-cli", "config"), CreateMissing: true},
 	{Name: "claude", Executables: []string{"claude"}, Canonical: func(home string) string { return filepath.Join(home, ".claude", "skills") }, ConfigCandidates: configCandidates(".claude", "settings.json", "config.json"), InstructionCandidates: configCandidates(".claude", "CLAUDE.md"), CreateMissing: true},
 	{Name: "codex", Executables: []string{"codex"}, Canonical: func(home string) string { return filepath.Join(home, ".agents", "skills") }, Compatibility: []func(string) string{func(home string) string { return filepath.Join(home, ".codex", "skills") }}, ConfigCandidates: configCandidates(".codex", "config.toml", "config.json"), InstructionCandidates: configCandidates(".codex", "AGENTS.override.md", "AGENTS.md"), CreateMissing: true},
 	{Name: "cursor", Executables: []string{"cursor-agent"}, Canonical: func(home string) string { return filepath.Join(home, ".cursor", "skills") }, ConfigCandidates: configCandidates(".cursor", "config.json", "settings.json"), InstructionCandidates: configCandidates(".cursor", "AGENTS.md"), CreateMissing: true},
@@ -255,7 +261,7 @@ func parseBootstrapHarnesses(home, harnessValue, expectedValue string, getenv fu
 	if strings.TrimSpace(value) == "" {
 		return detectBootstrapHarnesses(home, getenv), nil
 	}
-	allowed := map[string]bool{"codex": true, "omp": true, "hermes": true, "claude": true, "cursor": true, "multica": true}
+	allowed := map[string]bool{"antigravity": true, "codex": true, "omp": true, "hermes": true, "claude": true, "cursor": true, "multica": true}
 	seen := map[string]bool{}
 	for _, raw := range strings.Split(value, ",") {
 		name := strings.ToLower(strings.TrimSpace(raw))
@@ -280,6 +286,17 @@ func detectBootstrapHarnesses(home string, getenv func(string) string) []string 
 			if path := bootstrapLookPath(executable, getenv); path != "" {
 				found = true
 				break
+			}
+		}
+		if !found && spec.HomeExecutable != nil {
+			found = bootstrapLookPath(spec.HomeExecutable(home), getenv) != ""
+		}
+		if !found && spec.DetectionDirectories != nil {
+			for _, candidate := range spec.DetectionDirectories(home) {
+				if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+					found = true
+					break
+				}
 			}
 		}
 		if !found && spec.ConfigCandidates != nil {

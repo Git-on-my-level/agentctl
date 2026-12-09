@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Git-on-my-level/agentctl/internal/admission"
+	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
 )
 
 const SchemaVersion = 1
@@ -100,7 +101,8 @@ type DelegationPolicy struct {
 }
 
 type Adapter struct {
-	Executable string `json:"executable,omitempty"`
+	Environment string `json:"environment,omitempty"`
+	Executable  string `json:"executable,omitempty"`
 }
 
 // AgentPreferences records human- and agent-readable delegation guidance.
@@ -224,8 +226,16 @@ func (c Config) Validate() error {
 			return errors.New("profile name cannot be empty")
 		}
 		for adapterName, adapter := range profile.Adapters {
-			if strings.TrimSpace(adapterName) == "" || strings.TrimSpace(adapter.Executable) == "" {
+			harness, _ := launchrecipe.CanonicalHarness(adapterName)
+			cloud := launchrecipe.SupportsCloudEnvironment(harness)
+			if strings.TrimSpace(adapterName) == "" || (strings.TrimSpace(adapter.Executable) == "" && (!cloud || adapter.Executable != "")) || harness == "cursor-cloud" {
 				return fmt.Errorf("profile %q has invalid adapter entry", name)
+			}
+			if cloud && adapter.Environment == "" {
+				return fmt.Errorf("profile %q adapter %q requires environment for codex cloud exec --env", name, adapterName)
+			}
+			if adapter.Environment != "" && (!cloud || !launchrecipe.ValidCloudEnvironment(adapter.Environment)) {
+				return fmt.Errorf("profile %q adapter %q has invalid environment", name, adapterName)
 			}
 		}
 		if profile.Multica != nil {

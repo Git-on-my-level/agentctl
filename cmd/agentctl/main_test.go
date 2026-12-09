@@ -74,7 +74,7 @@ func TestAutomaticMaintenanceRunsOnlyWithExternalWork(t *testing.T) {
 		{args: []string{"run", "--plan", "--allow-missing-result", "--", "/bin/true"}, wantCode: -1},
 		{args: []string{"run", "--allow-missing-result", "--", "/bin/true"}, wantCode: -1, wantCalled: true},
 		{args: []string{"delegate", "--plan"}, wantCode: -1},
-		{args: []string{"delegate"}, wantCode: -1, wantCalled: true},
+		{args: []string{"delegate"}, wantCode: -1},
 		{args: []string{"dispatch", "--plan"}, wantCode: -1},
 		{args: []string{"dispatch"}, wantCode: -1, wantCalled: true},
 	} {
@@ -316,7 +316,7 @@ func TestHelpAwaitDefaultHasNoTimeout(t *testing.T) {
 
 func TestRunDefaultsInferAdapterWithoutWallTimeout(t *testing.T) {
 	tests := []struct{ executable, adapter string }{
-		{"/opt/bin/codex", "codex"}, {"cursor-agent", "cursor"}, {"claude.exe", "claude"}, {"omp", "omp"}, {"zcode", "zcode"}, {"/opt/bin/devin", "devin"}, {"openclaw", "openclaw"}, {"/bin/echo", "generic-process"},
+		{"/opt/bin/agy", "antigravity"}, {"/opt/bin/codex", "codex"}, {"cursor-agent", "cursor"}, {"claude.exe", "claude"}, {"omp", "omp"}, {"zcode", "zcode"}, {"/opt/bin/devin", "devin"}, {"openclaw", "openclaw"}, {"/bin/echo", "generic-process"},
 	}
 	for _, test := range tests {
 		opts, problem := parseRun([]string{"--", test.executable, "task"})

@@ -344,3 +344,23 @@ func TestRejectsSymlinkedSkillContent(t *testing.T) {
 		t.Fatal("symlinked content was accepted")
 	}
 }
+
+func TestReconcileAntigravitySkill(t *testing.T) {
+	home := t.TempDir()
+	source := writeFixture(t, t.TempDir(), Manifest{SchemaVersion: SchemaVersion, Skills: []Skill{
+		{Name: "test-skill", Path: "skills/test-skill", Targets: []string{"antigravity"}},
+	}})
+	options := Options{Source: source, Home: home, DetectedHarnesses: []string{"antigravity"}}
+	report, err := Reconcile(options)
+	if err != nil || !report.Healthy || report.Applied != 1 || report.Changed != 0 {
+		t.Fatalf("report=%+v err=%v", report, err)
+	}
+	path := filepath.Join(home, ".gemini", "config", "skills", "test-skill")
+	if _, err := os.Stat(filepath.Join(path, "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	report, err = Reconcile(options)
+	if err != nil || !report.Healthy || report.Applied != 0 {
+		t.Fatalf("repeated reconcile report=%+v err=%v", report, err)
+	}
+}

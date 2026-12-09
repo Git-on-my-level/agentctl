@@ -174,6 +174,9 @@ func (p CapacityPool) validate(name string) error {
 		if !capacityNamePattern.MatchString(candidate.Account) {
 			return fmt.Errorf("%s: account must be lowercase letters, digits, dots, dashes or underscores", where)
 		}
+		if candidate.Executable != "" && harness == "cursor-cloud" {
+			return fmt.Errorf("%s: cursor-cloud uses the host CloudAgent tool", where)
+		}
 		if candidate.Executable != "" && !filepath.IsAbs(candidate.Executable) {
 			return fmt.Errorf("%s: executable must be an absolute path", where)
 		}

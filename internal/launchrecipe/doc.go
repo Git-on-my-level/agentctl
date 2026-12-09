@@ -9,7 +9,8 @@
 //   - Permission-broadening flags are injected only when
 //     UnattendedCodingPermissions is true, access is coding (the default),
 //     and the harness has a reviewed flag: Cursor --force, Claude Code
-//     --permission-mode bypassPermissions, OpenCode --auto, and Devin ACP
+//     --permission-mode bypassPermissions, Antigravity
+//     --dangerously-skip-permissions, OpenCode --auto, and Devin ACP
 //     one-operation approval. Read-only access never receives them. Other
 //     harnesses are labeled unsupported and are not given an inferred bypass.
 //   - Codex delegates keep the workspace sandbox and explicitly use

@@ -180,6 +180,13 @@ bundle is optional. The skill teaches progressive `agentctl help <topic>`
 discovery, but launch correctness never depends on a model reading the skill or
 on a harness having global memory.
 
+The installed `SKILL.md` is a short index, capped at 8 KiB by a test, because
+harnesses load it whole. The full text is split into
+`skills/agentctl-portable/references/*.md`, embedded in the binary, and served
+by `agentctl help portable <topic>`. The references match the running binary's
+version and are not installed into harness skill roots, so bootstrap still
+manages one hash-bound skill file per root.
+
 `bootstrap update` owns only manifest-bound agentctl assets. It does not copy
 knowledge repositories, credentials, profiles, settings, prompts, sessions,
 worktrees, or caches.

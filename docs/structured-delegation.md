@@ -643,3 +643,23 @@ single query. Result extraction requires a successful terminal result and proces
 exit. `continue` drops creation overrides on `--resume`; provider-backed resume
 is not verified and reported degraded. Live steering is unavailable. This native
 adapter does not establish a Multica runtime or change Multica dispatch policy.
+
+## Explicit cloud delegation
+
+Name the cloud harness or a configured pool. The
+[cloud adapters](adapters.md#codex-cloud-and-cursor-cloud)
+document the native submission receipts and host handoff. For
+`codex-cloud`, `--wait` returns the receipt after the local CLI exits.
+Task content remains with the provider. Content flags and result assertions
+return `delegate_cloud_content_unavailable` before submission or replay
+collection. Check the apply action's `preconditions` before applying a diff.
+If neither the request nor the profile supplies an environment ID, preflight
+exits 2 with `delegate_cloud_environment_required` before launch. Use
+`config set-profile --name NAME --environment ENV_ID` to configure a profile
+default, adding `--replace` when replacing an existing profile.
+
+`cursor-cloud` handoffs run on the calling host and skip automatic maintenance.
+An SSH pool request checks the destination's selected route before forwarding
+the prompt. The destination checks it again at admission. Forwarded pool
+requests and content assertions require a destination that supports SSH routing
+checks. The parent deduplicates host tool calls by request key.

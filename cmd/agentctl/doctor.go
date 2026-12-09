@@ -268,6 +268,8 @@ func doctorAdapterSelection(explicit, configured, detected []string) []string {
 func canonicalAdapterName(value string) string {
 	value = strings.ToLower(strings.TrimSpace(value))
 	switch value {
+	case "agy":
+		return "antigravity"
 	case "claude-code":
 		return "claude"
 	case "generic":

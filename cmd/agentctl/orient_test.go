@@ -113,6 +113,7 @@ func TestInspectOrientConfigurationUsesStaticExecutableHealth(t *testing.T) {
 
 func TestDiscoveredOrientAdaptersCoverEveryKnownNativeAdapter(t *testing.T) {
 	installed := map[string]string{
+		"agy":          "/fake/bin/agy",
 		"claude":       "/fake/bin/claude",
 		"codex":        "/fake/bin/codex",
 		"cursor-agent": "/fake/bin/cursor-agent",
@@ -130,7 +131,7 @@ func TestDiscoveredOrientAdaptersCoverEveryKnownNativeAdapter(t *testing.T) {
 		return "", errors.New("executable not found")
 	}}
 	want := []struct{ name, executable string }{
-		{"claude", "claude"}, {"codex", "codex"}, {"cursor", "cursor-agent"}, {"devin", "devin"}, {"devin-cloud", "devin"}, {"hermes", "hermes"}, {"omp", "omp"}, {"openclaw", "openclaw"}, {"opencode", "opencode"}, {"zcode", "zcode"},
+		{"antigravity", "agy"}, {"claude", "claude"}, {"codex", "codex"}, {"codex-cloud", "codex"}, {"cursor", "cursor-agent"}, {"devin", "devin"}, {"devin-cloud", "devin"}, {"hermes", "hermes"}, {"omp", "omp"}, {"openclaw", "openclaw"}, {"opencode", "opencode"}, {"zcode", "zcode"},
 	}
 	adapters := discoveredOrientAdapters(deps)
 	if len(adapters) != len(want) {

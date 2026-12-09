@@ -1,0 +1,7 @@
+{"event":"init","conversation_id":"12345678-1234-1234-1234-123456789abc","init":{"model":"gemini-4-neon","cwd":"/private/example","tools":["fixture"],"permission_mode":"request-review"}}
+{"event":"step_update","step_update":{"conversation_id":"12345678-1234-1234-1234-123456789abc","step_index":0,"state":"DONE","step_type":"user_input","text_delta":"private prompt"}}
+{"event":"step_update","step_update":{"conversation_id":"12345678-1234-1234-1234-123456789abc","step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"fixture","tool_info":{"output":"private tool output"}}}
+{"event":"step_update","step_update":{"conversation_id":"12345678-1234-1234-1234-123456789abc","step_index":2,"state":"DONE","step_type":"thinking","text_delta":"private reasoning"}}
+{"event":"step_update","step_update":{"conversation_id":"12345678-1234-1234-1234-123456789abc","step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"fallback"}}
+{"event":"step_update","step_update":{"conversation_id":"12345678-1234-1234-1234-123456789abc","step_index":3,"state":"DONE","step_type":"agent_response","text_delta":" answer","usage":{"input_tokens":17331,"output_tokens":19}}}
+{"event":"result","result":{"conversation_id":"12345678-1234-1234-1234-123456789abc","status":"SUCCESS","response":"terminal answer\n","duration_seconds":3.72,"num_turns":1,"usage":{"input_tokens":17331,"output_tokens":19,"thinking_tokens":17,"cache_read_tokens":3,"total_tokens":17350}}}

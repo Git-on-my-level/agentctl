@@ -919,3 +919,38 @@ func TestBootstrapRecognizesReleasedForegroundOnlyPointer(t *testing.T) {
 		t.Fatalf("released pointer should upgrade: %#v", action)
 	}
 }
+
+func TestDetectAntigravityBootstrap(t *testing.T) {
+	for _, mode := range []string{"path", "home_launcher", "cli_config", "shared_config"} {
+		t.Run(mode, func(t *testing.T) {
+			home := t.TempDir()
+			getenv := func(string) string { return "" }
+			switch mode {
+			case "path", "home_launcher":
+				bin := filepath.Join(home, ".local", "bin")
+				if mode == "path" {
+					bin = t.TempDir()
+					getenv = func(string) string { return bin }
+				}
+				if err := os.MkdirAll(bin, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			case "cli_config":
+				if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			case "shared_config":
+				if err := os.MkdirAll(filepath.Join(home, ".gemini", "config"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := detectBootstrapHarnesses(home, getenv)
+			if len(got) != 1 || got[0] != "antigravity" {
+				t.Fatalf("detected harnesses=%v", got)
+			}
+		})
+	}
+}

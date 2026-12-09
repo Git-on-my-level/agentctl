@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Git-on-my-level/agentctl/internal/config"
+	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
 	"github.com/Git-on-my-level/agentctl/internal/nativecatalog"
 	"github.com/Git-on-my-level/agentctl/internal/output"
 )
@@ -349,7 +350,7 @@ func launchRecipeLines(reports map[string]config.LaunchRecipeReport) []output.Li
 }
 
 func (a *app) configSetProfile(renderer output.Renderer, path string, args []string) *output.Error {
-	var name string
+	var name, environment string
 	adapters := map[string]config.Adapter{}
 	var multica config.Multica
 	setDefault, replace := false, false
@@ -378,6 +379,15 @@ func (a *app) configSetProfile(renderer output.Renderer, path string, args []str
 				return output.NewError(output.CodeUsage, "--adapter must be NAME=EXECUTABLE", false)
 			}
 			adapters[strings.TrimSpace(adapterName)] = config.Adapter{Executable: strings.TrimSpace(executable)}
+		case "--environment":
+			value, problem := take()
+			if problem != nil {
+				return problem
+			}
+			if !launchrecipe.ValidCloudEnvironment(value) {
+				return output.NewError(output.CodeUsage, "--environment must be a valid Codex Cloud environment ID", false)
+			}
+			environment = value
 		case "--multica-executable":
 			value, problem := take()
 			if problem != nil {
@@ -419,14 +429,6 @@ func (a *app) configSetProfile(renderer output.Renderer, path string, args []str
 	if name == "" {
 		return output.NewError(output.CodeUsage, "--name is required", false)
 	}
-	input := config.ProfileInput{Adapters: adapters}
-	if multica.Executable != "" || multica.Profile != "" || multica.WorkspaceID != "" || multica.ServerURL != "" || multica.AppURL != "" {
-		input.Multica = &multica
-	}
-	profile, err := config.BuildProfile(input)
-	if err != nil {
-		return output.Wrap(output.CodeUsage, "invalid profile", false, err)
-	}
 	cfg, err := config.Load(path)
 	exists := err == nil
 	if errors.Is(err, config.ErrNotFound) {
@@ -434,23 +436,89 @@ func (a *app) configSetProfile(renderer output.Renderer, path string, args []str
 	} else if err != nil {
 		return mapConfigError("read existing config", err)
 	}
-	// set-profile cannot author or clear advisory preferences. Preserve any
-	// reviewed preferences already attached to the named profile, including
-	// when --replace updates the adapter/Multica fields that this command owns.
-	if existing, ok := cfg.Profiles[name]; ok && existing.AgentPreferences != nil {
-		preferences := *existing.AgentPreferences
-		preferences.Preferred = append([]config.AgentPreference(nil), existing.AgentPreferences.Preferred...)
-		preferences.Notes = append([]string(nil), existing.AgentPreferences.Notes...)
-		profile.AgentPreferences = &preferences
-	}
-	if existing, ok := cfg.Profiles[name]; ok && existing.Delegation != nil {
-		grant := *existing.Delegation
-		profile.Delegation = &grant
-	}
-	if replace {
+	existing, hasExisting := cfg.Profiles[name]
+	hasMulticaInput := multica.Executable != "" || multica.Profile != "" || multica.WorkspaceID != "" || multica.ServerURL != "" || multica.AppURL != ""
+	environmentOnlyUpdate := replace && environment != "" && len(adapters) == 0 && !hasMulticaInput && hasExisting
+	var profile config.Profile
+	if environmentOnlyUpdate {
+		// Field-scoped update: start from the existing profile so unrelated
+		// adapters, Multica settings, host routes, and capacity pools are
+		// preserved even when --replace is passed.
+		updatedAdapters := make(map[string]config.Adapter, len(existing.Adapters)+1)
+		cloudUpdated := false
+		for adapterName, adapter := range existing.Adapters {
+			harness, _ := launchrecipe.CanonicalHarness(adapterName)
+			if launchrecipe.SupportsCloudEnvironment(harness) {
+				adapter.Environment = environment
+				cloudUpdated = true
+			}
+			updatedAdapters[adapterName] = adapter
+		}
+		if !cloudUpdated {
+			updatedAdapters["codex-cloud"] = config.Adapter{Environment: environment}
+		}
+		profile = existing
+		profile.Adapters = updatedAdapters
 		cfg, err = config.UpsertProfile(cfg, name, profile, true)
 	} else {
-		cfg, err = config.MergeProfile(cfg, name, profile)
+		cloudConfigured := false
+		for adapterName, adapter := range adapters {
+			harness, _ := launchrecipe.CanonicalHarness(adapterName)
+			if !launchrecipe.SupportsCloudEnvironment(harness) {
+				continue
+			}
+			cloudConfigured = true
+			adapter.Environment = environment
+			if adapter.Environment == "" {
+				adapter.Environment = existing.Adapters[adapterName].Environment
+				if adapter.Environment == "" {
+					adapter.Environment, err = config.CloudAdapterEnvironment(existing, harness)
+					if err != nil {
+						return output.Wrap(output.CodeUsage, "resolve cloud environment", false, err)
+					}
+				}
+			}
+			adapters[adapterName] = adapter
+		}
+		if environment != "" && !cloudConfigured {
+			for adapterName, adapter := range existing.Adapters {
+				harness, _ := launchrecipe.CanonicalHarness(adapterName)
+				if launchrecipe.SupportsCloudEnvironment(harness) {
+					adapter.Environment = environment
+					adapters[adapterName] = adapter
+					cloudConfigured = true
+				}
+			}
+			if !cloudConfigured {
+				adapters["codex-cloud"] = config.Adapter{Environment: environment}
+			}
+		}
+		input := config.ProfileInput{Adapters: adapters}
+		if hasMulticaInput {
+			input.Multica = &multica
+		}
+		profile, err = config.BuildProfile(input)
+		if err != nil {
+			return output.Wrap(output.CodeUsage, "invalid profile", false, err)
+		}
+		// set-profile cannot author or clear advisory preferences. Preserve any
+		// reviewed preferences already attached to the named profile, including
+		// when --replace updates the adapter/Multica fields that this command owns.
+		if hasExisting && existing.AgentPreferences != nil {
+			preferences := *existing.AgentPreferences
+			preferences.Preferred = append([]config.AgentPreference(nil), existing.AgentPreferences.Preferred...)
+			preferences.Notes = append([]string(nil), existing.AgentPreferences.Notes...)
+			profile.AgentPreferences = &preferences
+		}
+		if hasExisting && existing.Delegation != nil {
+			grant := *existing.Delegation
+			profile.Delegation = &grant
+		}
+		if replace {
+			cfg, err = config.UpsertProfile(cfg, name, profile, true)
+		} else {
+			cfg, err = config.MergeProfile(cfg, name, profile)
+		}
 	}
 	if err != nil {
 		return mapConfigError("set profile", err)

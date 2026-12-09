@@ -448,6 +448,31 @@ printf '%s\n' "{\"type\":\"item.completed\",\"thread_id\":\"$thread_id\",\"item\
 		}
 	})
 
+	t.Run("codex-cloud", func(t *testing.T) {
+		const link = "https://chatgpt.com/codex/cloud/tasks/task_fixture"
+		f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project", "sleep 1; echo '"+link+"'", false)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		launch := exec.CommandContext(ctx, binary, "--config", f.config, "--journal", f.journal, "delegate", "--cwd", f.root,
+			"--request-file", f.request, "--prompt-stdin", "--detach", "--timeout", "10s")
+		launch.Env = append(os.Environ(), "AGENTCTL_UPDATE_MODE=off")
+		launch.Stdin = strings.NewReader("private cloud task")
+		out, err := launch.CombinedOutput()
+		if err != nil {
+			t.Fatalf("cloud admission: %v %s", err, out)
+		}
+		assertCloudActions(t, string(out), "<task-id>")
+		id := resultID(t, string(out))
+		code, owners := f.command(t, "", "workspace", "owners", "--path", f.root)
+		if code != 0 || strings.Contains(owners, id) || !strings.Contains(owners, `"evidence_complete":true`) {
+			t.Fatalf("cloud workspace owners: %d %s", code, owners)
+		}
+		code, receipt := f.command(t, "", "await", id, "--timeout", "10s")
+		if code != 0 || !strings.Contains(receipt, `"session_id":"task_fixture"`) || !strings.Contains(receipt, link) {
+			t.Fatalf("cloud receipt: %d %s", code, receipt)
+		}
+	})
+
 	t.Run("devin_acp", func(t *testing.T) {
 		f := newDevinACPDelegateFixture(t)
 		launch := exec.Command(binary, "--config", f.config, "--journal", f.journal, "delegate", "--cwd", f.root, "--request-file", f.request, "--prompt-stdin", "--detach", "--timeout", "5s")

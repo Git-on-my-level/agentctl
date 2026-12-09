@@ -749,6 +749,15 @@ func ValidateInvocationPrompt(adapterName string, argv []string, delivery string
 	if adapterName == "hermes" {
 		return validateHermesPrompt(delivery, prompt)
 	}
+	if adapterName == "antigravity" {
+		if err := validateAntigravityPrompt(argv, delivery, len(prompt)); err != nil {
+			return err
+		}
+		if delivery == PromptDeliveryStream && !utf8.Valid(prompt) {
+			return invalidRequest("Antigravity prompt must be valid UTF-8")
+		}
+		return nil
+	}
 	if err := validateDevinPlacement(adapterName, argv); err != nil {
 		return err
 	}

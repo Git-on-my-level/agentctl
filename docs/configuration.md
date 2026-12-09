@@ -468,3 +468,28 @@ protections forces a rescan; a deletion also invalidates the fast path so a
 backlog continues draining.
 No CLI read runs retention. No separate retention environment switch is used.
 See [retention and cleanup](state-security-and-privacy.md#retention-and-cleanup).
+
+### Cloud delegation settings
+
+List `codex-cloud` or `cursor-cloud` with a reviewed
+model in `agent_preferences.preferred`. They can also be candidate
+harnesses in `capacity.pools`. Use the exact cloud name or select the
+pool explicitly.
+
+```json
+{
+  "adapters": {
+    "codex-cloud": {"environment": "your-codex-environment-id"}
+  }
+}
+```
+
+The Codex Cloud executable defaults to `codex`. A `codex-cloud` adapter entry
+requires an `environment` ID. `codex cloud exec` requires `--env` on every
+submission. Set `selector.settings.environment` to override the adapter default
+or to supply the ID when there is no adapter entry. Codex and Cursor accept
+`selector.settings.branch` and default to the current Git branch. Push the
+branch before launch and configure the native provider to access it. Cursor
+uses the host native CloudAgent tool for the resolved repository and branch.
+A model flag records the requested model. Cloud model availability and
+effective model are unverified by agentctl.

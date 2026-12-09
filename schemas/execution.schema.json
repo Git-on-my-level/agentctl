@@ -76,7 +76,7 @@
       "additionalProperties": false,
       "required": ["harness", "provenance"],
       "properties": {
-        "harness": {"enum": ["hermes", "claude-code", "codex", "cursor", "omp", "zcode", "devin", "other"]},
+        "harness": {"enum": ["antigravity", "hermes", "claude-code", "codex", "cursor", "omp", "zcode", "devin", "other"]},
         "provenance": {"const": "caller_declared"}
       }
     },
@@ -196,6 +196,14 @@
         {"type": "null"}
       ]
     },
+    "cloud_receipt": {
+      "type": "object", "additionalProperties": false, "required": ["session_id"],
+      "properties": {
+        "session_id": {"type": "string", "pattern": "^(task|session|cse)_[A-Za-z0-9_-]{1,200}$"},
+        "session_url": {"type": "string", "format": "uri"}
+      },
+      "description": "Acknowledgement from the cloud launch CLI. Execution completion describes the local submission."
+    },
     "delegation": {
       "type": "object",
       "additionalProperties": false,
@@ -275,6 +283,8 @@
                   "maxLength": 256,
                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
                 },
+                "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$", "description": "Cloud environment ID for codex-cloud (required at launch)."},
+                "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for codex-cloud or cursor-cloud."},
                 "auto_compact_window": {
                   "description": "Claude Code compaction window in tokens; other harnesses refuse it.",
                   "type": "string",

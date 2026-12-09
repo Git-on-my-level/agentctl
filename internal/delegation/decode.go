@@ -20,7 +20,7 @@ const (
 var allowedKeys = map[string]map[string]struct{}{
 	"$":                   {"schema_version": {}, "request_key": {}, "selector": {}},
 	"$.selector":          {"harness": {}, "family": {}, "version": {}, "model": {}, "host": {}, "pool": {}, "settings": {}},
-	"$.selector.settings": {"speed": {}, "effort": {}, "access": {}, "auto_compact_window": {}},
+	"$.selector.settings": {"speed": {}, "effort": {}, "access": {}, "auto_compact_window": {}, "environment": {}, "branch": {}},
 }
 
 // DecodeRequest accepts exactly one bounded UTF-8 JSON object. Unknown,
@@ -208,7 +208,7 @@ var delegateFlagFields = map[string]struct{ flag, value string }{
 // rejected; the error carries the exact documented location or flag instead of
 // only "unknown field".
 func misplacedFieldRepair(path, name string) (fieldRepair, bool) {
-	settingsFields := map[string]bool{"speed": true, "effort": true, "access": true, "auto_compact_window": true}
+	settingsFields := map[string]bool{"speed": true, "effort": true, "access": true, "auto_compact_window": true, "environment": true, "branch": true}
 	switch {
 	case path == "$" && name == "settings":
 		return fieldRepair{suggestion: "settings belongs under selector: move it to $.selector.settings", target: "$.selector.settings",

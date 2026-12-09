@@ -37,6 +37,8 @@ type delegateOptions struct {
 	requestFile, promptFile, cwd, authority string
 	promptStdin, plan, wait, contentOnly    bool
 	detach                                  bool
+	sshForwarded, sshRequiresContent        bool
+	sshCheckRoute, minBytesSet              bool
 	timeout                                 time.Duration
 	labels                                  []string
 	requireSource                           string
@@ -53,6 +55,12 @@ func parseDelegate(args []string) (delegateOptions, *output.Error) {
 		}
 		seen[flag] = true
 		switch flag {
+		case "--ssh-forwarded":
+			opts.sshForwarded = true
+		case "--ssh-check-route":
+			opts.sshCheckRoute = true
+		case "--ssh-require-content":
+			opts.sshRequiresContent = true
 		case "--detach":
 			opts.detach = true
 		case "--plan":
@@ -107,7 +115,7 @@ func parseDelegate(args []string) (delegateOptions, *output.Error) {
 				if err != nil || n < 0 || n > 1<<20 {
 					return opts, delegateError(output.CodeUsage, "delegate_invalid_result_bound", "minimum result bytes must be between 0 and 1048576")
 				}
-				opts.minBytes = n
+				opts.minBytes, opts.minBytesSet = n, true
 			}
 		default:
 			return opts, delegateError(output.CodeUsage, "delegate_unknown_flag", "unknown delegate flag").WithDetail("flag", flag)
@@ -115,6 +123,9 @@ func parseDelegate(args []string) (delegateOptions, *output.Error) {
 	}
 	if opts.requestFile == "" || boolCount(opts.promptFile != "", opts.promptStdin) != 1 {
 		return opts, delegateError(output.CodeUsage, "delegate_input_required", "delegate requires --request-file and exactly one of --prompt-file or --prompt-stdin")
+	}
+	if (opts.sshRequiresContent || opts.sshCheckRoute) && !opts.sshForwarded || opts.sshCheckRoute && !opts.plan {
+		return opts, delegateError(output.CodeUsage, "delegate_invalid_transport", "SSH routing checks require forwarded delegation; route-only checks require --plan")
 	}
 	if opts.authority != "auto" && opts.authority != "native" && opts.authority != "multica" {
 		return opts, delegateError(output.CodeUsage, "delegate_invalid_authority", "authority must be auto, native, or multica")
@@ -374,13 +385,20 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		return output.Wrap(output.CodeInternal, "digest delegate key", false, err)
 	}
 	mutation := contracts.MutationKey{Scope: "execution:delegate", Key: key, InputDigest: inputDigest}
-	previous, found, problem := a.findDelegation(ctx, c, mutation)
-	if problem != nil {
-		return problem
+	var previous model.Execution
+	var found bool
+	if !opts.sshCheckRoute {
+		previous, found, problem = a.findDelegation(ctx, c, mutation)
+		if problem != nil {
+			return problem
+		}
 	}
 	if found {
 		if previous.Delegation == nil {
 			return delegateError(output.CodeInternal, "delegate_binding_missing", "delegated execution is missing its resolution binding").WithDetail("execution_id", previous.ID.String())
+		}
+		if problem := validateDelegateRoute(previous.Delegation.Resolved.Harness, opts); problem != nil {
+			return problem
 		}
 		if opts.plan {
 			return writeDelegatePlan(renderer, *previous.Delegation, nil, previous.ID.String(), previous)
@@ -396,6 +414,9 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	// Admission can race our first read. A local preflight failure must not
 	// hide work another caller already reserved under this same semantic key.
 	recoverAdmission := func(original *output.Error) *output.Error {
+		if opts.sshCheckRoute {
+			return original
+		}
 		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		previous, found, lookupProblem := a.findDelegation(lookupCtx, c, mutation)
@@ -407,6 +428,9 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		}
 		if previous.Delegation == nil {
 			return delegateExecutionError(output.CodeInternal, "delegated execution has no resolution binding", previous)
+		}
+		if problem := validateDelegateRoute(previous.Delegation.Resolved.Harness, opts); problem != nil {
+			return problem
 		}
 		if opts.plan {
 			return writeDelegatePlan(renderer, *previous.Delegation, nil, previous.ID.String(), previous)
@@ -421,6 +445,15 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		return recoverAdmission(multicaDelegationUnavailable(host))
 	}
 	if !local {
+		if opts.sshForwarded {
+			return delegateError(output.CodeCapabilityUnavailable, "delegate_remote_host_mismatch", "forwarded delegation must resolve to the destination host")
+		}
+		harness, _ := launchrecipe.CanonicalHarness(request.Selector.Harness)
+		remoteOpts := opts
+		remoteOpts.sshForwarded = true
+		if problem := validateDelegateRoute(harness, remoteOpts); problem != nil {
+			return problem
+		}
 		return a.delegateRemote(ctx, renderer, c, profile, host, request, requestBody, prompt.Bytes, opts, mutation)
 	}
 	selector := request.Selector
@@ -474,12 +507,23 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		return recoverAdmission(multicaDelegationUnavailable(host))
 	}
 	selected := resolution.Resolved
+	if problem := validateDelegateRoute(selected.Harness, opts); problem != nil {
+		return recoverAdmission(problem)
+	}
+	if opts.sshCheckRoute {
+		if err := renderer.Success(output.Success{Result: map[string]bool{"route_checked": true}}); err != nil {
+			return output.Wrap(output.CodeInternal, "write SSH route check", false, err)
+		}
+		return nil
+	}
 	trust := profile.Delegation != nil && profile.Delegation.CursorWorkspaceTrust
 	codingGrant := profile.Delegation != nil && profile.Delegation.UnattendedCodingPermissions
-	access, autoCompactWindow := "", ""
+	access, autoCompactWindow, environment, branch := "", "", "", ""
 	if request.Selector.Settings != nil {
 		access = request.Selector.Settings.Access
 		autoCompactWindow = request.Selector.Settings.AutoCompactWindow
+		environment = request.Selector.Settings.Environment
+		branch = request.Selector.Settings.Branch
 	}
 	executable, problem := delegateExecutable(profile, selected.Harness)
 	if problem != nil {
@@ -488,7 +532,32 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	if pool.executable != "" {
 		executable = pool.executable
 	}
-	recipe, err := launchrecipe.Build(launchrecipe.Input{Harness: selected.Harness, Model: selected.Model, Speed: selected.Speed, Effort: selected.Effort, Executable: executable, CursorWorkspaceTrust: trust, Access: access, UnattendedCodingPermissions: codingGrant, AutoCompactWindow: autoCompactWindow})
+	var cloud *model.CloudTarget
+	cloudCLI := launchrecipe.SupportsCloudEnvironment(selected.Harness)
+	handoff := selected.Harness == "cursor-cloud"
+	if cloudCLI || handoff {
+		if selector.Harness != selected.Harness && selector.Pool == "" {
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_harness_required", "name the cloud harness or a pool explicitly to delegate to a pushed remote").WithDetail("resolved_harness", selected.Harness))
+		}
+		if !cloudPromptValid(prompt.Bytes) {
+			return recoverAdmission(delegateError(output.CodeUsage, "delegate_invalid_cloud_prompt", "cloud prompt must be valid UTF-8 without NUL bytes"))
+		}
+		if cloudCLI && environment == "" {
+			environment, err = config.CloudAdapterEnvironment(profile, selected.Harness)
+			if err != nil {
+				return recoverAdmission(delegateError(output.CodeAmbiguousReference, "delegate_ambiguous_environment", err.Error()))
+			}
+			if environment == "" {
+				return recoverAdmission(delegateError(output.CodeUsage, "delegate_cloud_environment_required", "codex-cloud requires an environment ID for --env. Set selector.settings.environment or adapters.codex-cloud.environment."))
+			}
+		}
+		cloud, problem = resolveCloudTarget(ctx, cwd, selected.Harness, branch)
+		if problem != nil {
+			return recoverAdmission(problem)
+		}
+		branch = cloud.Branch
+	}
+	recipe, err := launchrecipe.Build(launchrecipe.Input{Harness: selected.Harness, Model: selected.Model, Speed: selected.Speed, Effort: selected.Effort, Executable: executable, CursorWorkspaceTrust: trust, Access: access, UnattendedCodingPermissions: codingGrant, AutoCompactWindow: autoCompactWindow, Environment: environment, Branch: branch})
 	if err != nil {
 		problem := delegateError(output.CodeCapabilityUnavailable, "delegate_recipe_unavailable", err.Error())
 		var issue *launchrecipe.Error
@@ -523,13 +592,21 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	if access == "" {
 		defaulted = append(defaulted, "settings.access")
 	}
-	binding := &model.DelegationBinding{RequestSHA256: inputDigest, ConfigurationSHA256: configDigest, Requested: requested, RequestKey: strings.TrimSpace(request.RequestKey), NativePlan: &model.DelegationNativePlan{Env: append([]string(nil), recipe.Env...), Argv: append([]string(nil), recipe.Argv...), PromptDelivery: recipe.PromptDelivery, Permissions: recipe.Permissions},
+	binding := &model.DelegationBinding{RequestSHA256: inputDigest, ConfigurationSHA256: configDigest, Requested: requested, RequestKey: strings.TrimSpace(request.RequestKey), NativePlan: &model.DelegationNativePlan{Cloud: cloud, Env: append([]string(nil), recipe.Env...), Argv: append([]string(nil), recipe.Argv...), PromptDelivery: recipe.PromptDelivery, Permissions: recipe.Permissions},
 		Resolved: model.DelegationTarget{Harness: selected.Harness, Family: selected.Family, Version: selected.Version, Model: selected.Model, Host: host, Authority: model.AuthorityNative,
 			Settings: model.DelegationSettings{Speed: selected.Speed, Effort: selected.Effort, Access: resolvedAccess(access), AutoCompactWindow: resolvedAutoCompactWindow(recipe.Env)}}, Defaulted: defaulted, Capacity: pool.capacity}
 	if selected.Harness == "zcode" {
 		if problem := resolveZCodeEffort(&binding.Resolved.Settings, recipe.Env, selected.Effort, cwd); problem != nil {
 			return recoverAdmission(problem)
 		}
+	}
+	if handoff {
+		binding.NativePlan = nil
+		return writeCursorCloudHandoff(renderer, *binding, *cloud, prompt, opts)
+	}
+	if !opts.plan {
+		defer a.resumePendingUpdate(c)
+		renderer = a.startAutomaticMaintenance(ctx, renderer, c)
 	}
 	prompt.Delivery = recipe.PromptDelivery
 	admissionReused := false
@@ -605,7 +682,7 @@ func canonicalDelegateSelector(in delegation.Selector) delegation.Selector {
 		settings.Effort = strings.ToLower(strings.TrimSpace(settings.Effort))
 		settings.Access = strings.ToLower(strings.TrimSpace(settings.Access))
 		settings.AutoCompactWindow = strings.TrimSpace(settings.AutoCompactWindow)
-		if settings.Speed == "" && settings.Effort == "" && settings.Access == "" && settings.AutoCompactWindow == "" {
+		if settings.Speed == "" && settings.Effort == "" && settings.Access == "" && settings.AutoCompactWindow == "" && settings.Branch == "" && settings.Environment == "" {
 			in.Settings = nil
 		} else {
 			in.Settings = &settings
@@ -614,16 +691,19 @@ func canonicalDelegateSelector(in delegation.Selector) delegation.Selector {
 	return in
 }
 
-// journalSelector drops auto_compact_window from the journaled request. An older
-// binary decodes that record strictly and would read the execution as corrupt,
-// so a rollback must not strand it. The applied value stays in resolved settings,
-// and the request digest still covers the original.
+// Older binaries strictly decode the journaled selector. Keep launch settings
+// introduced after that decoder in the request digest and frozen launch plan.
 func journalSelector(selector delegation.Selector) delegation.Selector {
-	if selector.Settings == nil || selector.Settings.AutoCompactWindow == "" {
+	if selector.Settings == nil {
 		return selector
 	}
 	settings := *selector.Settings
+	if settings.AutoCompactWindow == "" && settings.Environment == "" && settings.Branch == "" {
+		return selector
+	}
 	settings.AutoCompactWindow = ""
+	settings.Environment = ""
+	settings.Branch = ""
 	selector.Settings = &settings
 	if settings == (delegation.Settings{}) {
 		selector.Settings = nil
@@ -707,13 +787,23 @@ func writeDelegatePlan(renderer output.Renderer, binding model.DelegationBinding
 	if reusedID != "" {
 		result["id"] = reusedID
 	}
-	var actions []output.NextAction
+	var receipt *model.CloudReceipt
+	if len(replay) != 0 {
+		receipt = replay[0].CloudReceipt
+	}
+	actions := cloudActions(&binding, receipt)
+	if binding.NativePlan != nil && binding.NativePlan.Cloud != nil {
+		result["cloud"] = binding.NativePlan.Cloud
+		result["lifecycle"].(map[string]any)["collection"] = "submission receipt only; use provider task status for remote completion"
+	}
 	if len(replay) != 0 && replay[0].Admission != nil {
 		result["admission"] = replay[0].Admission
 	}
 	if len(replay) != 0 && failedResultReplay(replay[0], true) {
 		result["replayed"] = true
-		actions = append(actions, retryWithNewKeyAction(replay[0]))
+		if !launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
+			actions = append(actions, retryWithNewKeyAction(replay[0]))
+		}
 	}
 	err := renderer.Success(output.Success{Result: result, NextActions: actions, Lines: []output.Line{{Lead: "delegate.plan", Fields: []output.Field{
 		{Name: "harness", Value: binding.Resolved.Harness}, {Name: "model", Value: binding.Resolved.Model}, {Name: "host", Value: binding.Resolved.Host}, {Name: "authority", Value: binding.Resolved.Authority}}}}})
@@ -723,7 +813,24 @@ func writeDelegatePlan(renderer output.Renderer, binding model.DelegationBinding
 	return nil
 }
 
+func (opts delegateOptions) needsResultContent() bool {
+	return opts.contentOnly || opts.requireSource != "" || opts.minBytesSet || opts.minBytes != 0 || opts.sshRequiresContent
+}
+
+func validateDelegateRoute(harness string, opts delegateOptions) *output.Error {
+	if harness == "cursor-cloud" && opts.sshForwarded {
+		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_host_unavailable", "cursor-cloud handoff must run on the calling host")
+	}
+	if (launchrecipe.SupportsCloudEnvironment(harness) || harness == "cursor-cloud") && opts.needsResultContent() {
+		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_content_unavailable", "cloud delegation returns a submission receipt or handoff; collect task content from the provider")
+	}
+	return nil
+}
+
 func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c common, execution model.Execution, opts delegateOptions, reused bool) (problem *output.Error) {
+	if problem := validateDelegateRoute(execution.Adapter, opts); problem != nil {
+		return problem.WithDetail("execution_id", execution.ID.String())
+	}
 	var closeWaiter func()
 	var waiterID ids.ExecutionID
 	physical := execution.ID
@@ -748,7 +855,10 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 			withRecoveryChain(problem, execution)
 		}
 		if problem != nil && failedResultReplay(execution, reused) {
-			problem.WithDetail("replayed", true).WithDetail("reused", true).WithActions(retryWithNewKeyAction(execution))
+			problem.WithDetail("replayed", true).WithDetail("reused", true)
+			if !launchrecipe.SupportsCloudEnvironment(execution.Adapter) {
+				problem.WithActions(retryWithNewKeyAction(execution))
+			}
 		}
 		if problem != nil && len(execution.Supersedes) != 0 && execution.Delegation != nil {
 			problem.WithDetail("continues", execution.Supersedes[0]).WithDetail("continuation", continuationMetadata(*execution.Delegation))
@@ -825,6 +935,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 		execution = latest
 	}
 	var outcome *model.Outcome
+	cloudCLI := launchrecipe.SupportsCloudEnvironment(execution.Adapter)
 	if opts.wait {
 		armWaiter()
 		if execution.Observation.Integrity == model.IntegrityConflicted {
@@ -840,6 +951,11 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 		case model.StateOrphaned:
 			return delegateExecutionError(output.CodeExecutionUnknown, "delegated execution is orphaned", execution)
 		}
+		if cloudCLI && execution.CloudReceipt == nil {
+			return delegateExecutionError(output.CodeExecutionUnknown, "cloud submission has no recognized receipt", execution)
+		}
+	}
+	if opts.wait && !cloudCLI {
 		journal, problem := a.openRead(c)
 		if problem != nil {
 			return problem.WithDetail("execution_id", execution.ID.String())
@@ -918,26 +1034,44 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 			result["outcome"] = outcome
 		}
 		actions := []output.NextAction{{Label: "Retrieve final answer", Argv: []string{"agentctl", "result", execution.ID.String()}, Mutates: true, SideEffectClass: output.LocalOperationalWrite}}
+		if cloudCLI {
+			if execution.CloudReceipt != nil {
+				result["cloud_receipt"] = execution.CloudReceipt
+			}
+			actions = cloudActions(binding, execution.CloudReceipt)
+			if !execution.State.Terminal() {
+				actions = append([]output.NextAction{{Label: "Inspect cloud submission receipt", Argv: []string{"agentctl", "status", execution.ID.String()}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}}, actions...)
+			}
+		}
 		if item, ok := executionCapability(execution, adapter.CapabilityResume); ok && execution.State == model.StateCompleted && item.Status == model.CapabilitySupported {
 			actions = append(actions, output.NextAction{Label: "Send a follow-up turn to the same native session", Argv: []string{"agentctl", "continue", execution.ID.String(), "--request-key", "<key>", "--prompt-file", "<path>"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"choose a new request key for this turn"}})
 		}
-		if execution.State == model.StateCompleted && execution.Delegation.NativePlan != nil {
+		if !cloudCLI && execution.State == model.StateCompleted && execution.Delegation.NativePlan != nil {
 			actions = append(actions, output.NextAction{Label: "Start an explicit carry-forward round in a fresh session", Argv: []string{"agentctl", "continue", execution.ID.String(), "--mode", "carry_forward", "--request-key", "<new-key>", "--prompt-file", "<path>"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"requires a verified complete stored answer of at most 64 KiB; include additional task context in the new prompt"}})
 		}
 		if failedResultReplay(execution, reused) {
 			result["replayed"] = true
-			actions = append(actions, retryWithNewKeyAction(execution))
+			if !cloudCLI {
+				actions = append(actions, retryWithNewKeyAction(execution))
+			}
 		}
-		if !execution.State.Terminal() || (execution.RemoteForwarded() && !opts.wait) {
+		if !cloudCLI && (!execution.State.Terminal() || (execution.RemoteForwarded() && !opts.wait)) {
 			actions = append([]output.NextAction{{Label: "Wait for execution", Argv: []string{"agentctl", "await", execution.ID.String(), "--content"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite}}, actions...)
 		}
-		if err := renderer.Success(output.Success{Result: result, NextActions: actions, Lines: []output.Line{{Lead: execution.ID.String(), Fields: []output.Field{{Name: "state", Value: execution.State}, {Name: "harness", Value: binding.Resolved.Harness}, {Name: "model", Value: binding.Resolved.Model}, {Name: "host", Value: binding.Resolved.Host}, {Name: "reused", Value: reused}}}}}); err != nil {
+		fields := []output.Field{{Name: "state", Value: execution.State}, {Name: "harness", Value: binding.Resolved.Harness}, {Name: "model", Value: binding.Resolved.Model}, {Name: "host", Value: binding.Resolved.Host}, {Name: "reused", Value: reused}}
+		if execution.CloudReceipt != nil {
+			fields = append(fields, output.Field{Name: "session_id", Value: execution.CloudReceipt.SessionID})
+			if execution.CloudReceipt.SessionURL != "" {
+				fields = append(fields, output.Field{Name: "session_url", Value: execution.CloudReceipt.SessionURL})
+			}
+		}
+		if err := renderer.Success(output.Success{Result: result, NextActions: actions, Lines: []output.Line{{Lead: execution.ID.String(), Fields: fields}}}); err != nil {
 			return output.Wrap(output.CodeInternal, "write delegated result", false, err)
 		}
 	}
 	if opts.wait {
 		if problem := a.acknowledgeRecoveredExecution(ctx, c, execution, physical, store.AcknowledgementResult); problem != nil {
-			_, _ = io.WriteString(a.stderr, "agentctl: answer delivered but collection acknowledgement failed\n")
+			_, _ = io.WriteString(a.stderr, "agentctl: result delivered but collection acknowledgement failed\n")
 		}
 	}
 	return nil

@@ -717,3 +717,28 @@ func TestZCodeReadOnlyUsesPlanModeDenylistAndProfile(t *testing.T) {
 		t.Fatalf("coding recipe=%#v err=%v", coding, err)
 	}
 }
+
+func TestAntigravityRecipe(t *testing.T) {
+	for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
+		got, err := Build(Input{Harness: "agy", Model: "gemini-4-neon", Effort: effort})
+		want := []string{"agy", "--input-format", "stream-json", "--output-format", "stream-json", "--model", "gemini-4-neon"}
+		if effort != "" {
+			want = append(want, "--effort", effort)
+		}
+		want = append(want, "--disable-slash-commands")
+		if err != nil || !slices.Equal(got.Argv, want) || got.PromptDelivery != PromptDeliveryStream || got.Permissions != PermissionsConstrained {
+			t.Fatalf("effort=%q: recipe=%+v, error=%v", effort, got, err)
+		}
+	}
+	if _, err := Build(Input{Harness: "antigravity", Model: "gemini-4-neon", Access: AccessReadOnly, UnattendedCodingPermissions: true}); err == nil {
+		t.Fatal("antigravity read_only accepted despite --mode plan not enforcing write restrictions")
+	}
+	for _, input := range []Input{
+		{Effort: "ultra"}, {Effort: "unknown"}, {Speed: "fast"}, {Speed: "regular"},
+	} {
+		input.Harness, input.Model = "antigravity", "gemini-4-neon"
+		if _, err := Build(input); err == nil {
+			t.Fatalf("unavailable setting accepted: %+v", input)
+		}
+	}
+}

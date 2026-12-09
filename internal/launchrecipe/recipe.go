@@ -35,6 +35,8 @@ type Input struct {
 	Access                      string
 	UnattendedCodingPermissions bool
 	AutoCompactWindow           string
+	Environment                 string
+	Branch                      string
 }
 
 // Recipe is the exact native invocation plan before prompt attachment.
@@ -83,8 +85,8 @@ func Build(in Input) (Recipe, error) {
 	}
 	effort, err := normalizeEffort(in.Effort)
 	if err != nil {
-		if harness == "claude-code" && strings.TrimSpace(in.Effort) != "" {
-			return Recipe{}, fail("effort_unavailable", "claude-code --effort supports low, medium, high, xhigh, and max")
+		if (harness == "claude-code" || harness == "antigravity") && strings.TrimSpace(in.Effort) != "" {
+			return Recipe{}, fail("effort_unavailable", harness+" --effort supports low, medium, high, xhigh, and max")
 		}
 		return Recipe{}, err
 	}
@@ -106,8 +108,19 @@ func Build(in Input) (Recipe, error) {
 	if err != nil {
 		return Recipe{}, err
 	}
+	if SupportsCloudEnvironment(harness) && in.Environment == "" {
+		return Recipe{}, fail("missing_cloud_environment", "codex-cloud requires an environment ID for --env")
+	}
+	if in.Environment != "" && (!SupportsCloudEnvironment(harness) || !ValidCloudEnvironment(in.Environment)) {
+		return Recipe{}, fail("invalid_cloud_environment", "environment requires codex-cloud and a valid environment ID")
+	}
+	if in.Branch != "" && ((harness != "codex-cloud" && harness != "cursor-cloud") || !ValidCloudBranch(in.Branch)) {
+		return Recipe{}, fail("invalid_cloud_branch", "branch requires codex-cloud or cursor-cloud and a valid git branch name")
+	}
 	var recipe Recipe
 	switch harness {
+	case "antigravity":
+		recipe, err = buildAntigravity(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
 	case "cursor":
 		recipe, err = buildCursor(in.Executable, model, speed, effort, in.CursorWorkspaceTrust, access, in.UnattendedCodingPermissions)
 	case "codex":
@@ -124,6 +137,8 @@ func Build(in Input) (Recipe, error) {
 		recipe, err = buildZCode(in.Executable, model, speed, effort, access)
 	case "devin":
 		recipe, err = buildDevin(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
+	case "codex-cloud", "cursor-cloud":
+		recipe, err = buildCloud(in, harness, model, speed, effort)
 	case "devin-cloud":
 		recipe, err = buildDevinCloud(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
 	case "claude-code":
@@ -169,6 +184,8 @@ func requireReviewedAccess(harness, access string) error {
 	switch harness {
 	case "cursor", "codex", "zcode":
 		return nil
+	case "antigravity":
+		return fail("access_unavailable", "antigravity --mode plan does not enforce write restrictions; read_only access is unavailable")
 	case "devin", "devin-cloud":
 		return fail("access_unavailable", "devin ACP has no verified read-only enforcement mode; omit access or choose another harness")
 	case "claude-code":
@@ -179,6 +196,9 @@ func requireReviewedAccess(harness, access string) error {
 }
 
 func permissionLabel(harness, access string, grant bool) string {
+	if SupportsCloudEnvironment(harness) || harness == "cursor-cloud" {
+		return PermissionsUnsupported
+	}
 	if access == AccessReadOnly {
 		return PermissionsReadOnly
 	}
@@ -193,7 +213,7 @@ func permissionLabel(harness, access string, grant bool) string {
 		return PermissionsConstrained
 	}
 	switch harness {
-	case "cursor", "devin":
+	case "cursor", "devin", "antigravity":
 		return PermissionsFull
 	case "codex":
 		// Codex runs inside its workspace sandbox and denies commands that need
@@ -218,6 +238,8 @@ func fail(code, diagnostic string) *Error {
 func CanonicalHarness(raw string) (string, error) {
 	h := strings.ToLower(strings.TrimSpace(raw))
 	switch h {
+	case "antigravity", "agy":
+		return "antigravity", nil
 	case "cursor", "cursor-agent":
 		return "cursor", nil
 	case "codex":
@@ -234,8 +256,8 @@ func CanonicalHarness(raw string) (string, error) {
 		return "zcode", nil
 	case "devin":
 		return "devin", nil
-	case "devin-cloud":
-		return "devin-cloud", nil
+	case "devin-cloud", "codex-cloud", "cursor-cloud":
+		return h, nil
 	case "claude", "claude-code":
 		return "claude-code", nil
 	case "":
@@ -279,9 +301,11 @@ func normalizeEffort(raw string) (string, error) {
 
 func defaultExecutable(harness string) string {
 	switch harness {
+	case "antigravity":
+		return "agy"
 	case "cursor":
 		return "cursor-agent"
-	case "codex":
+	case "codex", "codex-cloud":
 		return "codex"
 	case "omp":
 		return "omp"

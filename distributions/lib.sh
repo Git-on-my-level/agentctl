@@ -18,7 +18,7 @@ die() {
 
 usage() {
   cat >&2 <<'EOF'
-usage: distribution command --harness <hermes|codex|claude|cursor|omp|multica> --target-dir <directory> [--mode copy|link] [--upgrade] [--dry-run] [--output text|json]
+usage: distribution command --harness <antigravity|hermes|codex|claude|cursor|omp|multica> --target-dir <directory> [--mode copy|link] [--upgrade] [--dry-run] [--output text|json]
 EOF
 }
 
@@ -62,7 +62,7 @@ reject_symlink_components() {
 
 is_harness() {
   case "$1" in
-    hermes|codex|claude|cursor|omp|multica) return 0 ;;
+    antigravity|hermes|codex|claude|cursor|omp|multica) return 0 ;;
     *) return 1 ;;
   esac
 }
