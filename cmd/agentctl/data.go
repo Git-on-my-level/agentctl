@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -270,21 +271,25 @@ func (a *app) dataCompact(ctx context.Context, renderer output.Renderer, c commo
 		return output.NewError(output.CodeUsage, "--attempts is only valid with --apply", false)
 	}
 	options.Apply = apply
-	// Emitted commands must target the same journal and work dir.
-	scope := []string{"agentctl"}
-	if c.journalPath != "" {
-		scope = append(scope, "--journal", c.journalPath)
-	}
-	scope = append(scope, "data", "compact", "--apply")
-	if options.WorkDir != "" {
-		scope = append(scope, "--work-dir", options.WorkDir)
-	}
-	if options.LockWait != 0 {
-		scope = append(scope, "--lock-wait", options.LockWait.String())
-	}
 	path, pathErr := a.journalPath(c)
 	if pathErr != nil {
 		return output.Wrap(output.CodeInternal, "resolve journal path", false, pathErr)
+	}
+	if absolute, err := filepath.Abs(path); err == nil {
+		path = absolute
+	}
+	// Emitted commands pin the resolved journal and any explicit work dir, so
+	// replaying them from another directory or environment targets the same file.
+	scope := []string{"agentctl", "--journal", path, "data", "compact", "--apply"}
+	if options.WorkDir != "" {
+		workDir := options.WorkDir
+		if absolute, err := filepath.Abs(workDir); err == nil {
+			workDir = absolute
+		}
+		scope = append(scope, "--work-dir", workDir)
+	}
+	if options.LockWait != 0 {
+		scope = append(scope, "--lock-wait", options.LockWait.String())
 	}
 	result, err := store.Compact(ctx, path, options)
 	if err != nil {
