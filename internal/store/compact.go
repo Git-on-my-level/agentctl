@@ -111,7 +111,7 @@ func (e *CompactError) Unwrap() error { return e.Err }
 
 // compactLocker abstracts the platform flock and clone primitives.
 type compactLocker interface {
-	lock(f *os.File, exclusive bool, wait time.Duration) error
+	lock(ctx context.Context, f *os.File, exclusive bool, wait time.Duration) error
 	unlock(f *os.File) error
 	clone(src, dst string) error
 }
@@ -207,7 +207,7 @@ func compactOnce(ctx context.Context, path, workDir string, options CompactOptio
 	defer journal.Close()
 
 	// Phase 1: a consistent snapshot under the shared lock (no writer active).
-	if err := locker.lock(journal, false, options.LockWait); err != nil {
+	if err := locker.lock(ctx, journal, false, options.LockWait); err != nil {
 		return result, err
 	}
 	held := time.Now()
@@ -247,7 +247,7 @@ func compactOnce(ctx context.Context, path, workDir string, options CompactOptio
 	}
 
 	// Phase 3: under the exclusive lock, write back only if nothing committed.
-	if err := locker.lock(journal, true, options.LockWait); err != nil {
+	if err := locker.lock(ctx, journal, true, options.LockWait); err != nil {
 		return result, err
 	}
 	locked := time.Now()

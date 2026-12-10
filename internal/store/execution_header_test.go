@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/model"
+	"go.etcd.io/bbolt"
 )
 
 const headerTestID = "exec-abandon-abandon-abandon-abandon-absorb-donkey"
@@ -153,5 +155,27 @@ func TestSelectExecutionsDecodesOnlyChosenInListOrder(t *testing.T) {
 	}
 	if _, err := j.SelectExecutions(ctx, func([]ExecutionHeader) []ids.ExecutionID { return nil }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAcknowledgementIndexForRejectsMismatchedIdentity(t *testing.T) {
+	ctx := context.Background()
+	j, _, now := openTestJournal(t)
+	a := seedTerminalForRetention(t, j, now.Add(-time.Hour), contracts.MutationKey{})
+	b := seedTerminalForRetention(t, j, now.Add(-time.Hour), contracts.MutationKey{})
+	if _, _, err := j.AcknowledgeExecution(ctx, b.ID, AcknowledgementResult); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.db.Update(func(tx *bbolt.Tx) error {
+		bucket := tx.Bucket(bAcknowledgements)
+		return bucket.Put([]byte(a.ID.String()), bucket.Get([]byte(b.ID.String())))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.AcknowledgementIndexFor(ctx, []model.Execution{a}); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("mismatched acknowledgement accepted: %v", err)
+	}
+	if _, err := j.AcknowledgementIndex(ctx); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("full index accepted mismatch: %v", err)
 	}
 }

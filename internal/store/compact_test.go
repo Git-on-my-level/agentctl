@@ -406,3 +406,19 @@ func TestSetMetaTxidMatchesCommitParity(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactLockWaitHonorsCancellation(t *testing.T) {
+	path, _ := seedFragmentedJournal(t)
+	writer, err := Open(path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = Compact(ctx, path, CompactOptions{WorkDir: workDirFor(t), LockWait: time.Minute})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 10*time.Second {
+		t.Fatalf("err=%v after %s", err, time.Since(start))
+	}
+}
