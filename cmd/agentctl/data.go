@@ -270,6 +270,18 @@ func (a *app) dataCompact(ctx context.Context, renderer output.Renderer, c commo
 		return output.NewError(output.CodeUsage, "--attempts is only valid with --apply", false)
 	}
 	options.Apply = apply
+	// Emitted commands must target the same journal and work dir.
+	scope := []string{"agentctl"}
+	if c.journalPath != "" {
+		scope = append(scope, "--journal", c.journalPath)
+	}
+	scope = append(scope, "data", "compact", "--apply")
+	if options.WorkDir != "" {
+		scope = append(scope, "--work-dir", options.WorkDir)
+	}
+	if options.LockWait != 0 {
+		scope = append(scope, "--lock-wait", options.LockWait.String())
+	}
 	path, pathErr := a.journalPath(c)
 	if pathErr != nil {
 		return output.Wrap(output.CodeInternal, "resolve journal path", false, pathErr)
@@ -283,7 +295,7 @@ func (a *app) dataCompact(ctx context.Context, renderer output.Renderer, c commo
 				WithDetail("diagnostic_code", "journal_changed_during_compaction").
 				WithDetail("offline_ms", result.OfflineMS).
 				WithDetail("recovery", "the journal is unchanged; retry when no agentctl writer commits for the offline phase").
-				WithActions(output.NextAction{Label: "Retry compaction in a quieter window", Argv: []string{"agentctl", "data", "compact", "--apply", "--attempts", "20"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"no agentctl writer commits for the offline phase (offline_ms)"}})
+				WithActions(output.NextAction{Label: "Retry compaction in a quieter window", Argv: append(append([]string{}, scope...), "--attempts", "20"), Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"no agentctl writer commits for the offline phase (offline_ms)"}})
 		case errors.As(err, &writeBack):
 			return output.Wrap(output.CodeInternal, "compact journal", false, err).
 				WithDetail("diagnostic_code", "journal_compaction_write_back_failed").
@@ -309,7 +321,7 @@ func (a *app) dataCompact(ctx context.Context, renderer output.Renderer, c commo
 			warnings = append(warnings, output.Warning{Code: "compaction_exclusive_lock_long", Message: "the write-back held the journal lock longer than 10s; clients that waited past their lock budget reported journal_busy and can retry"})
 		}
 	} else {
-		actions = append(actions, output.NextAction{Label: "Compact the journal in place", Argv: []string{"agentctl", "data", "compact", "--apply"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"no agentctl writer commits for about offline_ms, or the apply is refused with the journal unchanged", "the write-back holds the exclusive lock for seconds per GiB of compacted_bytes; run it in a quiet window"}})
+		actions = append(actions, output.NextAction{Label: "Compact the journal in place", Argv: scope, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"no agentctl writer commits for about offline_ms, or the apply is refused with the journal unchanged", "the write-back holds the exclusive lock for seconds per GiB of compacted_bytes; run it in a quiet window"}})
 	}
 	if err := renderer.Success(output.Success{Result: result, Warnings: warnings, Lines: lines, NextActions: actions}); err != nil {
 		return output.Wrap(output.CodeInternal, "write output", false, err)

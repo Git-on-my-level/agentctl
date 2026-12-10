@@ -422,3 +422,17 @@ func TestCompactLockWaitHonorsCancellation(t *testing.T) {
 		t.Fatalf("err=%v after %s", err, time.Since(start))
 	}
 }
+
+func TestCompactRejectsSharedWorkDirParent(t *testing.T) {
+	path, _ := seedFragmentedJournal(t)
+	shared := filepath.Join(testutil.TempDir(t), "shared")
+	if err := os.Mkdir(shared, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Compact(context.Background(), path, CompactOptions{Apply: true, WorkDir: filepath.Join(shared, "work")}); !errors.Is(err, ErrPermission) {
+		t.Fatalf("err=%v", err)
+	}
+}

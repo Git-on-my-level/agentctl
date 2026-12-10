@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,14 @@ func TestDataCompactDryRunAndApply(t *testing.T) {
 		t.Fatalf("dry run exit=%d %s", code, out)
 	}
 	assertResultMatchesSchemaShape(t, out, "data-compact-result.schema.json")
+	var preview struct {
+		NextActions []struct {
+			Argv []string `json:"argv"`
+		} `json:"next_actions"`
+	}
+	if err := json.Unmarshal([]byte(out), &preview); err != nil || len(preview.NextActions) != 1 || strings.Join(preview.NextActions[0].Argv, " ") != "agentctl --journal "+journal+" data compact --apply" {
+		t.Fatalf("apply action must keep the selected journal: %s", out)
+	}
 	after, _ := os.ReadFile(journal)
 	if !bytes.Equal(before, after) {
 		t.Fatal("dry run modified the journal")

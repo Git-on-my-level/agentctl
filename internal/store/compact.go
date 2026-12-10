@@ -160,6 +160,16 @@ func compactWith(ctx context.Context, path string, options CompactOptions, locke
 	if workDir, err = filepath.Abs(filepath.Clean(workDir)); err != nil {
 		return CompactResult{}, err
 	}
+	// The work dir holds the image that is written over the journal, so no
+	// other user may be able to rename entries in it or its parent.
+	if err := rejectSymlinks(workDir); err != nil {
+		return CompactResult{}, err
+	}
+	if parent, err := os.Stat(filepath.Dir(workDir)); err != nil {
+		return CompactResult{}, fmt.Errorf("compaction work dir parent: %w", err)
+	} else if !parent.IsDir() || parent.Mode().Perm()&0o022 != 0 {
+		return CompactResult{}, fmt.Errorf("%w: compaction work dir parent %s must not be group- or world-writable", ErrPermission, filepath.Dir(workDir))
+	}
 	if _, statErr := os.Stat(workDir); errors.Is(statErr, os.ErrNotExist) {
 		// A dry run (or a refused apply) leaves no empty work dir behind.
 		defer os.Remove(workDir)
@@ -258,6 +268,11 @@ func compactOnce(ctx context.Context, path, workDir string, options CompactOptio
 	if options.whileExclusive != nil {
 		options.whileExclusive()
 	}
+	// A cancelled command must not start the destructive phase; once the
+	// overwrite begins it runs to completion.
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	if err := journalUnchanged(journal, snapshot, stats.pageSize); err != nil {
 		return result, err
 	}
@@ -265,6 +280,20 @@ func compactOnce(ctx context.Context, path, workDir string, options CompactOptio
 	if _, err := snapshotJournal(locker, path, backup, result.FileBytes); err != nil {
 		_ = os.Remove(backup)
 		return result, fmt.Errorf("backup journal: %w", err)
+	}
+	// The backup must survive a crash during the overwrite: flush it and its
+	// directory entry first, or leave the journal untouched.
+	if err := syncPath(backup); err != nil {
+		_ = os.Remove(backup)
+		return result, fmt.Errorf("sync backup: %w", err)
+	}
+	if err := syncPath(workDir); err != nil {
+		_ = os.Remove(backup)
+		return result, fmt.Errorf("sync work dir: %w", err)
+	}
+	if err := syncPath(filepath.Dir(workDir)); err != nil {
+		_ = os.Remove(backup)
+		return result, fmt.Errorf("sync work dir parent: %w", err)
 	}
 	result.BackupPath = backup
 	if err := writeBack(journal, image, stats); err != nil {
@@ -303,6 +332,16 @@ func snapshotJournal(locker compactLocker, src, dst string, size int64) (string,
 		return "", err
 	}
 	return "copy", out.Close()
+}
+
+// syncPath flushes a file or directory (its entries) to stable storage.
+func syncPath(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
 }
 
 type compactStats struct {
