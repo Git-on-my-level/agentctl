@@ -57,9 +57,12 @@ refuses before launch without it (`workspace_trust_required`). Trust is never
 implied by a model preference. Unattended coding permissions are a separate
 `delegation.unattended_coding_permissions` grant. When it is true, coding
 launches (omitted `selector.settings.access`, or `"coding"`) include Cursor `--force`,
-Codex `--dangerously-bypass-approvals-and-sandbox`, Claude Code
-`--permission-mode bypassPermissions`, OpenCode `--auto`, and Devin ACP permission approval. Set `selector.settings.access` to `read_only` for
-Cursor `--mode ask` and Codex `--sandbox read-only`; that access never
+Antigravity `--dangerously-skip-permissions`, Claude Code
+`--permission-mode bypassPermissions`, OpenCode `--auto`, and Devin ACP
+permission approval. Codex always stays in `--sandbox workspace-write` with
+`approval_policy="never"`, with or without the grant. Set
+`selector.settings.access` to `read_only` for Cursor `--mode ask` and Codex
+`--sandbox read-only`; that access never
 receives the coding permission flags. ZCode `read_only` occupies the project
 config slot. `delegate --plan` returns `launch_constraints` from the same
 check that refuses the launch (`zcode_read_only_dotenv_present`,

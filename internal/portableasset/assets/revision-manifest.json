@@ -2,27 +2,27 @@
   "schema_version": 1,
   "manifest_kind": "agentctl_distribution_revision",
   "distribution_id": "agentctl-portable",
-  "revision": "tree:v0.13.0",
+  "revision": "tree:v0.13.2",
   "canonicalization": "sha256(raw UTF-8 bytes, LF line endings)",
   "assets": [
     {
       "id": "distribution-allowlist",
       "path": "distributions/allowlist.json",
-      "sha256": "e69b305884636c40a540cde1c0d0d76d71a8be0bde4abca9cc71aa056d1f1f08",
+      "sha256": "c288acea46e8e8052c3919e43a3ddf3a8bfd90351b96bffeb41a332e50ba28fb",
       "kind": "control_manifest",
       "install": false
     },
     {
       "id": "portable-skill",
       "path": "skills/agentctl-portable/SKILL.md",
-      "sha256": "0206f8e80e1bcf33bcc649c0bf313ee93cb5686f4b2fb6ce50adb09db865408c",
+      "sha256": "f69e71bc0e4246a678aa87ec52b65065f22cad429093bbf2f8ea202ee317ff73",
       "install_name": "SKILL.md",
       "kind": "skill"
     },
     {
       "id": "multica-runtime-bundle",
       "path": "distributions/multica/agentctl-portable.bundle.json",
-      "sha256": "b7ae961b9d8227d6269bb6456cdeea0b77f768eaa90cd5e698c375ae15fb496f",
+      "sha256": "a728c3e6d9eb222db3b6582e22f400c168d86984ed1e0964462b9a27e54a1940",
       "install_name": "agentctl-portable.bundle.json",
       "kind": "runtime_bundle",
       "harnesses": [

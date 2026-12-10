@@ -6,12 +6,20 @@ Load this before a Hermes launch or an unattended permission audit. Do not add `
 
 ## Unattended launch audit and Hermes
 
-Codex delegate recipes add `--skip-git-repo-check`; read_only also adds
-`-c approval_policy="never"` so denied tools return inside the native turn.
+Codex delegate recipes add `--skip-git-repo-check`. Coding always uses
+`--sandbox workspace-write` and `-c approval_policy="never"`, with or without
+the unattended coding grant; `read_only` uses `--sandbox read-only` and the
+same approval policy. A command requiring interactive approval fails in-turn
+as `native_command_declined`; no generated command allowlist expands its
+permissions.
 Older/expert trust failures report `codex_git_repo_check_required`.
-Native approval/permission attention carries a diagnostic and repair action:
-inspect attention evidence, cancel the parked run if appropriate, review native
-policy, and retry with a new request key. Waiting cannot approve a native prompt.
+Native approval/permission attention carries a diagnostic and repair action.
+For a local native execution, a typed attention event starts a 10-minute
+watchdog; actual running-turn activity resets it, while unrelated stderr and
+health events do not. If the attention remains unresolved, agentctl cancels the
+process and reports `native_approval_wait_timeout`. Inspect attention evidence,
+review native policy, and retry with a new request key. Waiting cannot approve
+a native prompt.
 OpenCode --auto and ZCode yolo retain native checks; their complete headless
 approval behavior is unknown. Do not infer broader grants from permission labels.
 

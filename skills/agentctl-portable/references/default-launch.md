@@ -38,10 +38,17 @@ agentctl delegate --request-file request.json --prompt-file task.md --wait
 ```
 
 Inspect `native.argv`, `native.env`, and `native.permissions` on the plan before launching.
-Coding is the default access. It adds Cursor `--force`, Codex
-`--dangerously-bypass-approvals-and-sandbox`, Claude Code
-`--permission-mode bypassPermissions`, OpenCode `--auto`, and Devin ACP permission approval only when `delegation.unattended_coding_permissions` is true.
-`selector.settings.access: "read_only"` never adds those flags; Claude Code, OpenCode, and Devin refuse it. Expert `run` does not apply this grant.
+Coding is the default access. Only an explicit
+`delegation.unattended_coding_permissions` grant adds Cursor `--force`,
+Antigravity `--dangerously-skip-permissions`, Claude Code
+`--permission-mode bypassPermissions`, OpenCode `--auto`, and Devin ACP
+permission approval. `selector.settings.access: "read_only"` never adds those
+flags; Claude Code, OpenCode, and Devin refuse it. Expert `run` does not apply
+this grant.
+Codex coding delegates always use `--sandbox workspace-write` and
+`approval_policy="never"`, whether or not the grant is enabled. Read-only
+delegates use `--sandbox read-only` and the same approval policy. Commands that
+need interactive approval fail in-turn.
 Do not hand-write cursor or codex argv for a new agent, and do not edit a
 global CLI allowlist to widen permissions.
 
