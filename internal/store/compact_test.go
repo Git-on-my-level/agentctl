@@ -436,3 +436,69 @@ func TestCompactRejectsSharedWorkDirParent(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+type cloneUnsupported struct{}
+
+func (cloneUnsupported) lock(context.Context, *os.File, bool, time.Duration) error { return nil }
+func (cloneUnsupported) unlock(*os.File) error                                     { return nil }
+func (cloneUnsupported) clone(string, string) error {
+	return errors.New("clone unsupported")
+}
+
+func TestSnapshotCopyHonorsCancellation(t *testing.T) {
+	dir := testutil.TempDir(t)
+	src := filepath.Join(dir, "src")
+	if err := os.WriteFile(src, []byte("journal-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "dst")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	method, err := snapshotJournal(ctx, cloneUnsupported{}, src, dst, int64(len("journal-bytes")))
+	if !errors.Is(err, context.Canceled) || method != "" {
+		t.Fatalf("method=%q err=%v", method, err)
+	}
+	if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cancelled copy left %s: %v", dst, err)
+	}
+}
+
+func TestContextReaderHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	reader := contextReader{ctx: ctx, r: &blockAfterFirst{release: release}}
+	buf := make([]byte, 4)
+	if _, err := reader.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := reader.Read(buf)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("second read err=%v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("read ignored cancellation")
+	}
+}
+
+type blockAfterFirst struct {
+	release chan struct{}
+	reads   int
+}
+
+func (b *blockAfterFirst) Read(p []byte) (int, error) {
+	b.reads++
+	if b.reads == 1 {
+		p[0] = 'x'
+		return 1, nil
+	}
+	<-b.release
+	return 0, errors.New("unblocked")
+}

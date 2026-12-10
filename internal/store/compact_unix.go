@@ -18,7 +18,8 @@ type unixCompactLocker struct{}
 var platformCompactLocker compactLocker = unixCompactLocker{}
 
 // lock takes the same kernel flock every agentctl binary takes through bbolt,
-// polling at the 1-4 ms pace configureOpenLock uses.
+// polling at the 1-4 ms pace configureOpenLock uses. A cancelled ctx ends the
+// wait before the deadline.
 func (unixCompactLocker) lock(ctx context.Context, f *os.File, exclusive bool, wait time.Duration) error {
 	how := unix.LOCK_SH
 	if exclusive {
@@ -39,7 +40,13 @@ func (unixCompactLocker) lock(ctx context.Context, f *os.File, exclusive bool, w
 		if !time.Now().Before(deadline) {
 			return fmt.Errorf("%w: journal lock not acquired within %s", ErrBusy, wait)
 		}
-		time.Sleep(min(time.Duration(1+rand.IntN(4))*time.Millisecond, time.Until(deadline)))
+		timer := time.NewTimer(min(time.Duration(1+rand.IntN(4))*time.Millisecond, time.Until(deadline)))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 

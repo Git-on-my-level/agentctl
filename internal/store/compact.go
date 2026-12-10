@@ -224,7 +224,7 @@ func compactOnce(ctx context.Context, path, workDir string, options CompactOptio
 	info, err := journal.Stat()
 	if err == nil {
 		result.FileBytes = info.Size()
-		result.SnapshotMethod, err = snapshotJournal(locker, path, snapshot, info.Size())
+		result.SnapshotMethod, err = snapshotJournal(ctx, locker, path, snapshot, info.Size())
 	}
 	unlockErr := locker.unlock(journal)
 	result.SharedLockMS = time.Since(held).Milliseconds()
@@ -277,7 +277,7 @@ func compactOnce(ctx context.Context, path, workDir string, options CompactOptio
 		return result, err
 	}
 	backup := filepath.Join(workDir, "journal.db.pre-compact-"+stamp)
-	if _, err := snapshotJournal(locker, path, backup, result.FileBytes); err != nil {
+	if _, err := snapshotJournal(ctx, locker, path, backup, result.FileBytes); err != nil {
 		_ = os.Remove(backup)
 		return result, fmt.Errorf("backup journal: %w", err)
 	}
@@ -305,7 +305,11 @@ func compactOnce(ctx context.Context, path, workDir string, options CompactOptio
 
 // snapshotJournal clones src to dst, or copies it when the filesystem cannot
 // clone and the journal is small enough to copy under the caller's lock.
-func snapshotJournal(locker compactLocker, src, dst string, size int64) (string, error) {
+// The copy observes ctx: it runs while that lock is held.
+func snapshotJournal(ctx context.Context, locker compactLocker, src, dst string, size int64) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	err := locker.clone(src, dst)
 	if err == nil {
 		return "clone", nil
@@ -314,6 +318,9 @@ func snapshotJournal(locker compactLocker, src, dst string, size int64) (string,
 		return "", fmt.Errorf("clone journal (the work dir must be on the journal's copy-on-write filesystem): %w", err)
 	}
 	_ = os.Remove(dst)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	in, err := os.Open(src)
 	if err != nil {
 		return "", err
@@ -323,7 +330,7 @@ func snapshotJournal(locker compactLocker, src, dst string, size int64) (string,
 	if err != nil {
 		return "", err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	if _, err := io.Copy(out, contextReader{ctx: ctx, r: in}); err != nil {
 		out.Close()
 		return "", err
 	}
@@ -332,6 +339,19 @@ func snapshotJournal(locker compactLocker, src, dst string, size int64) (string,
 		return "", err
 	}
 	return "copy", out.Close()
+}
+
+// contextReader stops a fallback copy between reads when ctx is cancelled.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // syncPath flushes a file or directory (its entries) to stable storage.
