@@ -21,6 +21,9 @@ type MaintenanceCursor struct {
 	completed maintenanceCompletion
 	pending   []*cleanupTarget
 	pendingAt pendingKey
+	// planMore records that the last plan left eligible candidates beyond the
+	// frozen set (oversized deferrals excluded), so pacing stays fast.
+	planMore bool
 }
 
 type pendingKey struct {
@@ -60,7 +63,13 @@ func (c Cleanup) MaintainNext(ctx context.Context, before time.Time, cursor *Mai
 			cursor.pending = nil
 		} else {
 			r.path = cursor.pendingAt.path
-			return c.drain(r, options, cursor, progress)
+			progress, err = c.drain(r, options, cursor, progress)
+			if len(cursor.pending) == 0 {
+				// An interrupted planning pass may have kept its snapshot; the
+				// next pass rescans instead of replanning from it.
+				cursor.snapshot, cursor.bucket, cursor.after = nil, 0, nil
+			}
+			return progress, err
 		}
 	}
 	defer func() {
@@ -72,8 +81,8 @@ func (c Cleanup) MaintainNext(ctx context.Context, before time.Time, cursor *Mai
 			if err != nil {
 				completed = maintenanceCompletion{}
 			}
-			pending, pendingAt := cursor.pending, cursor.pendingAt
-			*cursor = MaintenanceCursor{completed: completed, pending: pending, pendingAt: pendingAt}
+			pending, pendingAt, planMore := cursor.pending, cursor.pendingAt, cursor.planMore
+			*cursor = MaintenanceCursor{completed: completed, pending: pending, pendingAt: pendingAt, planMore: planMore}
 		}
 	}()
 	r.path = cursor.path
@@ -121,11 +130,12 @@ func (c Cleanup) MaintainNext(ctx context.Context, before time.Time, cursor *Mai
 		return progress, err
 	}
 	r.cachedSnapshot = s
-	_, targets, err := r.plan(before, options, cleanupEventBatch)
+	plan, targets, err := r.plan(before, options, cleanupEventBatch)
 	if err != nil {
 		return progress, err
 	}
 	cursor.pending = targetPointers(targets)
+	cursor.planMore = plan.HasMore
 	key.path = r.path
 	cursor.pendingAt = key
 	return c.drain(r, options, cursor, progress)
@@ -142,7 +152,7 @@ func (c Cleanup) drain(r *cleanupReader, options CleanupOptions, cursor *Mainten
 	progress.Events += committed.Events
 	progress.Executions += committed.Executions
 	progress.Deferred += committed.Deferred
-	progress.more = len(remaining) > 0
+	progress.more = len(remaining) > 0 || cursor.planMore
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, ErrBusy) {
 		// Committed batches are durable; the rest of the set resumes next pass.
 		if progress.Batches > 0 {

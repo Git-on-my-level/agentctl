@@ -172,8 +172,11 @@ func (r *cleanupReader) remove(options CleanupOptions, targets []*cleanupTarget,
 				return progress, targets, r.ctx.Err()
 			case <-time.After(pause):
 			}
+			if !budget.deadline.IsZero() && !time.Now().Before(budget.deadline) {
+				return progress, targets, nil
+			}
 		}
-		first, _ := nextItem(targets[0])
+		first, firstSize := nextItem(targets[0])
 		items := []cleanupItem{first}
 		// A target with many metadata records is deferred, never committed
 		// with an unbounded final transaction.
@@ -181,7 +184,7 @@ func (r *cleanupReader) remove(options CleanupOptions, targets []*cleanupTarget,
 			err = fmt.Errorf("%w: execution has too many cleanup metadata records", ErrConflict)
 		} else {
 			if singles == 0 && first.final && budget.maxBatches == 0 {
-				events, bytes, records := len(first.events), 0, len(first.target.rawRecords)
+				events, bytes, records := len(first.events), firstSize, len(first.target.rawRecords)
 				for _, target := range targets[1:] {
 					item, size := nextItem(target)
 					if len(items) == cleanupGroupTargets || !item.final || len(item.target.rawRecords) > cleanupPageSize ||

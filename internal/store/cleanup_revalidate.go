@@ -95,8 +95,10 @@ func (s *cleanupSnapshot) witnesses(targets []string) (map[string]*cleanupWitnes
 	if len(wanted) == 0 {
 		return result, nil
 	}
+	// In-memory and bounded; it deliberately ignores the pass context so a
+	// pass that ran out of time still hands its prepared candidates on.
 	for _, name := range cleanupMentionBuckets {
-		if err := s.forEach(name, func(key, raw []byte) error {
+		if err := s.Bucket(name).ForEach(func(key, raw []byte) error {
 			for _, id := range recordMentions(key, raw, wanted) {
 				result[id].mentions[string(name)][string(key)] = raw
 			}

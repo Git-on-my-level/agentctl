@@ -605,3 +605,111 @@ func TestGroupedCommitIsolatesNewlyProtectedTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupedCommitCountsFirstTargetBytes(t *testing.T) {
+	ctx := context.Background()
+	seed := func(j *Journal, now time.Time) {
+		e := seedTerminalForRetention(t, j, now.Add(-72*time.Hour), contracts.MutationKey{})
+		for k := 0; k < 4; k++ {
+			projection := map[string]any{"execution_id": e.ID.String(), "part": k, "blob": strings.Repeat("x", 20<<10)}
+			key, canonical := semanticEvent(t, e.Adapter, projection)
+			event := model.Event{ExecutionID: e.ID, Authority: e.Authority, Adapter: e.Adapter, Ordering: model.OrderingObservation, Kind: model.EventArtifact, ObservedAt: *e.TerminalAt, DedupeKey: key, DedupeVersion: 1, Payload: projection}
+			if _, _, err := j.AppendEvent(ctx, event, canonical); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Measure one target's commit bytes, then seed one more target than a
+	// group can hold. Leaving the first target's bytes out of the budget would
+	// let every follower fit, committing them all in one oversized write.
+	probe, _, now := openTestJournal(t)
+	seed(probe, now)
+	_, probeTargets, err := probe.cleanupReader(ctx).plan(now.Add(-24*time.Hour), CleanupOptions{}, cleanupEventBatch)
+	if err != nil || len(probeTargets) != 1 {
+		t.Fatalf("probe targets=%d err=%v", len(probeTargets), err)
+	}
+	item, size := nextItem(&probeTargets[0])
+	perGroup := cleanupGroupBytes / size
+	if !item.final || perGroup < 2 || perGroup+1 > cleanupGroupTargets {
+		t.Fatalf("probe size %d gives %d per group", size, perGroup)
+	}
+	j, _, now := openTestJournal(t)
+	for i := 0; i < perGroup+1; i++ {
+		seed(j, now)
+	}
+	path := j.path
+	j.Close()
+	writes := 0
+	cleanup := Cleanup{Open: func(ctx context.Context, ro bool) (*Journal, error) {
+		if !ro {
+			writes++
+		}
+		return Open(path, Options{ReadOnly: ro})
+	}}
+	options := CleanupOptions{Limit: perGroup + 1}
+	plan, err := cleanupForPath(path).Plan(ctx, now.Add(-24*time.Hour), options)
+	if err != nil || len(plan.Eligible) != perGroup+1 {
+		t.Fatalf("plan=%+v err=%v", plan, err)
+	}
+	if _, err := cleanup.Apply(ctx, plan.Before, plan.PlanDigest, options); err != nil {
+		t.Fatal(err)
+	}
+	if writes != 2 {
+		t.Fatalf("%d targets of %d bytes committed in %d writes, want 2", perGroup+1, size, writes)
+	}
+}
+
+func TestAutomaticPlanKeepsPreparedCandidatesWhenInterrupted(t *testing.T) {
+	ctx := context.Background()
+	j, _, now := openTestJournal(t)
+	for i := 0; i < 3; i++ {
+		seedAcknowledgedOld(t, j, now.Add(-72*time.Hour), 1)
+	}
+	path := j.path
+	j.Close()
+	budget := -1
+	cleanup := Cleanup{Open: func(ctx context.Context, ro bool) (*Journal, error) {
+		if budget == 0 {
+			return nil, ErrBusy
+		}
+		if budget > 0 {
+			budget--
+		}
+		return Open(path, Options{ReadOnly: ro})
+	}}
+	r := cleanup.reader(ctx)
+	snapshot, err := r.snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cachedSnapshot = snapshot
+	budget = 2 // enough journal opens to prepare exactly one candidate
+	plan, targets, err := r.plan(now.Add(-24*time.Hour), CleanupOptions{automatic: true, Limit: maintenanceTargets}, cleanupEventBatch)
+	if err != nil || len(targets) != 1 || !plan.HasMore || targets[0].witness == nil {
+		t.Fatalf("targets=%d more=%v err=%v", len(targets), plan.HasMore, err)
+	}
+	// Manual plans stay all-or-nothing.
+	budget = 2
+	if _, _, err := r.plan(now.Add(-24*time.Hour), CleanupOptions{Limit: 8}, cleanupEventBatch); !errors.Is(err, ErrBusy) {
+		t.Fatalf("manual plan accepted a partial candidate set: %v", err)
+	}
+}
+
+func TestMaintenancePacingReportsPlanRemainder(t *testing.T) {
+	ctx := context.Background()
+	j, _, now := openTestJournal(t)
+	for i := 0; i < maintenanceTargets+2; i++ {
+		seedAcknowledgedOld(t, j, now.Add(-72*time.Hour), 1)
+	}
+	path := j.path
+	j.Close()
+	cursor := &MaintenanceCursor{}
+	progress, err := cleanupForPath(path).MaintainNext(ctx, now.Add(-24*time.Hour), cursor)
+	if err != nil || progress.Executions != maintenanceTargets || !progress.HasMore() {
+		t.Fatalf("first pass: %+v more=%v err=%v", progress, progress.HasMore(), err)
+	}
+	progress, err = cleanupForPath(path).MaintainNext(ctx, now.Add(-24*time.Hour), cursor)
+	if err != nil || progress.Executions != 2 || progress.HasMore() {
+		t.Fatalf("second pass: %+v more=%v err=%v", progress, progress.HasMore(), err)
+	}
+}

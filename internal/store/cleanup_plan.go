@@ -77,12 +77,29 @@ func (r *cleanupReader) plan(before time.Time, options CleanupOptions, eventLimi
 	targets := make([]cleanupTarget, 0, len(executions))
 	for _, execution := range executions {
 		if err := r.ctx.Err(); err != nil {
+			// Automatic retention keeps the candidates it already prepared, so
+			// a pass cut short by contention still makes progress next pass.
+			if options.automatic && len(targets) > 0 {
+				plan.HasMore = true
+				break
+			}
 			return plan, nil, err
 		}
 		target, err := r.target(execution, snapshot.Bucket(bExecutions).Get([]byte(execution.ID.String())), mutations[execution.ID.String()], eventLimit)
 		if errors.Is(err, errCleanupDeferred) {
 			plan.Protected = append(plan.Protected, ProtectedExecution{ExecutionID: execution.ID.String(), TerminalAt: *execution.TerminalAt, Reasons: []string{"cleanup_final_batch_too_large"}})
 			continue
+		}
+		if err != nil && options.automatic {
+			// The snapshot may be torn or stale: a candidate that changed is
+			// skipped, not deleted. A busy or expired pass keeps what it has.
+			if errors.Is(err, ErrConflict) {
+				continue
+			}
+			if len(targets) > 0 && (errors.Is(err, ErrBusy) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+				plan.HasMore = true
+				break
+			}
 		}
 		if err != nil {
 			return plan, nil, err
@@ -212,7 +229,6 @@ func (r *cleanupReader) target(execution model.Execution, executionRaw []byte, m
 		return target, errCleanupDeferred
 	}
 	for _, record := range mutations {
-		target.idempotencyKeys = append(target.idempotencyKeys, record.key)
 		add(record.bucket, record.key, record.raw)
 		replacement, err := replayTombstone(record.raw)
 		if err != nil {

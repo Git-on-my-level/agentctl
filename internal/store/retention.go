@@ -136,14 +136,13 @@ type cleanupEvent struct {
 
 type cleanupTarget struct {
 	CleanupExecution
-	lastEventID     string
-	anchorCount     int
-	outputRef       string
-	rawRecords      []cleanupRecord
-	complete        bool
-	events          []cleanupEvent
-	idempotencyKeys [][]byte
-	witness         *cleanupWitness
+	lastEventID string
+	anchorCount int
+	outputRef   string
+	rawRecords  []cleanupRecord
+	complete    bool
+	events      []cleanupEvent
+	witness     *cleanupWitness
 }
 
 // Inventory returns aggregate logical usage without modifying the journal.
