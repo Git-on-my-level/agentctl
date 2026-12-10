@@ -165,10 +165,25 @@ switch; `journal.retention.days` changes the cutoff. Each pass freezes up to 64
 candidates, commits bounded batches for up to ten seconds, and resumes after
 fifteen seconds while candidates remain; a candidate that gains a protection is
 dropped and counted as deferred. No automatic acknowledgement or physical
-compaction occurs. Unacknowledged records, including pre-tracking
-terminals, remain protected from automatic deletion. Source bindings and native
-or Multica authority are never changed by retention. Operators must still include
-the journal in their local data-handling and backup policy.
+compaction occurs; `agentctl data compact` reclaims file space on request. Unacknowledged records, including pre-tracking
+terminals, remain protected from automatic deletion. Native or Multica authority
+is never changed by retention; source bindings past the cutoff are removed with
+the execution. Operators must still include the journal in their local
+data-handling and backup policy.
+
+bbolt reuses freed pages but never shrinks the file. `agentctl data compact
+--dry-run` reports the compacted size; `--apply` rewrites the journal in place.
+It clones the journal under the shared lock, compacts and verifies the clone
+with no lock held (bbolt check plus a bucket, sequence, key and value
+comparison), and writes back under the exclusive lock only if no transaction
+committed since the clone. A commit in between refuses the apply with a
+retryable `conflict` (`journal_changed_during_compaction`) and leaves the
+journal unchanged. The bbolt transaction ID is preserved, because agentctl
+stores transaction IDs and treats a stored ID above the current one as
+corruption, and the inode is kept, because clients waiting for the lock hold a
+descriptor to it. The written journal is re-read and compared by SHA-256. A
+pre-compaction backup stays in the work dir (default `<journal>.compact`) until
+the operator deletes it.
 
 `agentctl data inventory` is a read-only aggregate of the journal file,
 logical bucket bytes, record counts, terminal/nonterminal executions, outcomes,

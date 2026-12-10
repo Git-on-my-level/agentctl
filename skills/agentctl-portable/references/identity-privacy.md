@@ -68,7 +68,9 @@ tail does not promise another batch. Manual cleanup leaves compact request-key
 refusal tombstones (`replay_tombstones`), retaining no plans or answers. Same-key
 retries fail with non-retryable `conflict` (exit 8), diagnostic
 `execution_replay_expired` and the original execution ID; changed inputs still
-conflict. Use a distinct key for deliberate new work. No physical compaction occurs.
+conflict. Use a distinct key for deliberate new work. Physical compaction is never
+automatic; `agentctl data compact --dry-run|--apply` rewrites the file in place,
+preserving its transaction ID, and refuses when a writer commits meanwhile.
 Data commands preserve their contention allowance, including busy budget zero,
 while checking cancellation between short lock polls.
 

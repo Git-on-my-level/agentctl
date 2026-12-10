@@ -170,6 +170,7 @@ func schemaCatalog() []map[string]any {
 		{"name": "admission-result", "version": 1, "file": "schemas/admission-result.schema.json"},
 		{"name": "continue-result", "version": 1, "file": "schemas/continue-result.schema.json"},
 		{"name": "data-cleanup-plan", "version": 1, "file": "schemas/data-cleanup-plan.schema.json"},
+		{"name": "data-compact-result", "version": 1, "file": "schemas/data-compact-result.schema.json"},
 		{"name": "journal-policy", "version": 1, "file": "schemas/journal-policy.schema.json"},
 		{"name": "data-inventory", "version": 1, "file": "schemas/data-inventory.schema.json"},
 		{"name": "delegate-request", "version": 1, "file": "schemas/delegate-request.schema.json"},

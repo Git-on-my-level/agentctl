@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentctl:schema:data-compact-result:v1",
+  "x-agentctl-docs": "../docs/state-security-and-privacy.md#retention-and-cleanup",
+  "title": "agentctl journal compaction result v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "journal_path",
+    "applied",
+    "attempts",
+    "txid",
+    "page_size",
+    "file_bytes",
+    "compacted_bytes",
+    "reclaimable_bytes",
+    "buckets",
+    "keys",
+    "sha256",
+    "snapshot_method",
+    "shared_lock_ms",
+    "offline_ms",
+    "exclusive_lock_ms"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "journal_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "applied": {
+      "type": "boolean",
+      "description": "True only when the verified image was written back in place."
+    },
+    "attempts": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20
+    },
+    "txid": {
+      "type": "integer",
+      "minimum": 2,
+      "description": "bbolt transaction ID of the snapshot, preserved in the compacted journal."
+    },
+    "page_size": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "file_bytes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Journal file size at the snapshot."
+    },
+    "compacted_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "reclaimable_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "buckets": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "keys": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "description": "Digest of the verified compacted image."
+    },
+    "snapshot_method": {
+      "enum": [
+        "clone",
+        "copy"
+      ]
+    },
+    "shared_lock_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "offline_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "exclusive_lock_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "backup_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Pre-compaction backup kept after apply."
+    }
+  }
+}
