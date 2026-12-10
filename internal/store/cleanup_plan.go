@@ -44,7 +44,7 @@ func (r *cleanupReader) plan(before time.Time, options CleanupOptions, eventLimi
 	if before.IsZero() {
 		return CleanupPlan{}, nil, fmt.Errorf("cleanup cutoff is required")
 	}
-	snapshot, err := r.snapshot(false)
+	snapshot, err := r.snapshot()
 	if err != nil {
 		return CleanupPlan{}, nil, err
 	}
@@ -52,9 +52,12 @@ func (r *cleanupReader) plan(before time.Time, options CleanupOptions, eventLimi
 	if err != nil {
 		return plan, nil, err
 	}
-	limit := 8
-	if options.automatic {
-		limit = 1
+	limit := options.Limit
+	if limit <= 0 {
+		limit = DefaultCleanupLimit
+		if options.automatic {
+			limit = 1
+		}
 	}
 	// Index mutation records once, rather than scanning the entire bucket for
 	// every eligible execution (quadratic on a journal with years of history).
@@ -74,12 +77,31 @@ func (r *cleanupReader) plan(before time.Time, options CleanupOptions, eventLimi
 	targets := make([]cleanupTarget, 0, len(executions))
 	for _, execution := range executions {
 		if err := r.ctx.Err(); err != nil {
+			// Automatic retention keeps the candidates it already prepared, so
+			// a pass cut short by contention still makes progress next pass.
+			if options.automatic && len(targets) > 0 {
+				plan.HasMore = true
+				break
+			}
 			return plan, nil, err
 		}
 		target, err := r.target(execution, snapshot.Bucket(bExecutions).Get([]byte(execution.ID.String())), mutations[execution.ID.String()], eventLimit)
 		if errors.Is(err, errCleanupDeferred) {
 			plan.Protected = append(plan.Protected, ProtectedExecution{ExecutionID: execution.ID.String(), TerminalAt: *execution.TerminalAt, Reasons: []string{"cleanup_final_batch_too_large"}})
 			continue
+		}
+		if err != nil && options.automatic {
+			// The snapshot may be torn or stale: a candidate that changed is
+			// skipped, not deleted. A busy or expired pass keeps what it has.
+			if errors.Is(err, ErrConflict) {
+				// A fresh scan picks it up again; keep drain pacing fast.
+				plan.HasMore = true
+				continue
+			}
+			if len(targets) > 0 && (errors.Is(err, ErrBusy) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+				plan.HasMore = true
+				break
+			}
 		}
 		if err != nil {
 			return plan, nil, err
@@ -101,6 +123,19 @@ func (r *cleanupReader) plan(before time.Time, options CleanupOptions, eventLimi
 			plan.DiagnosticFiles++
 			plan.DiagnosticBytes += target.DiagnosticFile.Bytes
 		}
+	}
+	// Each delete commit re-proves eligibility against the records naming its
+	// target, as judged here (#141); see revalidateCleanupTx.
+	targetIDs := make([]string, 0, len(targets))
+	for _, target := range targets {
+		targetIDs = append(targetIDs, target.ExecutionID)
+	}
+	witnesses, err := snapshot.witnesses(targetIDs)
+	if err != nil {
+		return plan, nil, err
+	}
+	for i := range targets {
+		targets[i].witness = witnesses[targets[i].ExecutionID]
 	}
 	// Bind the actual event prefix as well as aggregate counts. Two partial
 	// batches can have identical sizes; a stale digest must not authorize the
@@ -196,7 +231,6 @@ func (r *cleanupReader) target(execution model.Execution, executionRaw []byte, m
 		return target, errCleanupDeferred
 	}
 	for _, record := range mutations {
-		target.idempotencyKeys = append(target.idempotencyKeys, record.key)
 		add(record.bucket, record.key, record.raw)
 		replacement, err := replayTombstone(record.raw)
 		if err != nil {

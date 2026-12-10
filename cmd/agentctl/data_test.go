@@ -138,3 +138,49 @@ func TestDataCleanupProtectsUncollectedResultsUntilExplicitOptOut(t *testing.T) 
 		t.Fatalf("opt-out apply did not warn about deleting uncollected results: %s", stdout.String())
 	}
 }
+
+func TestDataCleanupLimitIsValidatedAndCarriedIntoApply(t *testing.T) {
+	journalPath := filepath.Join(testutil.TempDir(t), "state", "journal.db")
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	for i := 0; i < 3; i++ {
+		if code := a.run(context.Background(), []string{"--journal", journalPath, "run", "--adapter", "generic-process", "--", "/bin/echo", "retention result"}); code != 0 {
+			t.Fatalf("seed exit=%d output=%s", code, stdout.String())
+		}
+		stdout.Reset()
+	}
+	if code := a.run(context.Background(), []string{"--journal", journalPath, "result", "--unreconciled"}); code != 0 {
+		t.Fatalf("collect exit=%d output=%s", code, stdout.String())
+	}
+	cutoff := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	for _, bad := range []string{"0", "513", "many"} {
+		stdout.Reset()
+		if code := a.run(context.Background(), []string{"--journal", journalPath, "data", "cleanup", "--before", cutoff, "--limit", bad, "--plan"}); code != 2 || !strings.Contains(stdout.String(), "--limit must be 1 through 512") {
+			t.Fatalf("--limit %s exit=%d output=%s", bad, code, stdout.String())
+		}
+	}
+	stdout.Reset()
+	if code := a.run(context.Background(), []string{"--journal", journalPath, "data", "cleanup", "--before", cutoff, "--limit", "2", "--plan"}); code != 0 {
+		t.Fatalf("plan exit=%d output=%s", code, stdout.String())
+	}
+	var planned struct {
+		Result      store.CleanupPlan `json:"result"`
+		NextActions []struct {
+			Argv []string `json:"argv"`
+		} `json:"next_actions"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &planned); err != nil {
+		t.Fatal(err)
+	}
+	if len(planned.Result.Eligible) != 2 || !planned.Result.HasMore || len(planned.NextActions) == 0 || !strings.Contains(strings.Join(planned.NextActions[0].Argv, " "), "--limit 2") {
+		t.Fatalf("unexpected limited plan: %s", stdout.String())
+	}
+	stdout.Reset()
+	if code := a.run(context.Background(), []string{"--journal", journalPath, "data", "cleanup", "--before", cutoff, "--apply", "--plan-digest", planned.Result.PlanDigest}); code == 0 {
+		t.Fatalf("apply without the reviewed --limit succeeded: %s", stdout.String())
+	}
+	stdout.Reset()
+	if code := a.run(context.Background(), append([]string{"--journal", journalPath}, planned.NextActions[0].Argv[1:]...)); code != 0 {
+		t.Fatalf("apply exit=%d output=%s", code, stdout.String())
+	}
+}

@@ -49,13 +49,15 @@ reviewed digest; apply removes those files before their records. Missing files
 need no removal. A cache lock serializes capture, eviction, and cleanup apply.
 `--no-store-result` disables capture. Existing records are not reconciled.
 
-Journal cleanup plans select at most eight executions and 128 events per
-execution, using short paged reads with the journal closed between pages.
+Journal cleanup plans select eight executions by default (`--limit` 1-512)
+and 128 events per execution, using short paged reads with the journal closed
+between pages. Apply repeats the same `--limit`.
 Review the digest, apply it, then review a fresh plan while `has_more=true`.
 An eligible `partial=true` removes only selected event triples; identity,
 outcome, terminal event and highest sequence remain collectable until a final batch. All
 lineage-linked executions and uncollected results remain protected. Apply
-rechecks protections per commit; a busy journal, cancellation or new reference
+rechecks the target's protections inside each delete commit, so unrelated writers
+do not invalidate it; a busy journal, cancellation or a new reference to the target
 can stop after committed progress, reported as `cleanup_progress` on the error.
 Re-plan before retrying. Replayable artifact/acknowledgement events keep their
 dedupe records until the execution is removed; only terminal-rejected kinds are

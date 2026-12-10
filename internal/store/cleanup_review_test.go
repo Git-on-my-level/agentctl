@@ -176,22 +176,30 @@ func TestMaintenanceResumedProofRejectsInterveningProtection(t *testing.T) {
 	if _, err := cleanup.MaintainNext(ctx, now.Add(-24*time.Hour), cursor); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
-	j, err := Open(path, Options{})
-	if err != nil {
-		t.Fatal(err)
+	// The resumed scan completes and nominates e; the ANX link lands after the
+	// scan read its bucket and before the delete commit. The commit must refuse.
+	injected := false
+	cleanup = Cleanup{Open: func(ctx context.Context, ro bool) (*Journal, error) {
+		if !ro && !injected {
+			injected = true
+			writer, err := Open(path, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.ProtectANXRun(ctx, e.ID); err != nil {
+				t.Fatal(err)
+			}
+			writer.Close()
+		}
+		return Open(path, Options{ReadOnly: ro})
+	}}
+	if p, err := cleanup.MaintainNext(ctx, now.Add(-24*time.Hour), cursor); err != nil || p.Batches != 0 || p.Deferred != 1 || !injected || len(cursor.pending) != 0 {
+		t.Fatalf("stale proof used: %+v %v injected=%v pending=%d", p, err, injected, len(cursor.pending))
 	}
-	if err = j.ProtectANXRun(ctx, e.ID); err != nil {
-		t.Fatal(err)
-	}
-	j.Close()
-	cleanup = cleanupForPath(path)
-	if p, err := cleanup.MaintainNext(ctx, now.Add(-24*time.Hour), cursor); !errors.Is(err, ErrConflict) || p.Batches != 0 || cursor.snapshot != nil {
-		t.Fatalf("stale proof used: %+v %v", p, err)
-	}
-	if p, err := cleanup.MaintainNext(ctx, now.Add(-24*time.Hour), cursor); err != nil || p.Batches != 0 {
+	if p, err := cleanupForPath(path).MaintainNext(ctx, now.Add(-24*time.Hour), cursor); err != nil || p.Batches != 0 {
 		t.Fatalf("linked target deleted: %+v %v", p, err)
 	}
-	plan, err := cleanup.Plan(ctx, now.Add(-24*time.Hour), CleanupOptions{IncludeUnreconciled: true})
+	plan, err := cleanupForPath(path).Plan(ctx, now.Add(-24*time.Hour), CleanupOptions{IncludeUnreconciled: true})
 	if err != nil || len(planReasons(plan, e.ID)) == 0 {
 		t.Fatalf("plan=%+v %v", plan, err)
 	}

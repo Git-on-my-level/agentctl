@@ -76,15 +76,14 @@ func (r *cleanupReader) view(fn func(*bbolt.Tx) error) error {
 // No mmap-backed byte slices escape, and consumers never nest transactions.
 type cleanupRow struct{ key, value []byte }
 
+// page records the generation of the first page it reads, but never requires
+// later pages to share it: a paged scan is not atomic. Delete commits re-prove
+// each target's protections inside their own write transaction instead (#141).
 func (r *cleanupReader) page(name, nested, after []byte, version *int) ([]cleanupRow, error) {
 	page := []cleanupRow{}
 	err := r.view(func(tx *bbolt.Tx) error {
-		if version != nil {
-			if *version == 0 {
-				*version = tx.ID()
-			} else if *version != tx.ID() {
-				return ErrConflict
-			}
+		if version != nil && *version == 0 {
+			*version = tx.ID()
 		}
 		bucket := tx.Bucket(name)
 		if bucket == nil {
@@ -186,45 +185,32 @@ func (s *cleanupSnapshot) acknowledgementEpoch() (time.Time, error) {
 	return value, nil
 }
 
-// A stable generation covers only protection metadata, never event history.
-// If writers interleave, defer instead of deleting from a torn reference graph.
-// Old binaries participate automatically because this uses bbolt's tx ID.
-func (r *cleanupReader) snapshot(stable bool) (*cleanupSnapshot, error) {
+// snapshot copies protection metadata in bounded pages, releasing the file
+// lock between pages. Writers may interleave, so the copy can be torn. It only
+// nominates candidates: every delete commit revalidates its target against the
+// committing transaction (see revalidateCleanupTx), so a torn or stale snapshot
+// can defer a candidate but never authorize deleting a protected one.
+// version is the generation of the first page; maintenanceUnchanged uses it to
+// skip a pass only when nothing at all has committed since that scan began.
+func (r *cleanupReader) snapshot() (*cleanupSnapshot, error) {
 	if r.cachedSnapshot != nil {
 		return r.cachedSnapshot, nil
 	}
-	if !stable {
-		return r.snapshotOnce(false)
-	}
-	for attempt := 0; attempt < 3; attempt++ {
-		snapshot, err := r.snapshotOnce(true)
-		if err != ErrConflict {
-			return snapshot, err
-		}
-	}
-	return nil, fmt.Errorf("%w: cleanup protection metadata changed during paged scan; retry later", ErrConflict)
-}
-
-func (r *cleanupReader) snapshotOnce(stable bool) (*cleanupSnapshot, error) {
 	s := &cleanupSnapshot{ctx: r.ctx, buckets: map[string]cleanupBucket{}}
 	for _, name := range cleanupProtectionBuckets {
 		bucket := cleanupBucket{}
 		s.buckets[string(name)] = bucket
-		var version *int
-		if stable {
-			version = &s.version
-		}
-		if err := r.scan(name, nil, version, func(key, raw []byte) error { bucket[string(key)] = raw; return nil }); err != nil {
+		if err := r.scan(name, nil, &s.version, func(key, raw []byte) error { bucket[string(key)] = raw; return nil }); err != nil {
 			return nil, err
 		}
 	}
-	if err := r.snapshotEvents(s, stable); err != nil {
+	if err := r.snapshotEvents(s); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-func (r *cleanupReader) snapshotEvents(s *cleanupSnapshot, stable bool) error {
+func (r *cleanupReader) snapshotEvents(s *cleanupSnapshot) error {
 	// Only subscription cursors and deliveries lacking execution IDs need event
 	// payloads for protection. Never load the full events bucket into memory.
 	eventIDs := map[string]bool{}
@@ -267,9 +253,6 @@ func (r *cleanupReader) snapshotEvents(s *cleanupSnapshot, stable bool) error {
 	for len(ids) > 0 {
 		n := min(len(ids), cleanupPageSize)
 		if err := r.view(func(tx *bbolt.Tx) error {
-			if stable && tx.ID() != s.version {
-				return ErrConflict
-			}
 			for _, id := range ids[:n] {
 				if err := r.ctx.Err(); err != nil {
 					return err
