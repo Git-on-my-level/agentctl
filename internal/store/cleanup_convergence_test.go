@@ -285,6 +285,13 @@ func TestCleanupCommitRejectsReferencesAddedAfterScan(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"outbox_event_owner": func(t *testing.T, w *Journal, target model.Execution) {
+			events, err := w.ListEvents(ctx, target.ID, contracts.EventQuery{})
+			if err != nil || len(events) == 0 {
+				t.Fatalf("events=%v err=%v", events, err)
+			}
+			putBareDelivery(t, w, bOutbox, durableTestID(ids.TypeDelivery, 7006), events[0].ID.String(), "", target.CreatedAt)
+		},
 		"anx_link": func(t *testing.T, w *Journal, target model.Execution) {
 			if err := w.ProtectANXRun(ctx, target.ID); err != nil {
 				t.Fatal(err)
@@ -347,6 +354,162 @@ func TestCleanupCommitRejectsReferencesAddedAfterScan(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A delivery or receipt written after the scan must fail closed the way
+// selectCleanup does. A missing event or an orphan receipt is corruption
+// rather than permission to erase an execution.
+func TestCleanupCommitRejectsCorruptDeliveryState(t *testing.T) {
+	ctx := context.Background()
+	const (
+		missingEvent  = "delivery event missing"
+		orphanReceipt = "receipt delivery missing"
+	)
+	cases := []struct {
+		name   string
+		marker string
+		inject func(t *testing.T, w *Journal, target model.Execution)
+	}{
+		{
+			name:   "outbox_event_missing",
+			marker: missingEvent,
+			inject: func(t *testing.T, w *Journal, target model.Execution) {
+				putBareDelivery(t, w, bOutbox, durableTestID(ids.TypeDelivery, 7311), durableTestID(ids.TypeEvent, 7312), "", target.CreatedAt)
+			},
+		},
+		{
+			name:   "dead_letter_event_missing",
+			marker: missingEvent,
+			inject: func(t *testing.T, w *Journal, target model.Execution) {
+				putBareDelivery(t, w, bOutboxDead, durableTestID(ids.TypeDelivery, 7321), durableTestID(ids.TypeEvent, 7322), "", target.CreatedAt)
+			},
+		},
+		{
+			name:   "orphan_receipt",
+			marker: orphanReceipt,
+			inject: func(t *testing.T, w *Journal, _ model.Execution) {
+				if err := w.update(func(tx *bbolt.Tx) error {
+					receipts, err := ensureJournalBucket(tx, bOutboxReceipts)
+					if err != nil {
+						return err
+					}
+					return receipts.Put([]byte(durableTestID(ids.TypeDelivery, 7331)), []byte(`{}`))
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		for _, automatic := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{true: "/automatic", false: "/manual"}[automatic], func(t *testing.T) {
+				j, _, now := openTestJournal(t)
+				target := seedAcknowledgedOld(t, j, now.Add(-72*time.Hour), 2)
+				path := j.path
+				j.Close()
+				var once sync.Once
+				cleanup := Cleanup{Open: func(ctx context.Context, ro bool) (*Journal, error) {
+					if !ro {
+						once.Do(func() {
+							w, err := Open(path, Options{})
+							if err != nil {
+								t.Fatal(err)
+							}
+							tc.inject(t, w, target)
+							w.Close()
+						})
+					}
+					return Open(path, Options{ReadOnly: ro})
+				}}
+				before := now.Add(-24 * time.Hour)
+				if automatic {
+					progress, err := cleanup.MaintainNext(ctx, before, &MaintenanceCursor{})
+					if !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), tc.marker) || progress.Executions != 0 {
+						t.Fatalf("progress=%+v err=%v", progress, err)
+					}
+				} else {
+					plan, err := cleanupForPath(path).Plan(ctx, before, CleanupOptions{})
+					if err != nil || len(plan.Eligible) != 1 {
+						t.Fatalf("plan=%+v err=%v", plan, err)
+					}
+					if _, err := cleanup.Apply(ctx, before, plan.PlanDigest, CleanupOptions{}); !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), tc.marker) {
+						t.Fatalf("corrupt delivery state accepted: %v", err)
+					}
+				}
+				read, err := Open(path, Options{ReadOnly: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer read.Close()
+				if _, err := read.GetExecution(ctx, target.ID); err != nil {
+					t.Fatalf("target deleted despite %s: %v", tc.name, err)
+				}
+				if events, err := read.ListEvents(ctx, target.ID, contracts.EventQuery{}); err != nil || len(events) == 0 {
+					t.Fatalf("target events deleted despite %s: %d %v", tc.name, len(events), err)
+				}
+			})
+		}
+	}
+}
+
+// A receipt whose delivery lives only in the dead-letter bucket still names
+// that delivery's execution. It must not block cleanup of a different one.
+func TestCleanupCommitAllowsReceiptForUnrelatedExecution(t *testing.T) {
+	ctx := context.Background()
+	j, _, now := openTestJournal(t)
+	target := seedAcknowledgedOld(t, j, now.Add(-72*time.Hour), 1)
+	deliveryID := durableTestID(ids.TypeDelivery, 7500)
+	putBareDelivery(t, j, bOutboxDead, deliveryID, durableTestID(ids.TypeEvent, 7501), durableTestID(ids.TypeExecution, 7502), target.CreatedAt)
+	if err := j.update(func(tx *bbolt.Tx) error {
+		receipts, err := ensureJournalBucket(tx, bOutboxReceipts)
+		if err != nil {
+			return err
+		}
+		return receipts.Put([]byte(deliveryID), []byte(`{}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := j.path
+	j.Close()
+	before := now.Add(-24 * time.Hour)
+	plan, err := cleanupForPath(path).Plan(ctx, before, CleanupOptions{})
+	if err != nil || len(plan.Eligible) != 1 || plan.Eligible[0].ExecutionID != target.ID.String() {
+		t.Fatalf("plan=%+v err=%v", plan, err)
+	}
+	applied, err := cleanupForPath(path).Apply(ctx, before, plan.PlanDigest, CleanupOptions{})
+	if err != nil || !applied.Applied {
+		t.Fatalf("apply=%+v err=%v", applied, err)
+	}
+	read, err := Open(path, Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if _, err := read.GetExecution(ctx, target.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unrelated receipt kept the target: %v", err)
+	}
+}
+
+func putBareDelivery(t *testing.T, w *Journal, bucket []byte, id, eventID, executionID string, at time.Time) {
+	t.Helper()
+	item := DeliveryRecord{
+		ID: id, ExecutionID: executionID, SubscriptionID: durableTestID(ids.TypeSubscription, 7300),
+		EventID: eventID, EventDedupeKey: "sha256:" + strings.Repeat("d", 64),
+		CreatedAt: at, State: "pending", Payload: []byte(`{"ok":true}`),
+	}
+	encoded, err := encodeDelivery(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.update(func(tx *bbolt.Tx) error {
+		dest, err := ensureJournalBucket(tx, bucket)
+		if err != nil {
+			return err
+		}
+		return dest.Put([]byte(item.ID), encoded)
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

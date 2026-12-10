@@ -23,8 +23,8 @@ import (
 //   - records in executions or idempotency that name T (graph links, request-key
 //     replay, authority and attribution bindings, children index scopes): any
 //     such record must be byte-identical to the one the snapshot judged;
-//   - subscriptions, deliveries and ANX links: small buckets, re-evaluated here
-//     with the same rules as selectCleanup.
+//   - subscriptions, deliveries, receipts and ANX links: small buckets, re-evaluated
+//     here with the same rules as selectCleanup.
 //
 // Execution IDs are canonical lowercase word IDs and are stored as plain JSON
 // strings or literal key bytes, so a record that refers to T contains T's text.
@@ -205,24 +205,49 @@ func revalidateCleanupTx(tx *bbolt.Tx, targets []*cleanupTarget, now time.Time, 
 			return err
 		}
 	}
+	// Same rule as selectCleanup: a delivery with no execution id keeps the
+	// execution stored on its event, and a missing event is corruption.
+	// eventOwner stays limited to subscription cursors, where a missing event
+	// has no owner. A receipt key must match an outbox or dead-letter row.
+	deliveryKeys := map[string]bool{}
 	for _, name := range [][]byte{bOutbox, bOutboxDead} {
 		bucket := tx.Bucket(name)
 		if bucket == nil {
 			continue
 		}
-		if err := bucket.ForEach(func(_, raw []byte) error {
+		if err := bucket.ForEach(func(key, raw []byte) error {
 			item, err := decodeDelivery(raw)
 			if err != nil {
 				return err
 			}
+			deliveryKeys[string(key)] = true
 			owner := item.ExecutionID
 			if owner == "" {
-				if owner, err = eventOwner(item.EventID); err != nil {
-					return err
+				var eventRaw []byte
+				if events := tx.Bucket(bEvents); events != nil {
+					eventRaw = events.Get([]byte(item.EventID))
 				}
+				if eventRaw == nil {
+					return fmt.Errorf("%w: delivery event missing", ErrCorrupt)
+				}
+				var stored storedEvent
+				if err := json.Unmarshal(eventRaw, &stored); err != nil {
+					return corrupt(err)
+				}
+				owner = stored.Event.ExecutionID.String()
 			}
 			if wanted[owner] {
 				return cleanupReferenceChanged(owner, "outbox_delivery")
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	if receipts := tx.Bucket(bOutboxReceipts); receipts != nil {
+		if err := receipts.ForEach(func(key, _ []byte) error {
+			if !deliveryKeys[string(key)] {
+				return fmt.Errorf("%w: receipt delivery missing", ErrCorrupt)
 			}
 			return nil
 		}); err != nil {
