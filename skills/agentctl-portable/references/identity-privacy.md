@@ -68,7 +68,9 @@ tail does not promise another batch. Manual cleanup leaves compact request-key
 refusal tombstones (`replay_tombstones`), retaining no plans or answers. Same-key
 retries fail with non-retryable `conflict` (exit 8), diagnostic
 `execution_replay_expired` and the original execution ID; changed inputs still
-conflict. Use a distinct key for deliberate new work. No physical compaction occurs.
+conflict. Use a distinct key for deliberate new work. Physical compaction is never
+automatic; `agentctl data compact --dry-run|--apply` rewrites the file in place,
+preserving its transaction ID, and refuses when a writer commits meanwhile.
 Data commands preserve their contention allowance, including busy budget zero,
 while checking cancellation between short lock polls.
 
@@ -87,8 +89,9 @@ the proof. Unchanged completed generations skip the scan, except when the
 cutoff ages in a terminal, a subscription expires, or external protections change. Deferrals appear on
 stderr and in supervisor `last_maintenance_error` with the failed pass timestamp
 `last_maintenance_error_at`; cadence skips do not refresh it.
-Request-key/immutable bindings, source-bound records (including Multica), ANX run
-links and unexpired paused subscriptions are protected. ANX stamps commit before
+ANX run links and unexpired paused subscriptions are protected. Past the cutoff,
+request keys become refusal tombstones and source bindings (including Multica)
+are removed with the execution, in automatic and manual cleanup alike. ANX stamps commit before
 spooling/sending links and protect manual cleanup too. Unacknowledged pre-tracking
 results are kept automatically; manual plans report `pre_tracking_unreconciled`.
 Inventory and supervisor recovery release the journal between pages; listings are

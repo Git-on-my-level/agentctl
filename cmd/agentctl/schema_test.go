@@ -62,6 +62,7 @@ func TestSchemaListPublishesEverySchemaArtifact(t *testing.T) {
 		"capacity-facts":       "schemas/capacity-facts.schema.json",
 		"carry-forward-prompt": "schemas/carry-forward-prompt.schema.json",
 		"data-cleanup-plan":    "schemas/data-cleanup-plan.schema.json",
+		"data-compact-result":  "schemas/data-compact-result.schema.json",
 		"journal-policy":       "schemas/journal-policy.schema.json",
 		"data-inventory":       "schemas/data-inventory.schema.json",
 		"delegate-request":     "schemas/delegate-request.schema.json",
