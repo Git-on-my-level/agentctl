@@ -305,8 +305,11 @@ func (a *app) dataCompact(ctx context.Context, renderer output.Renderer, c commo
 	if result.Applied {
 		lines = append(lines, output.Line{Lead: "backup", Fields: []output.Field{{Name: "path", Value: result.BackupPath}}})
 		warnings = append(warnings, output.Warning{Code: "compaction_backup_retained", Message: "the pre-compaction backup keeps the old journal's blocks until you delete it"})
+		if result.ExclusiveLockMS > 10_000 {
+			warnings = append(warnings, output.Warning{Code: "compaction_exclusive_lock_long", Message: "the write-back held the journal lock longer than 10s; clients that waited past their lock budget reported journal_busy and can retry"})
+		}
 	} else {
-		actions = append(actions, output.NextAction{Label: "Compact the journal in place", Argv: []string{"agentctl", "data", "compact", "--apply"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"no agentctl writer commits for about offline_ms, or the apply is refused with the journal unchanged"}})
+		actions = append(actions, output.NextAction{Label: "Compact the journal in place", Argv: []string{"agentctl", "data", "compact", "--apply"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"no agentctl writer commits for about offline_ms, or the apply is refused with the journal unchanged", "the write-back holds the exclusive lock for seconds per GiB of compacted_bytes; run it in a quiet window"}})
 	}
 	if err := renderer.Success(output.Success{Result: result, Warnings: warnings, Lines: lines, NextActions: actions}); err != nil {
 		return output.Wrap(output.CodeInternal, "write output", false, err)

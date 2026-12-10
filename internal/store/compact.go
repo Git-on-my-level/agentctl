@@ -546,16 +546,21 @@ func journalUnchanged(journal *os.File, snapshot string, pageSize int) error {
 }
 
 // writeBack overwrites the locked journal in place with the verified image,
-// truncates, syncs, and checks the written bytes against the image digest.
+// truncates, syncs, and re-reads the journal against the image digest. Its
+// cost is the file system's: on a fragmented, clone-shared APFS journal the
+// overwrite and truncate are extent work of seconds per GiB.
 func writeBack(journal *os.File, image string, stats compactStats) error {
 	in, err := os.Open(image)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	written := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(io.NewOffsetWriter(journal, 0), written), in); err != nil {
+	n, err := io.CopyBuffer(io.NewOffsetWriter(journal, 0), in, make([]byte, 8<<20))
+	if err != nil {
 		return fmt.Errorf("write compacted image: %w", err)
+	}
+	if n != stats.bytes {
+		return fmt.Errorf("wrote %d of %d image bytes", n, stats.bytes)
 	}
 	if err := journal.Truncate(stats.bytes); err != nil {
 		return fmt.Errorf("truncate journal: %w", err)
@@ -564,11 +569,10 @@ func writeBack(journal *os.File, image string, stats compactStats) error {
 		return fmt.Errorf("sync journal: %w", err)
 	}
 	read := sha256.New()
-	if _, err := io.Copy(read, io.NewSectionReader(journal, 0, stats.bytes)); err != nil {
+	if _, err := io.CopyBuffer(read, io.NewSectionReader(journal, 0, stats.bytes), make([]byte, 8<<20)); err != nil {
 		return fmt.Errorf("re-read journal: %w", err)
 	}
-	want := "sha256:" + hex.EncodeToString(written.Sum(nil))
-	if got := "sha256:" + hex.EncodeToString(read.Sum(nil)); got != want || want != stats.sha256 {
+	if got := "sha256:" + hex.EncodeToString(read.Sum(nil)); got != stats.sha256 {
 		return fmt.Errorf("written journal %s differs from verified image %s", got, stats.sha256)
 	}
 	return nil

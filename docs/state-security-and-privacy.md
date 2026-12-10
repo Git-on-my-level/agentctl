@@ -181,7 +181,10 @@ retryable `conflict` (`journal_changed_during_compaction`) and leaves the
 journal unchanged. The bbolt transaction ID is preserved, because agentctl
 stores transaction IDs and treats a stored ID above the current one as
 corruption, and the inode is kept, because clients waiting for the lock hold a
-descriptor to it. The written journal is re-read and compared by SHA-256. A
+descriptor to it. The written journal is re-read and compared by SHA-256.
+Only the write-back runs under the exclusive lock, but on a large, fragmented
+copy-on-write journal it still takes seconds per GiB (`exclusive_lock_ms`), so
+run `--apply` in a quiet window, for example with the supervisor stopped. A
 pre-compaction backup stays in the work dir (default `<journal>.compact`) until
 the operator deletes it.
 
