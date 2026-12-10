@@ -161,8 +161,11 @@ retrieval reference without copying content.
 
 The running supervisor defaults to retaining acknowledged, terminal, lineage-free
 records for 14 days. `journal.retention.enabled=false` is the host-local kill
-switch; `journal.retention.days` changes the cutoff. No automatic acknowledgement
-or physical compaction occurs. Unacknowledged records, including pre-tracking
+switch; `journal.retention.days` changes the cutoff. Each pass freezes up to 64
+candidates, commits bounded batches for up to ten seconds, and resumes after
+fifteen seconds while candidates remain; a candidate that gains a protection is
+dropped and counted as deferred. No automatic acknowledgement or physical
+compaction occurs. Unacknowledged records, including pre-tracking
 terminals, remain protected from automatic deletion. Source bindings and native
 or Multica authority are never changed by retention. Operators must still include
 the journal in their local data-handling and backup policy.
@@ -176,7 +179,8 @@ logical byte count, protected execution and protection reason. Diagnostic
 siblings appear as `diagnostic_file` (name, bytes, SHA-256) per execution, with
 `diagnostic_files` and `diagnostic_bytes` totals. Those proofs participate in the
 plan digest. Planning creates no files, including cache locks. Each plan selects
-at most eight executions, each with up to 128 events. `has_more` means another
+eight executions by default (`--limit` accepts 1 through 512), each with up to
+128 events. The digest binds the selected executions, so apply repeats `--limit`. `has_more` means another
 plan is needed after applying this batch. An eligible item's `partial=true`
 means only its selected event/index/dedupe triples are removed; the execution,
 outcome, terminal event, latest event, acknowledgement and mutation bindings remain until a
@@ -191,9 +195,14 @@ row is permitted). The journal handle closes between pages and commits.
 
 Deletion requires `--apply --plan-digest <sha256:...>`. Apply recomputes the
 bounded plan and rejects it before deleting anything if its digest changed.
-Each commit rechecks the complete protection graph from paged metadata reads
-and verifies the bbolt generation before writing; concurrent reference changes
-fail closed. All lineage-linked records are conservatively retained, including
+Paged metadata reads release the journal between pages, so writers may commit
+during a scan; the scan only nominates candidates. Each delete commit then
+re-proves its target inside the same write transaction: the target's own
+records and events must be byte-identical to the plan, every execution or
+idempotency record that names the target must be one the plan judged, and
+subscriptions, deliveries, ANX links and the acknowledgement epoch are
+re-evaluated. Concurrent references to the target fail closed; unrelated writes
+no longer invalidate the proof (agentctl#141). All lineage-linked records are conservatively retained, including
 fully terminal lineages. Final commits delete the execution, outcome, remaining
 events, indexes/dedupe records, terminal index, internal caller/delegation snapshots and result acknowledgements together.
 Request-key records become compact replay tombstones in the same commit, keeping

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,6 +66,7 @@ func (a *app) dataInventory(ctx context.Context, renderer output.Renderer, c com
 func (a *app) dataCleanup(ctx context.Context, renderer output.Renderer, c common, args []string) *output.Error {
 	var beforeRaw, planDigest string
 	var planOnly, apply, includeUnreconciled bool
+	limit := 0
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--include-unreconciled":
@@ -74,6 +77,16 @@ func (a *app) dataCleanup(ctx context.Context, renderer output.Renderer, c commo
 				return output.NewError(output.CodeUsage, "--before requires an RFC3339 timestamp", false)
 			}
 			beforeRaw = strings.TrimSpace(args[i])
+		case "--limit":
+			i++
+			if i >= len(args) {
+				return output.NewError(output.CodeUsage, "--limit requires an execution count", false)
+			}
+			value, err := strconv.Atoi(strings.TrimSpace(args[i]))
+			if err != nil || value < 1 || value > store.MaxCleanupLimit {
+				return output.NewError(output.CodeUsage, fmt.Sprintf("--limit must be 1 through %d executions", store.MaxCleanupLimit), false).WithDetail("limit", args[i])
+			}
+			limit = value
 		case "--plan":
 			planOnly = true
 		case "--apply":
@@ -126,7 +139,7 @@ func (a *app) dataCleanup(ctx context.Context, renderer output.Renderer, c commo
 	if linkErr != nil {
 		return output.Wrap(output.CodeInternal, "read ANX retention references", false, linkErr)
 	}
-	options := store.CleanupOptions{IncludeUnreconciled: includeUnreconciled, ANXRunLinks: links}
+	options := store.CleanupOptions{IncludeUnreconciled: includeUnreconciled, ANXRunLinks: links, Limit: limit}
 	if planOnly {
 		plan, err = cleanup.Plan(ctx, before, options)
 	} else {
@@ -157,7 +170,13 @@ func (a *app) dataCleanup(ctx context.Context, renderer output.Renderer, c commo
 		if includeUnreconciled {
 			applyArgv = append(applyArgv, "--include-unreconciled")
 		}
+		if limit != 0 {
+			applyArgv = append(applyArgv, "--limit", strconv.Itoa(limit))
+		}
 		preconditions := []string{"review eligible execution IDs", "journal references may change; apply revalidates each batch and may stop after committed progress"}
+		if limit != 0 {
+			preconditions = append(preconditions, "the reviewed digest is bound to the selected executions; apply must repeat --limit")
+		}
 		if includeUnreconciled {
 			preconditions = append(preconditions, "the reviewed digest is bound to --include-unreconciled; apply must repeat the flag")
 		}
@@ -172,6 +191,9 @@ func (a *app) dataCleanup(ctx context.Context, renderer output.Renderer, c commo
 		argv := []string{"agentctl", "data", "cleanup", "--before", before.Format(time.RFC3339), "--plan"}
 		if includeUnreconciled {
 			argv = append(argv, "--include-unreconciled")
+		}
+		if limit != 0 {
+			argv = append(argv, "--limit", strconv.Itoa(limit))
 		}
 		actions = append(actions, output.NextAction{Label: "Plan the next bounded cleanup batch", Argv: argv, Mutates: false, SideEffectClass: output.ReadOnly})
 	}

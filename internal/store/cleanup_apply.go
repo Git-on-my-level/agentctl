@@ -3,7 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -18,7 +18,16 @@ type CleanupProgress struct {
 	Batches    int `json:"batches"`
 	Events     int `json:"events"`
 	Executions int `json:"executions"`
+	// Deferred counts automatic candidates dropped because they acquired a
+	// protection (or changed) after planning; nothing of theirs was deleted.
+	Deferred int `json:"deferred,omitempty"`
+	more     bool
 }
+
+// HasMore reports that automatic retention stopped at its time budget with
+// candidates left, so the caller may schedule the next pass sooner.
+func (p CleanupProgress) HasMore() bool { return p.more }
+
 type CleanupInterrupted struct {
 	Progress CleanupProgress
 	Err      error
@@ -55,7 +64,7 @@ func (r *cleanupReader) apply(before time.Time, digest string, options CleanupOp
 	if plan.PlanDigest != digest {
 		return plan, fmt.Errorf("%w: cleanup plan changed; reviewed %s, current %s", ErrConflict, digest, plan.PlanDigest)
 	}
-	progress, err := r.remove(before, options, targets, 0)
+	progress, _, err := r.remove(options, targetPointers(targets), removeBudget{})
 	if err != nil {
 		return plan, &CleanupInterrupted{progress, err}
 	}
@@ -74,207 +83,291 @@ func (c Cleanup) Maintain(ctx context.Context, before time.Time) (CleanupProgres
 	if err != nil {
 		return CleanupProgress{}, err
 	}
-	return r.remove(before, options, targets, 1)
+	progress, _, err := r.remove(options, targetPointers(targets), removeBudget{maxBatches: 1})
+	return progress, err
 }
 
-func (r *cleanupReader) remove(before time.Time, options CleanupOptions, targets []cleanupTarget, maxBatches int) (progress CleanupProgress, err error) {
-	for _, target := range targets {
-		events := target.events
-		for {
-			if err := r.ctx.Err(); err != nil {
-				return progress, err
-			}
-			snapshot, err := r.snapshot(true)
-			if err != nil {
-				return progress, err
-			}
-			_, eligible, err := snapshot.selectCleanup(before.UTC(), r.now, options)
-			if err != nil {
-				return progress, err
-			}
-			allowed := false
-			for _, execution := range eligible {
-				if execution.ID.String() == target.ExecutionID {
-					allowed = true
-					break
-				}
-			}
-			if !allowed {
-				return progress, fmt.Errorf("%w: execution %s acquired a cleanup protection", ErrConflict, target.ExecutionID)
-			}
-			n := min(len(events), cleanupEventBatch)
-			size := 0
-			for i, event := range events[:n] {
-				size += len(event.raw) + len(event.dedupeRaw)
-				if size > cleanupPageBytes && i > 0 {
-					n = i
-					break
-				}
-			}
-			// Terminal and high-watermark anchors commit with the identity, never
-			// in an intermediate prefix split by the byte budget.
-			if target.complete && n < len(events) && n > len(events)-target.anchorCount {
-				n = len(events) - target.anchorCount
-				if n == 0 {
-					n = len(events)
-				}
-			}
-			final := target.complete && n == len(events)
-			// Mutation keys are normally one or two records. Keep even an unusual
-			// imported execution bounded; defer it rather than perform an unbounded
-			// final transaction or remove its identity before all indexes are gone.
-			if final && len(target.rawRecords) > cleanupPageSize {
-				return progress, fmt.Errorf("%w: execution has too many cleanup metadata records", ErrConflict)
-			}
-			if final {
-				mutations := 0
-				if err := snapshot.forEach(bIdempotency, func(_, raw []byte) error {
-					var record mutationRecord
-					if err := json.Unmarshal(raw, &record); err != nil {
-						return corrupt(err)
-					}
-					if record.ObjectType == "execution" && record.ObjectID == target.ExecutionID {
-						mutations++
-					}
-					return nil
-				}); err != nil {
-					return progress, err
-				}
-				if mutations != len(target.idempotencyKeys) {
-					return progress, fmt.Errorf("%w: cleanup mutation keys changed", ErrConflict)
-				}
-			}
-			err = r.with(false, func(j *Journal) error {
-				// The generation comparison covers every legacy/current writer, including
-				// a new subscription or lineage link created between the read and write.
-				return j.update(func(tx *bbolt.Tx) error {
-					if tx.ID() != snapshot.version+1 {
-						return ErrConflict
-					}
-					if err := r.ctx.Err(); err != nil {
-						return err
-					}
-					for _, record := range target.rawRecords {
-						var raw []byte
-						if bucket := tx.Bucket(record.bucket); bucket != nil {
-							raw = bucket.Get(record.key)
-						}
-						if !bytes.Equal(raw, record.raw) {
-							return fmt.Errorf("%w: cleanup metadata changed", ErrConflict)
-						}
-					}
-					nested := tx.Bucket(bEventsByExecution).Bucket([]byte(target.ExecutionID))
-					if nested != nil {
-						_, latestID := nested.Cursor().Last()
-						if string(latestID) != target.lastEventID {
-							return fmt.Errorf("%w: cleanup high watermark changed", ErrConflict)
-						}
-					}
-					if final && nested != nil {
-						count := 0
-						cursor := nested.Cursor()
-						for key, _ := cursor.First(); key != nil && count <= n; key, _ = cursor.Next() {
-							count++
-						}
-						if count != n {
-							return fmt.Errorf("%w: cleanup event index changed", ErrConflict)
-						}
-					}
-					for _, event := range events[:n] {
-						if nested == nil || !bytes.Equal(nested.Get(event.sequence), []byte(event.id)) {
-							return fmt.Errorf("%w: cleanup event index changed", ErrConflict)
-						}
-						if !bytes.Equal(tx.Bucket(bEvents).Get([]byte(event.id)), event.raw) || !bytes.Equal(tx.Bucket(bDedupe).Get([]byte(event.dedupeKey)), event.dedupeRaw) {
-							return fmt.Errorf("%w: cleanup event changed", ErrConflict)
-						}
-					}
-					if final {
-						// Serialize cache removal only for this short commit, never for the scan.
-						outputs, err := diagnostic.OpenOutputs(filepath.Dir(j.path), true)
-						if err != nil {
-							return err
-						}
-						defer outputs.Close()
-						currentFile, err := outputs.Inspect(target.ExecutionID, target.outputRef)
-						if err != nil {
-							return err
-						}
-						if (currentFile == nil) != (target.DiagnosticFile == nil) || (currentFile != nil && *currentFile != *target.DiagnosticFile) {
-							return fmt.Errorf("%w: diagnostic file changed; review a new cleanup plan", ErrConflict)
-						}
-						if target.DiagnosticFile != nil {
-							if err := outputs.Remove(*target.DiagnosticFile); err != nil {
-								return err
-							}
-						}
-					}
-					for _, event := range events[:n] {
-						if err := tx.Bucket(bEvents).Delete([]byte(event.id)); err != nil {
-							return err
-						}
-						if err := tx.Bucket(bDedupe).Delete([]byte(event.dedupeKey)); err != nil {
-							return err
-						}
-						nested := tx.Bucket(bEventsByExecution).Bucket([]byte(target.ExecutionID))
-						if nested == nil {
-							return ErrCorrupt
-						}
-						if err := nested.Delete(event.sequence); err != nil {
-							return err
-						}
-					}
-					if final {
-						if tx.Bucket(bEventsByExecution).Bucket([]byte(target.ExecutionID)) != nil {
-							if err := tx.Bucket(bEventsByExecution).DeleteBucket([]byte(target.ExecutionID)); err != nil {
-								return err
-							}
-						}
-						for _, record := range target.rawRecords {
-							if bucket := tx.Bucket(record.bucket); bucket != nil {
-								var err error
-								if record.replacement != nil {
-									err = bucket.Put(record.key, record.replacement)
-								} else {
-									err = bucket.Delete(record.key)
-								}
-								if err != nil {
-									return err
-								}
-								if bytes.Equal(record.bucket, bIdempotency) {
-									if err := noteChildrenIndexMutation(tx, record.key); err != nil {
-										return err
-									}
-								}
-							}
-						}
-					}
-					return nil
-				})
-			})
-			if err != nil {
-				return progress, err
-			}
-			progress.Batches++
-			progress.Events += n
-			if final {
-				progress.Executions++
-			}
-			events = events[n:]
-			if maxBatches > 0 && progress.Batches >= maxBatches {
-				return progress, nil
-			}
-			if len(events) == 0 {
-				break
-			}
-			// Give blocked journal users a scheduling opportunity after Close.
+// removeBudget bounds one remove call. Zero values mean unbounded.
+// skipConflicts lets automatic retention drop a candidate that acquired a
+// protection since planning and continue with the rest of the frozen set.
+type removeBudget struct {
+	maxBatches    int
+	deadline      time.Time
+	skipConflicts bool
+}
+
+func targetPointers(targets []cleanupTarget) []*cleanupTarget {
+	result := make([]*cleanupTarget, len(targets))
+	for i := range targets {
+		result[i] = &targets[i]
+	}
+	return result
+}
+
+// Small complete targets share one commit, so the in-transaction revalidation
+// scan, journal open and fsync are paid once per group. A group stays within
+// these bounds; a target that needs several commits always commits alone.
+const (
+	cleanupGroupTargets = 16
+	cleanupGroupEvents  = 4 * cleanupEventBatch
+	cleanupGroupBytes   = 4 * cleanupPageBytes
+	cleanupGroupRecords = 4 * cleanupPageSize
+)
+
+type cleanupItem struct {
+	target *cleanupTarget
+	events []cleanupEvent
+	final  bool
+}
+
+// nextItem returns the bounded batch the target's next commit removes.
+func nextItem(target *cleanupTarget) (cleanupItem, int) {
+	events := target.events
+	n := min(len(events), cleanupEventBatch)
+	size := 0
+	for i, event := range events[:n] {
+		size += len(event.raw) + len(event.dedupeRaw)
+		if size > cleanupPageBytes && i > 0 {
+			n = i
+			break
+		}
+	}
+	// Terminal and high-watermark anchors commit with the identity, never
+	// in an intermediate prefix split by the byte budget.
+	if target.complete && n < len(events) && n > len(events)-target.anchorCount {
+		n = len(events) - target.anchorCount
+		if n == 0 {
+			n = len(events)
+		}
+	}
+	size = 0
+	for _, event := range events[:n] {
+		size += len(event.raw) + len(event.dedupeRaw)
+	}
+	return cleanupItem{target: target, events: events[:n], final: target.complete && n == len(events)}, size
+}
+
+// remove commits bounded batches. Each commit revalidates its targets inside
+// the write transaction (revalidateCleanupTx), so unrelated concurrent writers
+// do not invalidate it; only a change that touches a target or names it does.
+// It returns the targets not yet finished, with consumed events trimmed.
+func (r *cleanupReader) remove(options CleanupOptions, targets []*cleanupTarget, budget removeBudget) (progress CleanupProgress, remaining []*cleanupTarget, err error) {
+	pause := time.Millisecond
+	singles := 0
+	for len(targets) > 0 {
+		if err := r.ctx.Err(); err != nil {
+			return progress, targets, err
+		}
+		if budget.maxBatches > 0 && progress.Batches >= budget.maxBatches {
+			return progress, targets, nil
+		}
+		if !budget.deadline.IsZero() && !time.Now().Before(budget.deadline) {
+			return progress, targets, nil
+		}
+		if progress.Batches > 0 || progress.Deferred > 0 {
+			// Give blocked journal users a scheduling opportunity after Close:
+			// at least as long as the last commit held the writer lock.
 			select {
 			case <-r.ctx.Done():
-				return progress, r.ctx.Err()
-			case <-time.After(time.Millisecond):
+				return progress, targets, r.ctx.Err()
+			case <-time.After(pause):
+			}
+		}
+		first, _ := nextItem(targets[0])
+		items := []cleanupItem{first}
+		// A target with many metadata records is deferred, never committed
+		// with an unbounded final transaction.
+		if first.final && len(first.target.rawRecords) > cleanupPageSize {
+			err = fmt.Errorf("%w: execution has too many cleanup metadata records", ErrConflict)
+		} else {
+			if singles == 0 && first.final && budget.maxBatches == 0 {
+				events, bytes, records := len(first.events), 0, len(first.target.rawRecords)
+				for _, target := range targets[1:] {
+					item, size := nextItem(target)
+					if len(items) == cleanupGroupTargets || !item.final || len(item.target.rawRecords) > cleanupPageSize ||
+						events+len(item.events) > cleanupGroupEvents || bytes+size > cleanupGroupBytes || records+len(item.target.rawRecords) > cleanupGroupRecords {
+						break
+					}
+					items = append(items, item)
+					events, bytes, records = events+len(item.events), bytes+size, records+len(item.target.rawRecords)
+				}
+			}
+			started := time.Now()
+			err = r.commitItems(options, items)
+			pause = max(time.Millisecond, time.Since(started))
+		}
+		if err != nil && len(items) > 1 && errors.Is(err, ErrConflict) {
+			// Retry the group one target at a time to isolate the conflict.
+			singles = len(items)
+			continue
+		}
+		if singles > 0 {
+			singles--
+		}
+		if err != nil {
+			if budget.skipConflicts && errors.Is(err, ErrConflict) {
+				progress.Deferred++
+				targets = targets[1:]
+				continue
+			}
+			return progress, targets, err
+		}
+		progress.Batches++
+		for _, item := range items {
+			progress.Events += len(item.events)
+			item.target.events = item.target.events[len(item.events):]
+			if item.final {
+				progress.Executions++
+			}
+		}
+		if len(items) > 1 || first.final || (!first.target.complete && len(first.target.events) == 0) {
+			targets = targets[len(items):]
+		}
+	}
+	return progress, targets, nil
+}
+
+func (r *cleanupReader) commitItems(options CleanupOptions, items []cleanupItem) error {
+	return r.with(false, func(j *Journal) error {
+		return j.update(func(tx *bbolt.Tx) error {
+			if err := r.ctx.Err(); err != nil {
+				return err
+			}
+			targets := make([]*cleanupTarget, 0, len(items))
+			finals := false
+			for _, item := range items {
+				if err := checkCleanupItemTx(tx, item); err != nil {
+					return err
+				}
+				targets = append(targets, item.target)
+				finals = finals || item.final
+			}
+			// The targets' own records are unchanged; now prove nothing else
+			// acquired a reference to them, in this same transaction.
+			if err := revalidateCleanupTx(tx, targets, r.now, options); err != nil {
+				return err
+			}
+			if finals {
+				// Serialize cache removal only for this short commit, never for the scan.
+				outputs, err := diagnostic.OpenOutputs(filepath.Dir(j.path), true)
+				if err != nil {
+					return err
+				}
+				defer outputs.Close()
+				for _, item := range items {
+					if !item.final {
+						continue
+					}
+					target := item.target
+					currentFile, err := outputs.Inspect(target.ExecutionID, target.outputRef)
+					if err != nil {
+						return err
+					}
+					if (currentFile == nil) != (target.DiagnosticFile == nil) || (currentFile != nil && *currentFile != *target.DiagnosticFile) {
+						return fmt.Errorf("%w: diagnostic file changed; review a new cleanup plan", ErrConflict)
+					}
+				}
+				for _, item := range items {
+					if item.final && item.target.DiagnosticFile != nil {
+						if err := outputs.Remove(*item.target.DiagnosticFile); err != nil {
+							return err
+						}
+					}
+				}
+			}
+			for _, item := range items {
+				if err := deleteCleanupItemTx(tx, item); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	})
+}
+
+func checkCleanupItemTx(tx *bbolt.Tx, item cleanupItem) error {
+	target, events, n := item.target, item.events, len(item.events)
+	for _, record := range target.rawRecords {
+		var raw []byte
+		if bucket := tx.Bucket(record.bucket); bucket != nil {
+			raw = bucket.Get(record.key)
+		}
+		if !bytes.Equal(raw, record.raw) {
+			return fmt.Errorf("%w: cleanup metadata changed", ErrConflict)
+		}
+	}
+	nested := tx.Bucket(bEventsByExecution).Bucket([]byte(target.ExecutionID))
+	if nested != nil {
+		_, latestID := nested.Cursor().Last()
+		if string(latestID) != target.lastEventID {
+			return fmt.Errorf("%w: cleanup high watermark changed", ErrConflict)
+		}
+	}
+	if item.final && nested != nil {
+		count := 0
+		cursor := nested.Cursor()
+		for key, _ := cursor.First(); key != nil && count <= n; key, _ = cursor.Next() {
+			count++
+		}
+		if count != n {
+			return fmt.Errorf("%w: cleanup event index changed", ErrConflict)
+		}
+	}
+	for _, event := range events {
+		if nested == nil || !bytes.Equal(nested.Get(event.sequence), []byte(event.id)) {
+			return fmt.Errorf("%w: cleanup event index changed", ErrConflict)
+		}
+		if !bytes.Equal(tx.Bucket(bEvents).Get([]byte(event.id)), event.raw) || !bytes.Equal(tx.Bucket(bDedupe).Get([]byte(event.dedupeKey)), event.dedupeRaw) {
+			return fmt.Errorf("%w: cleanup event changed", ErrConflict)
+		}
+	}
+	return nil
+}
+
+func deleteCleanupItemTx(tx *bbolt.Tx, item cleanupItem) error {
+	target := item.target
+	for _, event := range item.events {
+		if err := tx.Bucket(bEvents).Delete([]byte(event.id)); err != nil {
+			return err
+		}
+		if err := tx.Bucket(bDedupe).Delete([]byte(event.dedupeKey)); err != nil {
+			return err
+		}
+		nested := tx.Bucket(bEventsByExecution).Bucket([]byte(target.ExecutionID))
+		if nested == nil {
+			return ErrCorrupt
+		}
+		if err := nested.Delete(event.sequence); err != nil {
+			return err
+		}
+	}
+	if !item.final {
+		return nil
+	}
+	if tx.Bucket(bEventsByExecution).Bucket([]byte(target.ExecutionID)) != nil {
+		if err := tx.Bucket(bEventsByExecution).DeleteBucket([]byte(target.ExecutionID)); err != nil {
+			return err
+		}
+	}
+	for _, record := range target.rawRecords {
+		if bucket := tx.Bucket(record.bucket); bucket != nil {
+			var err error
+			if record.replacement != nil {
+				err = bucket.Put(record.key, record.replacement)
+			} else {
+				err = bucket.Delete(record.key)
+			}
+			if err != nil {
+				return err
+			}
+			if bytes.Equal(record.bucket, bIdempotency) {
+				if err := noteChildrenIndexMutation(tx, record.key); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	return progress, nil
+	return nil
 }
 
 var _ error = (*CleanupInterrupted)(nil)

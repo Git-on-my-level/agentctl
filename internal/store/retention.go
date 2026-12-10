@@ -111,8 +111,19 @@ type CleanupOptions struct {
 	IncludeUnreconciled bool
 	// ANXRunLinks is read-only legacy spool evidence for links predating stamps.
 	ANXRunLinks []ids.ExecutionID
-	automatic   bool
+	// Limit caps the executions one plan selects; zero means DefaultCleanupLimit.
+	// The digest binds the selected set, so apply must repeat the same limit.
+	Limit     int
+	automatic bool
 }
+
+// DefaultCleanupLimit is the executions one manual plan selects by default.
+// MaxCleanupLimit bounds an explicit --limit; every delete commit stays bounded
+// by cleanupEventBatch events regardless of the plan size.
+const (
+	DefaultCleanupLimit = 8
+	MaxCleanupLimit     = 512
+)
 
 type cleanupEvent struct {
 	kind      model.EventKind
@@ -132,6 +143,7 @@ type cleanupTarget struct {
 	complete        bool
 	events          []cleanupEvent
 	idempotencyKeys [][]byte
+	witness         *cleanupWitness
 }
 
 // Inventory returns aggregate logical usage without modifying the journal.

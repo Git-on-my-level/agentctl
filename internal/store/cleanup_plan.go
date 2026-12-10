@@ -44,7 +44,7 @@ func (r *cleanupReader) plan(before time.Time, options CleanupOptions, eventLimi
 	if before.IsZero() {
 		return CleanupPlan{}, nil, fmt.Errorf("cleanup cutoff is required")
 	}
-	snapshot, err := r.snapshot(false)
+	snapshot, err := r.snapshot()
 	if err != nil {
 		return CleanupPlan{}, nil, err
 	}
@@ -52,9 +52,12 @@ func (r *cleanupReader) plan(before time.Time, options CleanupOptions, eventLimi
 	if err != nil {
 		return plan, nil, err
 	}
-	limit := 8
-	if options.automatic {
-		limit = 1
+	limit := options.Limit
+	if limit <= 0 {
+		limit = DefaultCleanupLimit
+		if options.automatic {
+			limit = 1
+		}
 	}
 	// Index mutation records once, rather than scanning the entire bucket for
 	// every eligible execution (quadratic on a journal with years of history).
@@ -101,6 +104,19 @@ func (r *cleanupReader) plan(before time.Time, options CleanupOptions, eventLimi
 			plan.DiagnosticFiles++
 			plan.DiagnosticBytes += target.DiagnosticFile.Bytes
 		}
+	}
+	// Each delete commit re-proves eligibility against the records naming its
+	// target, as judged here (#141); see revalidateCleanupTx.
+	targetIDs := make([]string, 0, len(targets))
+	for _, target := range targets {
+		targetIDs = append(targetIDs, target.ExecutionID)
+	}
+	witnesses, err := snapshot.witnesses(targetIDs)
+	if err != nil {
+		return plan, nil, err
+	}
+	for i := range targets {
+		targets[i].witness = witnesses[targets[i].ExecutionID]
 	}
 	// Bind the actual event prefix as well as aggregate counts. Two partial
 	// batches can have identical sizes; a stale digest must not authorize the

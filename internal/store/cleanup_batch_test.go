@@ -76,7 +76,8 @@ func TestCleanupPagesReleaseFileLockAndBoundBothModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !applied.Applied || writes != 8 {
+	// Eight one-event executions fit one bounded group commit.
+	if !applied.Applied || writes != 1 {
 		t.Fatalf("applied=%+v writes=%d", applied, writes)
 	}
 	next, err := cleanup.Plan(ctx, plan.Before, CleanupOptions{})
@@ -186,13 +187,16 @@ func TestCleanupCancellationReportsCommittedPrefix(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	j, _, now := openTestJournal(t)
-	for i := 0; i < 3; i++ {
+	// One full group commits first; the remainder needs a second commit.
+	total := cleanupGroupTargets + 3
+	for i := 0; i < total; i++ {
 		seedTerminalForRetention(t, j, now.Add(-72*time.Hour), contracts.MutationKey{})
 	}
 	path := j.path
 	j.Close()
 	cleanup := cleanupForPath(path)
-	plan, err := cleanup.Plan(ctx, now.Add(-24*time.Hour), CleanupOptions{})
+	options := CleanupOptions{Limit: total}
+	plan, err := cleanup.Plan(ctx, now.Add(-24*time.Hour), options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,9 +211,9 @@ func TestCleanupCancellationReportsCommittedPrefix(t *testing.T) {
 		}
 		return Open(path, Options{ReadOnly: ro})
 	}
-	_, err = cleanup.Apply(ctx, plan.Before, plan.PlanDigest, CleanupOptions{})
+	_, err = cleanup.Apply(ctx, plan.Before, plan.PlanDigest, options)
 	var stopped *CleanupInterrupted
-	if !errors.As(err, &stopped) || !errors.Is(err, context.Canceled) || stopped.Progress.Executions != 1 || stopped.Progress.Batches != 1 {
+	if !errors.As(err, &stopped) || !errors.Is(err, context.Canceled) || stopped.Progress.Executions != cleanupGroupTargets || stopped.Progress.Batches != 1 {
 		t.Fatalf("lost committed prefix: %v", err)
 	}
 	read, err := Open(path, Options{ReadOnly: true})
@@ -218,7 +222,7 @@ func TestCleanupCancellationReportsCommittedPrefix(t *testing.T) {
 	}
 	defer read.Close()
 	rows, err := read.ListExecutions(context.Background(), false)
-	if err != nil || len(rows) != 2 {
+	if err != nil || len(rows) != total-cleanupGroupTargets {
 		t.Fatalf("rows=%d err=%v", len(rows), err)
 	}
 }
@@ -292,7 +296,7 @@ func TestCleanupFinalCommitRejectsAnEventAddedAfterPlanning(t *testing.T) {
 		t.Fatal(err)
 	}
 	addRetentionArtifacts(t, j, old, 1)
-	if _, err := reader.remove(now.Add(-24*time.Hour), CleanupOptions{}, targets, 0); !errors.Is(err, ErrConflict) {
+	if _, _, err := reader.remove(CleanupOptions{}, targetPointers(targets), removeBudget{}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("late event silently orphaned: %v", err)
 	}
 	if _, err := j.GetOutcome(ctx, old.ID); err != nil {
@@ -318,7 +322,7 @@ func TestCleanupFinalCommitRejectsNewDiagnosticCacheSibling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reader.remove(now.Add(-24*time.Hour), CleanupOptions{}, targets, 0); !errors.Is(err, ErrConflict) {
+	if _, _, err := reader.remove(CleanupOptions{}, targetPointers(targets), removeBudget{}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("late cache file orphaned: %v", err)
 	}
 	if _, err := j.GetOutcome(ctx, old.ID); err != nil {
