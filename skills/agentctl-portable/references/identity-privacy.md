@@ -87,8 +87,9 @@ the proof. Unchanged completed generations skip the scan, except when the
 cutoff ages in a terminal, a subscription expires, or external protections change. Deferrals appear on
 stderr and in supervisor `last_maintenance_error` with the failed pass timestamp
 `last_maintenance_error_at`; cadence skips do not refresh it.
-Request-key/immutable bindings, source-bound records (including Multica), ANX run
-links and unexpired paused subscriptions are protected. ANX stamps commit before
+ANX run links and unexpired paused subscriptions are protected. Past the cutoff,
+request keys become refusal tombstones and source bindings (including Multica)
+are removed with the execution, in automatic and manual cleanup alike. ANX stamps commit before
 spooling/sending links and protect manual cleanup too. Unacknowledged pre-tracking
 results are kept automatically; manual plans report `pre_tracking_unreconciled`.
 Inventory and supervisor recovery release the journal between pages; listings are

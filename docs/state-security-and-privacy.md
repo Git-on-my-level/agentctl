@@ -265,10 +265,10 @@ deliveries and receipts do. Cleanup never removes subscription, outbox,
 receipt, or promotion records themselves. ANX registrations commit a monotonic
 `anx_run_links` stamp before spooling or sending a link; these targets remain
 protected after collection or spool expiry. Legacy pending, dead and delivered
-spool references also protect cleanup. Automatic retention exempts executions
-with idempotency/immutable bindings or source bindings, preserving native
-request-key replay and cached Multica identity. Manual cleanup expires answer recovery while keeping a small durable refusal
-tombstone, so the key cannot silently launch duplicate work.
+spool references also protect cleanup. Past the cutoff, request-key replay
+and cached source bindings expire with the execution in both automatic and
+manual cleanup: answer recovery ends, and a small durable refusal tombstone
+keeps the key from silently launching duplicate work.
 
 CLI inventory and supervisor recovery close the journal between pages, including
 nested event-index inventory walks. Their aggregate listings are advisory across

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"sort"
-	"strings"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -296,29 +295,15 @@ func (snapshot *cleanupSnapshot) selectCleanup(before, now time.Time, options Cl
 	for id := range snapshot.Bucket(bANXRunLinks) {
 		protect(id, "anx_run_link")
 	}
-	// Automatic retention cannot revoke durable request-key replay or cached
-	// authority bindings. Manual digest-reviewed cleanup remains explicit.
-	if options.automatic {
-		for id, value := range executions {
-			if len(value.SourceBindings) > 0 {
-				protect(id, "authority_binding")
-			}
-		}
-		if err := snapshot.forEach(bIdempotency, func(_, raw []byte) error {
-			var record mutationRecord
-			if err := json.Unmarshal(raw, &record); err != nil {
-				return corrupt(err)
-			}
-			// Launch snapshots and caller indexes are execution-owned metadata,
-			// not request-key replay promises (including existing PR records).
-			if record.ObjectType == "execution" && record.Scope != childExitRecheckScope && record.Scope != automaticContinuationScope && record.Scope != attributionBindingScope && !strings.HasPrefix(record.Scope, childrenIndexScope) {
-				protect(record.ObjectID, "request_key_replay")
-			}
-			return nil
-		}); err != nil {
-			return CleanupPlan{}, nil, err
-		}
-	}
+	// Request-key replay and cached authority bindings expire with the
+	// execution (#169). Past the cutoff, automatic retention does what reviewed
+	// manual cleanup does: request keys become durable refusal tombstones
+	// (execution_replay_expired), and source/caller/delegation bindings are
+	// removed with the terminal execution they describe. External authority
+	// (native sessions, Multica issues) is never changed. Every protection
+	// below, the acknowledgement requirement and the in-commit revalidation
+	// (revalidateCleanupTx) still apply, so a request-key record written after
+	// planning defers the target instead of being tombstoned unseen.
 
 	// Never partially remove an execution lineage. Promotion links are retained
 	// unconditionally because they represent an authority handoff/recovery log.

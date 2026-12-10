@@ -13,7 +13,10 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-func TestAutomaticRetentionPreservesRequestKeyReplay(t *testing.T) {
+// Past the cutoff, automatic retention expires request-key replay the way
+// reviewed manual cleanup does (#169): the key becomes a durable refusal
+// tombstone, so an identical retry never launches duplicate work.
+func TestAutomaticRetentionTombstonesExpiredRequestKeyReplay(t *testing.T) {
 	ctx := context.Background()
 	j, _, now := openTestJournal(t)
 	mutation := contracts.MutationKey{Scope: "execution:run", Key: "durable-retry", InputDigest: hash('b')}
@@ -23,24 +26,23 @@ func TestAutomaticRetentionPreservesRequestKeyReplay(t *testing.T) {
 	}
 	path := j.path
 	j.Close()
-	if p, err := cleanupForPath(path).Maintain(ctx, now.Add(-14*24*time.Hour)); err != nil || p.Batches != 0 {
-		t.Fatalf("retained replay deleted: %+v %v", p, err)
+	if p, err := cleanupForPath(path).Maintain(ctx, now.Add(-14*24*time.Hour)); err != nil || p.Executions != 1 {
+		t.Fatalf("expired replay retained: %+v %v", p, err)
 	}
 	j, err := Open(path, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer j.Close()
-	replay, found, err := j.GetExecutionByMutation(ctx, mutation)
-	if err != nil || !found || replay.ID != e.ID {
-		t.Fatalf("replay=%+v found=%v err=%v", replay, found, err)
+	var expired *ReplayExpired
+	if _, _, err := j.GetExecutionByMutation(ctx, mutation); !errors.As(err, &expired) || expired.ExecutionID != e.ID.String() {
+		t.Fatalf("replay not refused as expired: %v", err)
 	}
-	replay, reused, err := j.CreateExecution(ctx, sampleExecution(now), mutation)
-	if err != nil || !reused || replay.ID != e.ID {
-		t.Fatalf("retry launched new work: %+v %v %v", replay, reused, err)
+	if _, _, err := j.CreateExecution(ctx, sampleExecution(now), mutation); !errors.Is(err, ErrReplayExpired) {
+		t.Fatalf("identical retry launched new work: %v", err)
 	}
-	if _, err := j.GetOutcome(ctx, e.ID); err != nil {
-		t.Fatalf("replayed result lost: %v", err)
+	if _, err := j.GetOutcome(ctx, e.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired outcome retained: %v", err)
 	}
 	changed := mutation
 	changed.InputDigest = hash('c')

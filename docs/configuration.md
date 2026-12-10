@@ -436,14 +436,17 @@ this host-local policy; additive config bundles cannot set it.
 The [policy schema](../schemas/journal-policy.schema.json) describes the value
 under `journal`. Only acknowledged, terminal, lineage-free records strictly
 older than the cutoff qualify. Subscriptions, delivery references and other
-cleanup protections still apply. Request-key/immutable bindings, source-bound
-records (including Multica), and ANX run links are exempt from automatic retention
-so retries and external links keep their original target. ANX links also protect
-manual cleanup. Manual cleanup replaces request-key bindings with compact durable refusal
-tombstones: the same key and digest return non-retryable `conflict` (exit 8),
+cleanup protections still apply. ANX run links are exempt from automatic and
+manual cleanup. Source bindings (including Multica) and request keys do not
+protect a record past the cutoff: automatic retention, like manual cleanup,
+replaces request-key bindings with compact durable refusal tombstones. The
+same key and digest return non-retryable `conflict` (exit 8),
 `diagnostic_code=execution_replay_expired`, and the original execution ID.
 Changed inputs still conflict. A distinct key is required for deliberate new
-work. Caller/delegation snapshots and outcomes are reclaimed.
+work. Caller/delegation snapshots, source bindings and outcomes are reclaimed
+with the execution; the native session or Multica issue itself is never
+changed. A request key written after a pass planned its candidates defers that
+candidate instead of being tombstoned.
 
 Maintenance runs at most once every five minutes, with a 30-second deadline and
 at most one batch of 128 events and one execution. Copied metadata pages and a
