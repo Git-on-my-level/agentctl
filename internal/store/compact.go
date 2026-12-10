@@ -295,6 +295,11 @@ func compactOnce(ctx context.Context, path, workDir string, options CompactOptio
 		_ = os.Remove(backup)
 		return result, fmt.Errorf("sync work dir parent: %w", err)
 	}
+	// Last point a cancellation can stop the command without a rewrite.
+	if err := ctx.Err(); err != nil {
+		_ = os.Remove(backup)
+		return result, err
+	}
 	result.BackupPath = backup
 	if err := writeBack(journal, image, stats); err != nil {
 		return result, &CompactError{BackupPath: backup, Err: err}
