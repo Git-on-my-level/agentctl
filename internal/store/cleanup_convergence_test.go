@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -711,5 +712,40 @@ func TestMaintenancePacingReportsPlanRemainder(t *testing.T) {
 	progress, err = cleanupForPath(path).MaintainNext(ctx, now.Add(-24*time.Hour), cursor)
 	if err != nil || progress.Executions != 2 || progress.HasMore() {
 		t.Fatalf("second pass: %+v more=%v err=%v", progress, progress.HasMore(), err)
+	}
+}
+
+func TestAutomaticStaleCandidateIsRetriedOnNextPass(t *testing.T) {
+	ctx := context.Background()
+	j, _, now := openTestJournal(t)
+	target := seedAcknowledgedOld(t, j, now.Add(-72*time.Hour), 1)
+	path := j.path
+	j.Close()
+	r := cleanupForPath(path).reader(ctx)
+	snapshot, err := r.snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cachedSnapshot = snapshot
+	// The execution row changes after the scan read it (still eligible).
+	w, err := Open(path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.update(func(tx *bbolt.Tx) error {
+		raw := bytes.Clone(tx.Bucket(bExecutions).Get([]byte(target.ID.String())))
+		return tx.Bucket(bExecutions).Put([]byte(target.ID.String()), append(raw, ' '))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	plan, targets, err := r.plan(now.Add(-24*time.Hour), CleanupOptions{automatic: true, Limit: maintenanceTargets}, cleanupEventBatch)
+	if err != nil || len(targets) != 0 || !plan.HasMore {
+		t.Fatalf("stale candidate: targets=%d more=%v err=%v", len(targets), plan.HasMore, err)
+	}
+	cursor := &MaintenanceCursor{}
+	progress, err := cleanupForPath(path).MaintainNext(ctx, now.Add(-24*time.Hour), cursor)
+	if err != nil || progress.Executions != 1 {
+		t.Fatalf("fresh pass did not delete the changed candidate: %+v %v", progress, err)
 	}
 }

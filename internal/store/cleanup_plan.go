@@ -94,6 +94,8 @@ func (r *cleanupReader) plan(before time.Time, options CleanupOptions, eventLimi
 			// The snapshot may be torn or stale: a candidate that changed is
 			// skipped, not deleted. A busy or expired pass keeps what it has.
 			if errors.Is(err, ErrConflict) {
+				// A fresh scan picks it up again; keep drain pacing fast.
+				plan.HasMore = true
 				continue
 			}
 			if len(targets) > 0 && (errors.Is(err, ErrBusy) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
