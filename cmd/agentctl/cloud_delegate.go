@@ -143,6 +143,10 @@ const codexCloudCollection = "cloud receipt and final answer after the cloud tur
 
 const legacyCodexCloudCollection = "submission receipt only; use provider task status for remote completion"
 
+// claudeCloudCollection describes the claude-cloud receipt: the launcher exits
+// once the cloud session exists, so COMPLETED proves the submission only.
+const claudeCloudCollection = model.CloudCollectionAsyncSession + ": the receipt proves the cloud session was created, not that its work finished; watch its claude/... pushes with agentctl await <id> --watch-remote"
+
 // codexCloudExecPlan reports whether a codex-cloud plan or receipt belongs to
 // the Codex 0.175+ `exec --cloud` flow (which yields a thread ID, stores a
 // final answer, and supports `agentctl continue`), as opposed to a pre-upgrade
@@ -162,8 +166,13 @@ func codexCloudExecPlan(binding model.DelegationBinding, receipt *model.CloudRec
 // cloudActions points at the Codex 0.175+ interactive thread command. Codex
 // removed the `codex cloud status|diff|apply` task commands and has no
 // read-only thread command. Follow-up turns go through agentctl continue,
-// which keeps the account and records the turn.
-func cloudActions(binding *model.DelegationBinding, receipt *model.CloudReceipt) []output.NextAction {
+// which keeps the account and records the turn. A claude-cloud session is
+// watched through its Git pushes, continued with agentctl continue, and
+// teleported into a clean local checkout by the account's own launcher.
+func cloudActions(binding *model.DelegationBinding, receipt *model.CloudReceipt, executionID string) []output.NextAction {
+	if binding.Resolved.Harness == "claude-cloud" && binding.NativePlan != nil {
+		return claudeCloudActions(binding, receipt, executionID)
+	}
 	if binding.Resolved.Harness != "codex-cloud" || binding.NativePlan == nil {
 		return nil
 	}
@@ -181,7 +190,7 @@ func cloudActions(binding *model.DelegationBinding, receipt *model.CloudReceipt)
 	}
 }
 
-// cloudEnvironmentRequest is what a codex-cloud delegate knows before it picks
+// cloudEnvironmentRequest is what a codex-cloud or claude-cloud delegate knows before it picks
 // an account: the target repository, if any, and an explicit environment.
 type cloudEnvironmentRequest struct {
 	// repo is selector.settings.repo, else the GitHub origin of cwd, else empty.
@@ -353,8 +362,8 @@ func cloudEnvironmentConfigured(environments map[string]string, fallback, id str
 	return false
 }
 
-// resolveDelegateCloudEnvironment settles the environment of a codex-cloud
-// launch that is not a pool choice: an explicit environment, else the
+// resolveDelegateCloudEnvironment settles the environment of a codex-cloud or
+// claude-cloud launch that is not a pool choice: an explicit environment, else the
 // adapter's environment for the target repository.
 func resolveDelegateCloudEnvironment(profile config.Profile, harness string, request cloudEnvironmentRequest) (config.CloudEnvironmentMatch, *output.Error) {
 	if request.environment != "" {
@@ -373,7 +382,7 @@ func resolveDelegateCloudEnvironment(profile config.Profile, harness string, req
 		return match, problem
 	}
 	if match.EnvironmentID == "" {
-		problem := delegateError(output.CodeUsage, "delegate_cloud_environment_required", "codex-cloud has no saved environment for the target repository. Set selector.settings.environment or selector.settings.repo, or add adapters.codex-cloud.environments.").
+		problem := delegateError(output.CodeUsage, "delegate_cloud_environment_required", harness+" has no saved environment for the target repository. Set selector.settings.environment or selector.settings.repo, or add adapters."+harness+".environments.").
 			WithDetail("configured", config.CloudEnvironmentKeys(environments, fallback))
 		for key, value := range request.detail() {
 			problem.WithDetail(key, value)

@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentctl:schema:await-watch-remote-result:v1",
+  "x-agentctl-docs": "../docs/adapters.md#claude-cloud",
+  "title": "agentctl await --watch-remote success result v1",
+  "description": "Outcome of watching a claude-cloud session's claude/... pushes with read-only git ls-remote and a throwaway bare repository. A stall_timeout uses the error envelope (code timeout, diagnostic_code cloud_watch_stall_timeout) with this object in error.details.watch.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "watch_state", "until", "baseline_status", "polls", "remote_errors", "elapsed_seconds", "events"],
+  "properties": {
+    "id": {"$ref": "execution.schema.json#/properties/id"},
+    "watch_state": {"enum": ["first_push", "commit_update", "done", "blocked", "stall_timeout"]},
+    "until": {"enum": ["first-push", "update", "done"]},
+    "repo": {"type": "string"},
+    "run_tag": {"$ref": "execution.schema.json#/$defs/run_tag"},
+    "session_id": {"type": "string"},
+    "session_url": {"type": "string", "format": "uri"},
+    "branch": {"type": "string", "pattern": "^claude/", "description": "Matched branch, without refs/heads/."},
+    "ref": {"type": "string", "pattern": "^refs/heads/claude/"},
+    "commit_sha": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+    "commit_subject": {"type": "string", "maxLength": 800},
+    "agentctl_status": {"type": "string", "description": "Agentctl-Status trailer of the tip (wip, done, blocked) when the tip carries this run's tag or no run tag."},
+    "correlation": {"enum": ["agentctl_run_trailer", "inferred_single_branch"], "description": "agentctl_run_trailer: the branch's last 50 commits carry Agentctl-Run: <run_tag>. inferred_single_branch: with a captured baseline, the only new or updated claude/* branch carries no Agentctl-Run trailer at all."},
+    "stall_reason": {"enum": ["no_first_push", "no_progress"]},
+    "baseline_status": {"enum": ["captured", "unavailable"]},
+    "polls": {"type": "integer", "minimum": 0},
+    "remote_errors": {"type": "integer", "minimum": 0},
+    "elapsed_seconds": {"type": "integer", "minimum": 0},
+    "events": {
+      "type": "array", "maxItems": 20,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["watch_state", "branch", "commit_sha", "observed_at"],
+        "properties": {
+          "watch_state": {"enum": ["first_push", "commit_update", "done", "blocked"]},
+          "branch": {"type": "string"},
+          "commit_sha": {"type": "string"},
+          "commit_subject": {"type": "string"},
+          "agentctl_status": {"type": "string"},
+          "observed_at": {"type": "string", "format": "date-time"}
+        }
+      }
+    }
+  }
+}

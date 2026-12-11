@@ -465,7 +465,7 @@ See [retention and cleanup](state-security-and-privacy.md#retention-and-cleanup)
 
 ### Cloud delegation settings
 
-List `codex-cloud` or `cursor-cloud` with a reviewed
+List `codex-cloud`, `claude-cloud` or `cursor-cloud` with a reviewed
 model in `agent_preferences.preferred`. They can also be candidate
 harnesses in `capacity.pools`. Use the exact cloud name or select the
 pool explicitly.
@@ -506,6 +506,27 @@ name, then the one `owner/repo` key whose name equals a bare
 `delegate_cloud_environment_required` and lists the configured keys. An
 explicit `selector.settings.environment` skips the map. A launch outside a Git
 checkout works when the repository is named or a default exists.
+
+`claude-cloud` uses the same `environments` maps, `environment` fallback, pool
+filtering and account rules with Anthropic-hosted IDs matching
+`^env_[A-Za-z0-9]{8,64}$`; validation refuses `ccpool_` (self-hosted) and
+`ccarenv_` (runtime) IDs and Codex saved IDs. Its executable defaults to
+`claude`; point a candidate or the adapter at the account launcher (for
+example `~/.local/bin/claude-2-cloud`), which owns the account's stored
+claude.ai login. `claude-cloud` always resolves the target repository from the
+checkout's GitHub `origin` and refuses a different `selector.settings.repo`.
+`config set-profile --environment` sets Codex Cloud environments only.
+
+```json
+{
+  "capacity": {"pools": {"cloud-claude": {"candidates": [
+    {"harness": "claude-cloud", "model": "<model>", "account": "claude-2", "executable": "/abs/claude-2-cloud",
+     "environments": {"anx-saas": "env_<id>", "default": "env_<id>"}},
+    {"harness": "claude-cloud", "model": "<model>", "account": "claude-1", "executable": "/abs/claude-1-cloud",
+     "environments": {"anx-saas": "env_<id>"}}
+  ]}}}
+}
+```
 
 A cloud pool with several accounts needs `environments` on each candidate,
 because an environment ID saved by one account fails on another:

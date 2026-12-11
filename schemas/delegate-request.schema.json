@@ -81,9 +81,10 @@
               "maxLength": 256,
               "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
             },
-            "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$", "description": "Saved Codex Cloud environment ID for codex-cloud (required at launch)."},
-            "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for cursor-cloud; codex-cloud refuses it because the saved environment owns the ref."},
-            "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$", "description": "codex-cloud target repository (owner/repo or bare name) that selects the saved environment; defaults to the GitHub origin of --cwd. Other harnesses refuse it."},
+            "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$", "description": "Saved cloud environment ID: codex-cloud <owner>~asenvcfg_<hex>, or claude-cloud Anthropic-hosted env_<id> (ccpool_ and ccarenv_ IDs are refused). Required at launch unless configured."},
+            "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for cursor-cloud; codex-cloud refuses it because the saved environment owns the ref, and claude-cloud refuses it because the session pushes its own claude/... branch."},
+            "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$", "description": "codex-cloud or claude-cloud target repository (owner/repo or bare name) that selects the saved environment; defaults to the GitHub origin of --cwd. claude-cloud requires it to match the checkout's GitHub origin (delegate_cloud_repo_mismatch). Other harnesses refuse it."},
+            "handoff_contract": {"enum": ["default", "none"], "description": "claude-cloud only (others refuse it with delegate_handoff_contract_unavailable). default appends agentctl's git handoff footer to the prompt, tagged with the run_tag; none launches the prompt as given. Stripped from the journaled selector."},
             "auto_compact_window": {
               "description": "Claude Code compaction window in tokens; other harnesses refuse it.",
               "type": "string",

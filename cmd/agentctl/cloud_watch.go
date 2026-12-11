@@ -1,0 +1,625 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Git-on-my-level/agentctl/internal/ids"
+	"github.com/Git-on-my-level/agentctl/internal/model"
+	"github.com/Git-on-my-level/agentctl/internal/output"
+)
+
+// A Claude Code cloud session has no status command: the only external
+// signal of its progress is the claude/... branch it pushes. These helpers
+// read that signal without touching the caller's checkout. git ls-remote
+// lists the origin's refs; a commit message is read from a throwaway bare
+// repository that is deleted afterwards.
+
+const (
+	claudeCloudRefPattern = "refs/heads/claude/*"
+	claudeCloudRefPrefix  = "refs/heads/claude/"
+	// maxWatchRefs bounds the stored baseline; beyond it the baseline is
+	// reported unavailable rather than silently truncated.
+	maxWatchRefs = 1000
+	// maxWatchEvents bounds the progress events one watch reports.
+	maxWatchEvents = 20
+	// watchHistoryDepth is how many recent commits of a pushed branch are
+	// read for Agentctl-Run trailers, so a later trailer-less commit keeps
+	// the branch correlated.
+	watchHistoryDepth = 50
+)
+
+// claudeCloudBaselineTimeout bounds the launch-time ls-remote so an offline
+// origin never delays the launch for long.
+var claudeCloudBaselineTimeout = 5 * time.Second
+
+// watchGitTimeout bounds each git command a watch runs.
+var watchGitTimeout = 60 * time.Second
+
+var gitObjectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// watchGitEnv drops repository-selecting variables an outer Git hook may
+// have exported, and keeps Git from prompting or taking optional locks.
+func watchGitEnv() []string {
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_COMMON_DIR", "GIT_PREFIX":
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+}
+
+// runWatchGit runs one bounded git command and returns at most limit bytes of
+// stdout. Its stderr is never surfaced: it can carry remote URLs.
+func runWatchGit(ctx context.Context, dir string, limit int64, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, watchGitTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, "git", args...)
+	command.Dir = dir
+	command.Env = watchGitEnv()
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := command.Start(); err != nil {
+		return nil, err
+	}
+	body, readErr := io.ReadAll(io.LimitReader(stdout, limit+1))
+	_, _ = io.Copy(io.Discard, stdout)
+	waitErr := command.Wait()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if waitErr != nil {
+		return nil, waitErr
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	if int64(len(body)) > limit {
+		return nil, errors.New("git output exceeds its limit")
+	}
+	return body, nil
+}
+
+// lsRemoteClaudeRefs lists the origin's refs/heads/claude/* tips, read-only.
+func lsRemoteClaudeRefs(ctx context.Context, cwd string) (map[string]string, error) {
+	body, err := runWatchGit(ctx, cwd, 4<<20, "-C", cwd, "--no-optional-locks", "ls-remote", "origin", claudeCloudRefPattern)
+	if err != nil {
+		return nil, err
+	}
+	refs := map[string]string{}
+	scanner := bufio.NewScanner(bytes.NewReader(body))
+	for scanner.Scan() {
+		sha, ref, ok := strings.Cut(strings.TrimSpace(scanner.Text()), "\t")
+		if !ok || !gitObjectID.MatchString(sha) || !strings.HasPrefix(ref, claudeCloudRefPrefix) || strings.ContainsAny(ref, " \t") {
+			continue
+		}
+		refs[ref] = sha
+	}
+	return refs, nil
+}
+
+// snapshotClaudeCloudRefs records the origin's claude/* tips before a
+// claude-cloud launch. It is best effort: offline, slow or oversized origins
+// yield an unavailable baseline and never block the launch.
+func snapshotClaudeCloudRefs(ctx context.Context, cwd, repo, tag string) *model.CloudWatch {
+	watch := &model.CloudWatch{Repo: repo, RunTag: tag, BaselineStatus: model.CloudWatchBaselineUnavailable}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeCloudBaselineTimeout)
+	defer cancel()
+	refs, err := lsRemoteClaudeRefs(ctx, cwd)
+	if err != nil || len(refs) > maxWatchRefs {
+		return watch
+	}
+	watch.BaselineStatus = model.CloudWatchBaselineCaptured
+	if len(refs) != 0 {
+		watch.BaselineRefs = refs
+	}
+	return watch
+}
+
+func cloneCloudWatch(watch model.CloudWatch) model.CloudWatch {
+	if watch.BaselineRefs != nil {
+		refs := make(map[string]string, len(watch.BaselineRefs))
+		for ref, sha := range watch.BaselineRefs {
+			refs[ref] = sha
+		}
+		watch.BaselineRefs = refs
+	}
+	return watch
+}
+
+// remoteCommit is what the watch reads from one pushed tip: its subject and
+// trailers, and every Agentctl-Run value in the branch's recent history.
+type remoteCommit struct {
+	SHA     string
+	Subject string
+	Run     string
+	Status  string
+	Runs    map[string]bool
+}
+
+// inspectRemoteCommit reads one tip's message from a throwaway bare
+// repository: git init --bare, a shallow fetch of that tip from the origin's
+// URL, then git log. The caller's checkout, refs and FETCH_HEAD are never
+// written; the scratch directory is removed before returning.
+func inspectRemoteCommit(ctx context.Context, cwd, ref, sha string) (remoteCommit, error) {
+	url, err := runWatchGit(ctx, cwd, 64<<10, "-C", cwd, "--no-optional-locks", "remote", "get-url", "origin")
+	if err != nil {
+		return remoteCommit{}, err
+	}
+	origin := strings.TrimSpace(string(url))
+	if origin == "" || strings.HasPrefix(origin, "-") {
+		return remoteCommit{}, errors.New("origin has no usable URL")
+	}
+	scratch, err := os.MkdirTemp("", "agentctl-watch-")
+	if err != nil {
+		return remoteCommit{}, err
+	}
+	defer os.RemoveAll(scratch)
+	if _, err := runWatchGit(ctx, scratch, 64<<10, "init", "--bare", "--quiet", scratch); err != nil {
+		return remoteCommit{}, err
+	}
+	// Fetch from the checkout's directory so a relative origin path resolves
+	// as it does for the checkout; --git-dir keeps every write in scratch.
+	fetched := false
+	depth := fmt.Sprintf("--depth=%d", watchHistoryDepth)
+	for _, want := range []string{sha, ref} {
+		if _, err := runWatchGit(ctx, cwd, 64<<10, "--git-dir", scratch, "fetch", "--quiet", "--no-tags", depth, origin, want); err == nil {
+			fetched = true
+			break
+		}
+	}
+	if !fetched {
+		return remoteCommit{}, errors.New("could not fetch the pushed commit")
+	}
+	body, err := runWatchGit(ctx, scratch, 4<<20, "--git-dir", scratch, "log", fmt.Sprintf("-%d", watchHistoryDepth), "--format=%H%x00%B%x1e", "FETCH_HEAD")
+	if err != nil {
+		return remoteCommit{}, err
+	}
+	var commit remoteCommit
+	runs := map[string]bool{}
+	for i, record := range strings.Split(string(body), "\x1e") {
+		head, message, ok := strings.Cut(strings.TrimLeft(record, "\n"), "\x00")
+		if !ok || !gitObjectID.MatchString(strings.TrimSpace(head)) {
+			continue
+		}
+		parsed := parseAgentctlTrailers(message)
+		if parsed.Run != "" {
+			runs[parsed.Run] = true
+		}
+		if i == 0 {
+			commit = parsed
+			commit.SHA = strings.TrimSpace(head)
+		}
+	}
+	if commit.SHA == "" {
+		return remoteCommit{}, errors.New("unreadable commit")
+	}
+	commit.Runs = runs
+	return commit, nil
+}
+
+var trailerValue = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// parseAgentctlTrailers reads the subject and the last Agentctl-Run and
+// Agentctl-Status trailers of a commit message.
+func parseAgentctlTrailers(message string) remoteCommit {
+	var commit remoteCommit
+	for _, line := range strings.Split(message, "\n") {
+		line = strings.TrimSpace(line)
+		if commit.Subject == "" && line != "" {
+			commit.Subject = boundedText(line, 200)
+		}
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if !trailerValue.MatchString(value) {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "agentctl-run":
+			commit.Run = strings.ToLower(value)
+		case "agentctl-status":
+			commit.Status = strings.ToLower(value)
+		}
+	}
+	return commit
+}
+
+// Values for the watch_state a remote watch reports.
+const (
+	watchFirstPush    = "first_push"
+	watchCommitUpdate = "commit_update"
+	watchDone         = "done"
+	watchBlocked      = "blocked"
+	watchStallTimeout = "stall_timeout"
+)
+
+// Values for the correlation a remote watch reports.
+const (
+	correlationTrailer        = "agentctl_run_trailer"
+	correlationInferredSingle = "inferred_single_branch"
+)
+
+type remoteWatchOptions struct {
+	pollInterval     time.Duration
+	firstPushTimeout time.Duration
+	stallTimeout     time.Duration
+	until            string
+}
+
+type remoteWatchEvent struct {
+	WatchState     string    `json:"watch_state"`
+	Branch         string    `json:"branch"`
+	CommitSHA      string    `json:"commit_sha"`
+	CommitSubject  string    `json:"commit_subject,omitempty"`
+	AgentctlStatus string    `json:"agentctl_status,omitempty"`
+	ObservedAt     time.Time `json:"observed_at"`
+}
+
+// remoteWatchResult is the outcome of one watch. It names refs and commits
+// only: no remote URL, credentials or prompt text.
+type remoteWatchResult struct {
+	ExecutionID    string             `json:"id"`
+	WatchState     string             `json:"watch_state"`
+	Until          string             `json:"until"`
+	Repo           string             `json:"repo,omitempty"`
+	RunTag         string             `json:"run_tag,omitempty"`
+	SessionID      string             `json:"session_id,omitempty"`
+	SessionURL     string             `json:"session_url,omitempty"`
+	Branch         string             `json:"branch,omitempty"`
+	Ref            string             `json:"ref,omitempty"`
+	CommitSHA      string             `json:"commit_sha,omitempty"`
+	CommitSubject  string             `json:"commit_subject,omitempty"`
+	AgentctlStatus string             `json:"agentctl_status,omitempty"`
+	Correlation    string             `json:"correlation,omitempty"`
+	StallReason    string             `json:"stall_reason,omitempty"`
+	BaselineStatus string             `json:"baseline_status"`
+	Polls          int                `json:"polls"`
+	RemoteErrors   int                `json:"remote_errors"`
+	ElapsedSeconds int64              `json:"elapsed_seconds"`
+	Events         []remoteWatchEvent `json:"events"`
+}
+
+// remoteWatcher follows one claude-cloud session's pushes.
+type remoteWatcher struct {
+	cwd      string
+	tag      string
+	baseline map[string]string
+	// inferable allows inferred_single_branch: only with a captured baseline.
+	inferable bool
+	inspect   func(ctx context.Context, cwd, ref, sha string) (remoteCommit, error)
+	list      func(ctx context.Context, cwd string) (map[string]string, error)
+
+	commits    map[string]remoteCommit
+	matchedRef string
+	matchedSHA string
+	initialSHA string
+	polled     bool
+}
+
+// poll lists the origin once and returns the event this poll produced, if
+// any. Inspection failures leave a ref for the next poll.
+func (w *remoteWatcher) poll(ctx context.Context, result *remoteWatchResult) (*remoteWatchEvent, error) {
+	refs, err := w.list(ctx, w.cwd)
+	if err != nil {
+		return nil, err
+	}
+	first := !w.polled
+	w.polled = true
+	if w.matchedRef == "" {
+		changed := make([]string, 0)
+		for ref, sha := range refs {
+			if w.baseline[ref] != sha {
+				changed = append(changed, ref)
+			}
+		}
+		sort.Strings(changed)
+		var tagged []string
+		untagged := 0
+		for _, ref := range changed {
+			commit, ok := w.commit(ctx, ref, refs[ref])
+			if !ok {
+				continue
+			}
+			switch {
+			case commit.Runs[w.tag]:
+				tagged = append(tagged, ref)
+			case len(commit.Runs) == 0:
+				untagged++
+			}
+		}
+		switch {
+		case len(tagged) != 0:
+			w.matchedRef, result.Correlation = tagged[0], correlationTrailer
+		case w.inferable && len(changed) == 1 && untagged == 1:
+			w.matchedRef, result.Correlation = changed[0], correlationInferredSingle
+		default:
+			return nil, nil
+		}
+		w.matchedSHA = refs[w.matchedRef]
+		if first {
+			w.initialSHA = w.matchedSHA
+		}
+		return w.event(watchFirstPush, w.commits[w.matchedSHA]), nil
+	}
+	sha, ok := refs[w.matchedRef]
+	if !ok || sha == w.matchedSHA {
+		return nil, nil
+	}
+	commit, inspected := w.commit(ctx, w.matchedRef, sha)
+	if !inspected {
+		return nil, nil
+	}
+	w.matchedSHA = sha
+	return w.event(watchCommitUpdate, commit), nil
+}
+
+func (w *remoteWatcher) commit(ctx context.Context, ref, sha string) (remoteCommit, bool) {
+	if commit, ok := w.commits[sha]; ok {
+		return commit, true
+	}
+	commit, err := w.inspect(ctx, w.cwd, ref, sha)
+	if err != nil {
+		return remoteCommit{}, false
+	}
+	// A tip that moved between ls-remote and fetch is read as fetched; the
+	// next poll sees the new tip and keeps its own entry.
+	commit.SHA = sha
+	if len(w.commits) > 4*maxWatchRefs {
+		w.commits = map[string]remoteCommit{}
+	}
+	w.commits[sha] = commit
+	return commit, true
+}
+
+// event names the watch state of a matched tip. A status trailer only counts
+// when the tip carries this run's tag, or carries no run tag on a branch the
+// watch inferred.
+func (w *remoteWatcher) event(state string, commit remoteCommit) *remoteWatchEvent {
+	status := ""
+	if commit.Run == w.tag || commit.Run == "" {
+		status = commit.Status
+	}
+	switch status {
+	case "done":
+		state = watchDone
+	case "blocked":
+		state = watchBlocked
+	}
+	return &remoteWatchEvent{WatchState: state, Branch: strings.TrimPrefix(w.matchedRef, "refs/heads/"), CommitSHA: w.matchedSHA, CommitSubject: commit.Subject, AgentctlStatus: status, ObservedAt: time.Now().UTC()}
+}
+
+// watchRemote polls until the event --until asks for, or a stall timeout.
+// first-push stops at the first matched push; update stops at the first tip
+// that differs from the one present when the watch started; done stops at an
+// Agentctl-Status of done or blocked.
+func (w *remoteWatcher) watchRemote(ctx context.Context, opts remoteWatchOptions, result *remoteWatchResult) error {
+	started := time.Now()
+	lastProgress := started
+	for {
+		event, err := w.poll(ctx, result)
+		result.Polls++
+		if err != nil {
+			result.RemoteErrors++
+		}
+		if event != nil {
+			lastProgress = time.Now()
+			if len(result.Events) == maxWatchEvents {
+				result.Events = append(result.Events[:0], result.Events[1:]...)
+			}
+			result.Events = append(result.Events, *event)
+			result.WatchState, result.Branch, result.Ref, result.CommitSHA, result.CommitSubject, result.AgentctlStatus = event.WatchState, event.Branch, w.matchedRef, event.CommitSHA, event.CommitSubject, event.AgentctlStatus
+			terminal := event.WatchState == watchDone || event.WatchState == watchBlocked
+			switch opts.until {
+			case "first-push":
+				return nil
+			case "update":
+				if terminal || event.CommitSHA != w.initialSHA {
+					return nil
+				}
+			default:
+				if terminal {
+					return nil
+				}
+			}
+		}
+		now := time.Now()
+		switch {
+		case w.matchedRef == "" && now.Sub(started) >= opts.firstPushTimeout:
+			result.WatchState, result.StallReason = watchStallTimeout, "no_first_push"
+			return nil
+		case w.matchedRef != "" && now.Sub(lastProgress) >= opts.stallTimeout:
+			result.WatchState, result.StallReason = watchStallTimeout, "no_progress"
+			return nil
+		}
+		timer := time.NewTimer(opts.pollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func parseRemoteWatchArgs(args []string) (remoteWatchOptions, *output.Error) {
+	opts := remoteWatchOptions{pollInterval: 30 * time.Second, firstPushTimeout: 10 * time.Minute, stallTimeout: 20 * time.Minute, until: "done"}
+	for i := 0; i < len(args); i++ {
+		flag := args[i]
+		if flag == "--watch-remote" {
+			continue
+		}
+		if i+1 >= len(args) {
+			return opts, output.NewError(output.CodeUsage, flag+" requires a value", false).WithDetail("flag", flag)
+		}
+		i++
+		value := args[i]
+		var target *time.Duration
+		switch flag {
+		case "--poll-interval":
+			target = &opts.pollInterval
+		case "--first-push-timeout":
+			target = &opts.firstPushTimeout
+		case "--stall-timeout":
+			target = &opts.stallTimeout
+		case "--until":
+			switch value {
+			case "first-push", "done", "update":
+				opts.until = value
+			default:
+				return opts, output.NewError(output.CodeUsage, "--until must be first-push, done or update", false)
+			}
+			continue
+		default:
+			return opts, output.NewError(output.CodeUsage, "--watch-remote takes only --poll-interval, --first-push-timeout, --stall-timeout and --until", false).WithDetail("flag", flag)
+		}
+		duration, err := time.ParseDuration(value)
+		if err != nil || duration <= 0 {
+			return opts, output.NewError(output.CodeUsage, flag+" must be a positive Go duration", false).WithDetail("flag", flag)
+		}
+		*target = duration
+	}
+	return opts, nil
+}
+
+// remoteWatchFlag reports whether await args ask for --watch-remote.
+func remoteWatchFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--watch-remote" {
+			return true
+		}
+	}
+	return false
+}
+
+// awaitWatchRemote waits for a claude-cloud submission receipt, then watches
+// the session's claude/... pushes read-only from the execution's checkout.
+func (a *app) awaitWatchRemote(ctx context.Context, renderer output.Renderer, c common, id ids.ExecutionID, args []string) int {
+	opts, problem := parseRemoteWatchArgs(args)
+	if problem != nil {
+		return a.fail(renderer, problem)
+	}
+	execution, problem := a.awaitCloudReceipt(ctx, c, id)
+	if problem != nil {
+		return a.fail(renderer, problem)
+	}
+	receipt := execution.CloudReceipt
+	watch := model.CloudWatch{BaselineStatus: model.CloudWatchBaselineUnavailable}
+	if receipt.Watch != nil {
+		watch = cloneCloudWatch(*receipt.Watch)
+	}
+	tag := firstNonEmptyString(watch.RunTag, receipt.RunTag)
+	result := remoteWatchResult{ExecutionID: execution.ID.String(), Until: opts.until, Repo: firstNonEmptyString(watch.Repo, receipt.Repo), RunTag: tag, SessionID: receipt.SessionID, SessionURL: receipt.SessionURL, BaselineStatus: watch.BaselineStatus, Events: []remoteWatchEvent{}}
+	watcher := &remoteWatcher{cwd: *execution.CWD, tag: tag, baseline: watch.BaselineRefs, inferable: watch.BaselineStatus == model.CloudWatchBaselineCaptured,
+		inspect: inspectRemoteCommit, list: lsRemoteClaudeRefs, commits: map[string]remoteCommit{}}
+	if watcher.baseline == nil {
+		watcher.baseline = map[string]string{}
+	}
+	started := time.Now()
+	err := watcher.watchRemote(ctx, opts, &result)
+	result.ElapsedSeconds = int64(time.Since(started).Seconds())
+	if err != nil {
+		return a.fail(renderer, output.Wrap(output.CodeExecutionCancelled, "remote watch cancelled", false, err).WithDetail("execution_id", id.String()))
+	}
+	actions := remoteWatchActions(execution, result)
+	if result.WatchState == watchStallTimeout {
+		message := "the cloud session pushed nothing within --first-push-timeout"
+		if result.StallReason == "no_progress" {
+			message = "the cloud session pushed no new commit within --stall-timeout"
+		}
+		failure := output.NewError(output.CodeTimeout, message, true).WithDetail("execution_id", id.String()).WithDetail("diagnostic_code", "cloud_watch_stall_timeout").WithDetail("watch", result).WithActions(actions...)
+		return a.fail(renderer, failure)
+	}
+	fields := []output.Field{{Name: "watch_state", Value: result.WatchState}, {Name: "branch", Value: result.Branch}, {Name: "commit_sha", Value: result.CommitSHA}, {Name: "correlation", Value: result.Correlation}}
+	if result.CommitSubject != "" {
+		fields = append(fields, output.Field{Name: "commit_subject", Value: result.CommitSubject})
+	}
+	if err := renderer.Success(output.Success{Result: result, NextActions: actions, Lines: []output.Line{{Lead: execution.ID.String(), Fields: fields}}}); err != nil {
+		return a.fail(renderer, output.Wrap(output.CodeInternal, "write remote watch", false, err))
+	}
+	return 0
+}
+
+// awaitCloudReceipt reads the execution until its launch has a receipt. A
+// claude-cloud launch settles within its PTY handshake bound.
+func (a *app) awaitCloudReceipt(ctx context.Context, c common, id ids.ExecutionID) (model.Execution, *output.Error) {
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		journal, problem := a.openReadContext(ctx, c)
+		if problem != nil {
+			return model.Execution{}, problem
+		}
+		execution, err := journal.GetExecution(ctx, id)
+		_ = journal.Close()
+		if err != nil {
+			return model.Execution{}, mapStoreError("read awaited execution", err)
+		}
+		if execution.Adapter != "claude-cloud" || execution.RemoteForwarded() {
+			return execution, output.NewError(output.CodeCapabilityUnavailable, "--watch-remote watches a local claude-cloud session's Git pushes", false).WithDetail("execution_id", id.String()).WithDetail("adapter", execution.Adapter).WithDetail("diagnostic_code", "watch_remote_unavailable")
+		}
+		switch execution.State {
+		case model.StateCompleted:
+			if execution.CloudReceipt == nil || execution.CWD == nil || *execution.CWD == "" {
+				return execution, outcomeError(output.CodeExecutionUnknown, "cloud session has no recorded receipt or checkout to watch", execution)
+			}
+			return execution, nil
+		case model.StateFailed:
+			return execution, outcomeError(output.CodeExecutionFailed, "cloud session launch failed", execution)
+		case model.StateCancelled:
+			return execution, outcomeError(output.CodeExecutionCancelled, "cloud session launch was cancelled", execution)
+		case model.StateOrphaned:
+			return execution, outcomeError(output.CodeExecutionUnknown, "cloud session launch is orphaned", execution)
+		}
+		if time.Now().After(deadline) {
+			return execution, outcomeError(output.CodeTimeout, "cloud session launch has not produced a receipt", execution)
+		}
+		select {
+		case <-ctx.Done():
+			return execution, output.Wrap(output.CodeExecutionCancelled, "await cancelled", false, ctx.Err()).WithDetail("execution_id", id.String())
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func remoteWatchActions(execution model.Execution, result remoteWatchResult) []output.NextAction {
+	id := execution.ID.String()
+	follow := output.NextAction{Label: "Send the cloud session a follow-up turn", Argv: []string{"agentctl", "continue", id, "--request-key", "<key>", "--prompt-file", "<path>"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"choose a new request key for this turn"}}
+	rewatch := output.NextAction{Label: "Keep watching until the session reports done or blocked", Argv: []string{"agentctl", "await", id, "--watch-remote", "--until", "done"}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}
+	switch result.WatchState {
+	case watchDone, watchBlocked:
+		actions := []output.NextAction{}
+		if result.WatchState == watchBlocked {
+			actions = append(actions, follow)
+		}
+		if execution.Delegation != nil && execution.Delegation.NativePlan != nil && result.SessionID != "" {
+			exe := execution.Delegation.NativePlan.Recipe()[0]
+			actions = append(actions, output.NextAction{Label: "Teleport the session's branch into the local checkout", Argv: []string{exe, "--teleport", result.SessionID}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"clean local checkout", "interactive terminal"}})
+		}
+		if result.WatchState == watchDone {
+			actions = append(actions, follow)
+		}
+		return actions
+	case watchStallTimeout:
+		return []output.NextAction{follow, {Label: "Inspect the session receipt", Argv: []string{"agentctl", "status", id}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}, rewatch}
+	default:
+		return []output.NextAction{rewatch, follow}
+	}
+}

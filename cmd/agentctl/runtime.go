@@ -139,9 +139,10 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			if !utf8.Valid(prompt.Bytes) || strings.IndexByte(string(prompt.Bytes), 0) >= 0 {
 				return output.NewError(output.CodeUsage, "argv prompt must be valid UTF-8 without NUL bytes", false)
 			}
-			// Antigravity print mode takes the prompt as the value of -p/--print/--prompt.
-			// When a prompt starts with '-', inserting '--' would consume the option value slot,
-			// so bind it inline as <flag>=<prompt>.
+			// Antigravity print mode takes the prompt as the value of -p/--print/--prompt,
+			// and claude-cloud as the value of --cloud. When a prompt starts with '-',
+			// inserting '--' would consume the option value slot, so bind it inline as
+			// <flag>=<prompt>.
 			if len(prompt.Bytes) != 0 && prompt.Bytes[0] == '-' && trailingAntigravityPrintFlag(opts.adapter, opts.argv) {
 				inlinePromptFlag = opts.argv[len(opts.argv)-1]
 				opts.argv[len(opts.argv)-1] = inlinePromptFlag + "=" + string(prompt.Bytes)
@@ -1595,6 +1596,11 @@ func trailingAntigravityPrintFlag(adapterName string, argv []string) bool {
 		return false
 	}
 	last := argv[len(argv)-1]
+	// claude --cloud [description] takes the new session's prompt as the
+	// option's value, so a leading '-' binds inline as --cloud=<prompt>.
+	if adapterName == "claude-cloud" && last == "--cloud" {
+		return true
+	}
 	if last != "-p" && last != "--print" && last != "--prompt" {
 		return false
 	}
@@ -2102,6 +2108,8 @@ func (a *app) runtimeAdapter(c common, name, issue, run string) (adapter.Adapter
 		return adapter.NewDevin(), "", nil
 	case "codex-cloud":
 		return adapter.NewCodexCloud(), "", nil
+	case "claude-cloud":
+		return adapter.NewClaudeCloud(), "", nil
 	case "devin-cloud":
 		return adapter.NewDevinCloud(), "", nil
 	case "process", "generic", "generic-process":
@@ -2373,6 +2381,16 @@ func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journ
 			if execution.Delegation != nil && execution.Delegation.NativePlan != nil && execution.Delegation.NativePlan.Cloud != nil {
 				target := execution.Delegation.NativePlan.Cloud
 				execution.CloudReceipt.EnvironmentID, execution.CloudReceipt.Repo, execution.CloudReceipt.Account = target.EnvironmentID, target.Repo, target.Account
+				if execution.Adapter == "claude-cloud" {
+					execution.CloudReceipt.RunTag = target.RunTag
+					if target.Watch != nil {
+						watch := cloneCloudWatch(*target.Watch)
+						execution.CloudReceipt.Watch = &watch
+					}
+				}
+			}
+			if execution.Adapter == "claude-cloud" {
+				execution.CloudReceipt.Collection = model.CloudCollectionAsyncSession
 			}
 		}
 	}

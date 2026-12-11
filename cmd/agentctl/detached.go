@@ -335,7 +335,9 @@ func writeDetachedPlan(renderer output.Renderer, binding model.DelegationBinding
 	}
 	document.Result["lifecycle"] = map[string]any{"owner": "detached_process", "parent_independent": true, "restart_durable": false,
 		"reboot_recovery": false, "collection": "await <id> --content; stops on terminal state or attention", "authority": "native"}
-	if launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
+	if binding.Resolved.Harness == "claude-cloud" {
+		document.Result["lifecycle"].(map[string]any)["collection"] = "status <id> or await <id> returns the cloud session receipt once the session is created; " + claudeCloudCollection
+	} else if launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
 		if codexCloudExecPlan(binding, nil) {
 			document.Result["lifecycle"].(map[string]any)["collection"] = "status <id> or await <id> returns the cloud receipt after the cloud turn ends"
 		} else {

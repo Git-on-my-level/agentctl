@@ -17,7 +17,16 @@ type Settings struct {
 	// Repo names the target GitHub repository ("owner/repo" or a bare name)
 	// that picks a cloud harness's saved environment. Launch setting only.
 	Repo string `json:"repo,omitempty"`
+	// HandoffContract is "default" or "none" (claude-cloud only). The default
+	// appends agentctl's git handoff footer to the prompt; "none" omits it.
+	HandoffContract string `json:"handoff_contract,omitempty"`
 }
+
+// Values for Settings.HandoffContract.
+const (
+	HandoffContractDefault = "default"
+	HandoffContractNone    = "none"
+)
 
 // Selector is the parent-supplied constraint set. Omitted fields stay empty
 // so configured defaults can fill them. Family or an exact native Model is

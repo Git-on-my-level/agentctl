@@ -1,6 +1,7 @@
 package launchrecipe
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 )
@@ -8,12 +9,54 @@ import (
 // Codex 0.175+ saved environment IDs look like "<owner-uuid>~asenvcfg_<hex>".
 var cloudEnvironmentPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$`)
 
+// claudeCloudEnvironmentPattern is an Anthropic-hosted Claude Code cloud
+// environment ID, such as env_01BkbAZnKzKaF9LfbTfkczuJ.
+var claudeCloudEnvironmentPattern = regexp.MustCompile(`^env_[A-Za-z0-9]{8,64}$`)
+
+// SupportsCloudEnvironment reports a cloud CLI harness that launches into a
+// saved, account-scoped environment ID: codex-cloud and claude-cloud.
 func SupportsCloudEnvironment(harness string) bool {
-	return harness == "codex-cloud"
+	return harness == "codex-cloud" || harness == "claude-cloud"
 }
 
+// ValidCloudEnvironment is the harness-neutral shape check of a stored
+// environment ID. ValidHarnessCloudEnvironment applies the harness's own rule.
 func ValidCloudEnvironment(environment string) bool {
 	return cloudEnvironmentPattern.MatchString(environment)
+}
+
+// HarnessCloudEnvironmentProblem reports why id cannot launch harness, as a
+// stable diagnostic code and message, or "" when it can. codex-cloud keeps
+// the shape check and refuses ccarenv_ runtime IDs at launch. claude-cloud
+// takes only Anthropic-hosted env_ IDs: ccpool_ self-hosted pools and
+// ccarenv_ runtime IDs are refused.
+func HarnessCloudEnvironmentProblem(harness, id string) (string, string) {
+	switch harness {
+	case "claude-cloud":
+		switch {
+		case strings.HasPrefix(id, "ccpool_"):
+			return "cloud_self_hosted_environment", "ccpool_ IDs name a self-hosted Claude Code pool; claude-cloud takes an Anthropic-hosted environment ID env_<id>"
+		case strings.HasPrefix(id, "ccarenv_"):
+			return "cloud_runtime_environment", "ccarenv_ IDs name a cloud task's runtime; claude-cloud takes an Anthropic-hosted environment ID env_<id>"
+		case !claudeCloudEnvironmentPattern.MatchString(id):
+			return "invalid_cloud_environment", "claude-cloud requires an Anthropic-hosted environment ID matching env_[A-Za-z0-9]{8,64}"
+		}
+		return "", ""
+	case "codex-cloud":
+		if !ValidCloudEnvironment(id) {
+			return "invalid_cloud_environment", "codex-cloud requires a valid saved environment ID"
+		}
+		return "", ""
+	}
+	return "invalid_cloud_environment", "environment requires codex-cloud or claude-cloud"
+}
+
+// ValidHarnessCloudEnvironment reports whether id has the stored shape the
+// harness accepts. ccarenv_ IDs keep loading for codex-cloud so
+// set-profile --replace can migrate them; launch refuses them.
+func ValidHarnessCloudEnvironment(harness, id string) bool {
+	code, _ := HarnessCloudEnvironmentProblem(harness, id)
+	return code == ""
 }
 
 // RuntimeEnvironmentID reports a ccarenv_ ID: it names a task's runtime
@@ -65,6 +108,9 @@ func buildCloud(in Input, harness, model, speed, effort string) (Recipe, error) 
 	if speed != "" || effort != "" {
 		return Recipe{}, fail("cloud_settings_unavailable", "cloud harnesses have no reviewed speed or effort override")
 	}
+	if harness == "claude-cloud" {
+		return buildClaudeCloud(in, model)
+	}
 	if harness == "cursor-cloud" {
 		if in.Executable != "" {
 			return Recipe{}, fail("cloud_executable_unavailable", "cursor-cloud uses the host CloudAgent tool")
@@ -84,4 +130,28 @@ func buildCloud(in Input, harness, model, speed, effort string) (Recipe, error) 
 	// for follow-up turns, and stays out of the process argv.
 	argv := []string{exe, "exec", "--cloud", "--env", in.Environment, "--skip-git-repo-check", "--json", "-m", model, "-"}
 	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryStdin}, nil
+}
+
+// buildClaudeCloud starts a Claude Code cloud session from the local checkout:
+// `claude --settings '{"remote":{"defaultEnvironmentId":"env_..."}}' --model M
+// --cloud <prompt>`. The prompt is the final argv argument. The interactive
+// launcher needs a terminal; the adapter runs it in a PTY and returns once
+// the CLI names the created session.
+func buildClaudeCloud(in Input, model string) (Recipe, error) {
+	if code, diagnostic := HarnessCloudEnvironmentProblem("claude-cloud", in.Environment); code != "" {
+		return Recipe{}, fail(code, diagnostic)
+	}
+	exe, err := resolveExecutable("claude-cloud", in.Executable)
+	if err != nil {
+		return Recipe{}, err
+	}
+	argv := []string{exe, "--settings", ClaudeCloudSettings(in.Environment), "--model", model, "--cloud"}
+	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryArgv}, nil
+}
+
+// ClaudeCloudSettings is the --settings document that pins the session's
+// hosted environment for one launch without editing the profile's settings.
+func ClaudeCloudSettings(environment string) string {
+	body, _ := json.Marshal(map[string]any{"remote": map[string]string{"defaultEnvironmentId": environment}})
+	return string(body)
 }

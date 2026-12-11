@@ -820,6 +820,7 @@ provider. Structured Multica delegation remains unavailable.
 | Harness | Native authority | How to collect |
 | --- | --- | --- |
 | `codex-cloud` | `codex exec --cloud --env ID --skip-git-repo-check --json -m MODEL -` with the prompt on stdin (Codex 0.175 or later) | `--wait` returns the cloud thread ID and the turn's final answer after the cloud turn ends; `result --content` and `delegate --content` return the answer. Send a follow-up turn with `agentctl continue`, which runs `codex exec resume --cloud --skip-git-repo-check --json ID -` with the same account's launcher. Open the thread with `codex resume --cloud ID`. |
+| `claude-cloud` | `claude --settings '{"remote":{"defaultEnvironmentId":"env_..."}}' --model MODEL --cloud PROMPT` in a pseudo-terminal, from a checkout with a GitHub origin | The launch returns a `cloud_receipt` (`session_id`, `session_url`, `collection: "async_cloud_session"`) once the session exists; the remote work continues. Watch its pushes with `agentctl await <id> --watch-remote`, send a follow-up turn with `agentctl continue`, which runs `claude -p --cloud SESSION --output-format json PROMPT` without a terminal, and teleport the branch with `<launcher> --teleport SESSION`. See [Claude Cloud](#claude-cloud). |
 | `cursor-cloud` | Host-native `CloudAgent` tool | Both plan and execution requests return `launch_status: "handoff"` with the model, GitHub `owner/repo`, branch and prompt source. Invoke `CloudAgent` from the calling host using the original prompt. |
 
 Codex 0.175 removed `codex cloud exec`, `status`, `diff` and `apply`.
@@ -863,3 +864,112 @@ execution and request-key deduplication. A `prompt_stdin: true` handoff
 uses the bytes originally supplied by the caller. A file handoff returns
 the resolved `prompt_path`. A plan previews the same handoff without
 authorizing a tool call.
+
+### Claude Cloud
+
+`claude-cloud` submits a Claude Code cloud session from the local checkout
+and returns once the session exists. `claude --cloud` clones the
+checkout's GitHub `origin`, so delegation refuses a working directory
+without one (`delegate_cloud_repository_unavailable`) and a
+`selector.settings.repo` that names another repository
+(`delegate_cloud_repo_mismatch`; a bare name matches the repository part).
+The session pushes its own `claude/...` branch, so
+`selector.settings.branch` is refused (`delegate_cloud_branch_unavailable`).
+
+Environment IDs are Anthropic-hosted `env_<id>` values matching
+`^env_[A-Za-z0-9]{8,64}$`, saved per account and per repository in
+`environments` maps exactly as for `codex-cloud` (see
+[configuration](configuration.md#cloud-delegation-settings)). A self-hosted
+`ccpool_` ID fails with `cloud_self_hosted_environment` and a `ccarenv_`
+runtime ID with `cloud_runtime_environment`; config validation refuses
+both. The environment reaches the CLI through
+`--settings '{"remote":{"defaultEnvironmentId":"env_..."}}'`, so the
+profile's own settings are never edited. Pool candidates are filtered by
+repository before capacity picks an account, as for `codex-cloud`.
+
+The first turn runs the interactive launcher in a pseudo-terminal (macOS
+or Linux, standard library and `golang.org/x/sys/unix` only; other
+platforms report the launch capability unavailable). agentctl answers the
+folder-trust prompt once with Down then Enter, strips ANSI escape
+sequences, and waits up to 90 seconds (or the launch deadline, if sooner)
+for `Created cloud session` and
+`View: https://claude.ai/code/session_...`. It then closes the terminal;
+the remote session keeps running. The launcher's own exit status after the
+hang-up does not decide the outcome. Failures are typed:
+`claude_cloud_auth_required` (no stored claude.ai login for the account),
+`claude_cloud_env_invalid`, `claude_cloud_pty_timeout` and
+`cloud_receipt_missing`. Terminal text is never stored: it can echo the
+prompt.
+
+The execution's `completed` state proves submission only. The receipt
+says so with `collection: "async_cloud_session"`, and carries the
+environment, repository, account, `run_tag` and the launch-time `watch`
+baseline. `result --content` and `delegate --content` are unavailable
+(`delegate_cloud_content_unavailable`).
+
+Before the PTY starts, agentctl snapshots the target profile's
+`settings.json`: `$CLAUDE_CONFIG_DIR/settings.json` from the child
+environment, else `$HOME/.claude-<N>/settings.json` for a launcher named
+`claude-<N>` or `claude-<N>-cloud`, else `$HOME/.claude/settings.json`.
+The interactive launcher can rewrite `permissions.defaultMode` (for
+example from `bypassPermissions` to `auto`); after the launcher exits,
+changed bytes are restored atomically (temporary file, original mode,
+rename). An unchanged or missing file is never written. The account's
+launcher, not agentctl, owns sign-in: agentctl stores no credentials.
+
+#### Handoff contract
+
+By default the prompt gets a short footer before launch, shown in
+`--plan` as `handoff_footer` with `handoff_contract` and `run_tag`. It
+asks the session to push only to its assigned `claude/...` branch (never
+`feat/...`, never relying on `gh pr create`), to push a WIP commit within
+3-5 minutes with the trailers `Agentctl-Run: <run_tag>` and
+`Agentctl-Status: wip`, and to finish (or stop when blocked) with a commit
+whose message holds a summary and test results and the trailers
+`Agentctl-Run: <run_tag>` and `Agentctl-Status: done` or `blocked`. The
+`run_tag` is the first 8 hex characters of
+`sha256("claude-cloud:" + profile + ":" + request_key)`, so a plan and its
+launch agree. `selector.settings.handoff_contract: "none"` launches the
+prompt as given; other harnesses refuse the setting
+(`delegate_handoff_contract_unavailable`). Follow-up turns get no footer.
+
+#### Watching pushes
+
+At launch agentctl runs one bounded (5 second) `git ls-remote origin
+'refs/heads/claude/*'` and stores the tips as `watch.baseline_refs`
+(`baseline_status: "unavailable"` when the origin is offline). The launch
+never waits longer for it.
+
+`agentctl await <id> --watch-remote [--poll-interval 30s]
+[--first-push-timeout 10m] [--stall-timeout 20m] [--until
+first-push|update|done]` waits for the launch receipt, then polls `git
+ls-remote` from the execution's recorded working directory. For a new or
+moved `claude/*` tip it reads the last 50 commit messages in a throwaway
+bare repository (`git init --bare` in a temporary directory, a shallow
+`git fetch` of that tip, `git log`), which is deleted afterwards: the
+caller's checkout, branches, `HEAD` and `FETCH_HEAD` are never written.
+
+A branch is this session's when its recent history carries
+`Agentctl-Run: <run_tag>` (`correlation: "agentctl_run_trailer"`), so
+concurrent sessions on one repository stay apart. Only with a captured
+baseline, and only when exactly one `claude/*` branch is new or moved and
+no commit on it carries any `Agentctl-Run` trailer, does the watch infer
+it (`correlation: "inferred_single_branch"`). The result reports
+`watch_state` (`first_push`, `commit_update`, `done`, `blocked`), the
+`branch`, `commit_sha`, `commit_subject`, the tip's `agentctl_status`, and
+up to 20 `events` ([schema](../schemas/await-watch-remote-result.schema.json)).
+`--until first-push` returns at the first matched push, `update` at the
+first tip that differs from the one present when the watch started, and
+`done` (default) at `Agentctl-Status: done` or `blocked`. No matched push
+within `--first-push-timeout`, or no new commit within `--stall-timeout`,
+returns a `timeout` error with `diagnostic_code:
+"cloud_watch_stall_timeout"`, the watch in `error.details.watch`, and next
+actions to send a follow-up turn.
+
+Next actions after a launch are, in order: `agentctl await <id>
+--watch-remote`, `agentctl continue <id> --request-key <key>
+--prompt-file <path>`, and `<launcher> --teleport <session_id>` (needs a
+clean local checkout). `agentctl continue` reuses the frozen launcher,
+so a pooled session stays on its account, and records the follow-up as a
+new execution in the same lineage with its own receipt. Steering is
+unavailable: no route to interrupt a running remote turn is verified.

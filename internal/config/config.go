@@ -237,15 +237,19 @@ func (c Config) Validate() error {
 				return fmt.Errorf("profile %q has invalid adapter entry", name)
 			}
 			if cloud && adapter.Environment == "" && len(adapter.Environments) == 0 {
-				return fmt.Errorf("profile %q adapter %q requires environment or environments for codex exec --cloud --env", name, adapterName)
+				return fmt.Errorf("profile %q adapter %q requires environment or environments for the saved cloud environment", name, adapterName)
 			}
 			if adapter.Environment != "" && (!cloud || !launchrecipe.ValidCloudEnvironment(adapter.Environment)) {
 				return fmt.Errorf("profile %q adapter %q has invalid environment", name, adapterName)
 			}
+			if adapter.Environment != "" && harness == "claude-cloud" && !launchrecipe.ValidHarnessCloudEnvironment(harness, adapter.Environment) {
+				_, diagnostic := launchrecipe.HarnessCloudEnvironmentProblem(harness, adapter.Environment)
+				return fmt.Errorf("profile %q adapter %q has invalid environment: %s", name, adapterName, diagnostic)
+			}
 			if len(adapter.Environments) != 0 && !cloud {
 				return fmt.Errorf("profile %q adapter %q has environments but is not a cloud harness", name, adapterName)
 			}
-			if err := validateCloudEnvironments(fmt.Sprintf("profile %q adapter %q", name, adapterName), adapter.Environments); err != nil {
+			if err := validateCloudEnvironments(fmt.Sprintf("profile %q adapter %q", name, adapterName), harness, adapter.Environments); err != nil {
 				return err
 			}
 		}

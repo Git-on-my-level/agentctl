@@ -109,14 +109,21 @@ func Build(in Input) (Recipe, error) {
 		return Recipe{}, err
 	}
 	if SupportsCloudEnvironment(harness) && in.Environment == "" {
-		return Recipe{}, fail("missing_cloud_environment", "codex-cloud requires an environment ID for --env")
+		return Recipe{}, fail("missing_cloud_environment", harness+" requires a saved cloud environment ID")
 	}
-	if in.Environment != "" && (!SupportsCloudEnvironment(harness) || !ValidCloudEnvironment(in.Environment)) {
+	if in.Environment != "" && !SupportsCloudEnvironment(harness) {
+		return Recipe{}, fail("invalid_cloud_environment", "environment requires codex-cloud or claude-cloud and a valid environment ID")
+	}
+	if in.Environment != "" && harness == "codex-cloud" && !ValidCloudEnvironment(in.Environment) {
 		return Recipe{}, fail("invalid_cloud_environment", "environment requires codex-cloud and a valid environment ID")
 	}
 	if in.Branch != "" && harness == "codex-cloud" {
 		// Codex 0.175 removed `codex cloud exec --branch`; the saved environment pins repository and ref.
 		return Recipe{}, fail("cloud_branch_unavailable", "codex-cloud starts from the saved environment's repository and ref and accepts no branch")
+	}
+	if in.Branch != "" && harness == "claude-cloud" {
+		// claude --cloud starts from the local checkout's pushed repository; the session picks its claude/... branch.
+		return Recipe{}, fail("cloud_branch_unavailable", "claude-cloud works on the checkout's GitHub repository and pushes its own claude/... branch; it accepts no branch")
 	}
 	if in.Branch != "" && (harness != "cursor-cloud" || !ValidCloudBranch(in.Branch)) {
 		return Recipe{}, fail("invalid_cloud_branch", "branch requires cursor-cloud and a valid git branch name")
@@ -141,7 +148,7 @@ func Build(in Input) (Recipe, error) {
 		recipe, err = buildZCode(in.Executable, model, speed, effort, access)
 	case "devin":
 		recipe, err = buildDevin(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
-	case "codex-cloud", "cursor-cloud":
+	case "codex-cloud", "cursor-cloud", "claude-cloud":
 		recipe, err = buildCloud(in, harness, model, speed, effort)
 	case "devin-cloud":
 		recipe, err = buildDevinCloud(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
@@ -164,7 +171,7 @@ func validateHarnessModelBrackets(harness, model string) error {
 	// Claude Code documents [1m] as a native context-window suffix, not a
 	// Cursor key=value parameter block. Preserve it verbatim for this harness.
 	// https://code.claude.com/docs/en/model-config#extended-context
-	if harness == "claude-code" && strings.HasSuffix(model, "[1m]") && strings.Count(model, "[") == 1 && strings.Count(model, "]") == 1 && len(model) > len("[1m]") {
+	if (harness == "claude-code" || harness == "claude-cloud") && strings.HasSuffix(model, "[1m]") && strings.Count(model, "[") == 1 && strings.Count(model, "]") == 1 && len(model) > len("[1m]") {
 		return nil
 	}
 	return validateModelBrackets(model)
@@ -256,7 +263,7 @@ func CanonicalHarness(raw string) (string, error) {
 		return "zcode", nil
 	case "devin":
 		return "devin", nil
-	case "devin-cloud", "codex-cloud", "cursor-cloud":
+	case "devin-cloud", "codex-cloud", "cursor-cloud", "claude-cloud":
 		return h, nil
 	case "claude", "claude-code":
 		return "claude-code", nil
@@ -319,7 +326,7 @@ func defaultExecutable(harness string) string {
 		return "zcode"
 	case "devin", "devin-cloud":
 		return "devin"
-	case "claude-code":
+	case "claude-code", "claude-cloud":
 		return "claude"
 	default:
 		return ""

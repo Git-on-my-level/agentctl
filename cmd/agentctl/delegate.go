@@ -534,7 +534,10 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		environment = request.Selector.Settings.Environment
 		branch = request.Selector.Settings.Branch
 		if request.Selector.Settings.Repo != "" && !launchrecipe.SupportsCloudEnvironment(selected.Harness) {
-			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_repo_unavailable", "selector.settings.repo picks a codex-cloud saved environment; other harnesses refuse it").WithDetail("resolved_harness", selected.Harness))
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_repo_unavailable", "selector.settings.repo picks a codex-cloud or claude-cloud saved environment; other harnesses refuse it").WithDetail("resolved_harness", selected.Harness))
+		}
+		if request.Selector.Settings.HandoffContract != "" && selected.Harness != "claude-cloud" {
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_handoff_contract_unavailable", "selector.settings.handoff_contract sets the claude-cloud git handoff footer; other harnesses refuse it").WithDetail("resolved_harness", selected.Harness))
 		}
 	}
 	executable, problem := delegateExecutable(profile, selected.Harness)
@@ -572,7 +575,31 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 			}
 		}
 		if cloudCLI && branch != "" {
+			if selected.Harness == "claude-cloud" {
+				return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_branch_unavailable", "claude-cloud starts from the checkout's GitHub repository and pushes its own claude/... branch; omit selector.settings.branch"))
+			}
 			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_branch_unavailable", "codex-cloud starts from the saved environment's repository and ref; omit selector.settings.branch or choose another environment"))
+		}
+		if selected.Harness == "claude-cloud" {
+			// claude --cloud clones the checkout's GitHub origin: refuse a
+			// launch outside one, or one that names another repository.
+			requested := ""
+			if cloudRequest.repoSource == "selector.settings.repo" {
+				requested = cloudRequest.repo
+			}
+			repo, problem := resolveClaudeCloudCheckout(cwd, requested)
+			if problem != nil {
+				return recoverAdmission(problem)
+			}
+			cloud.Repo = repo
+			cloud.HandoffContract = claudeCloudHandoffContract(request.Selector.Settings)
+			cloud.RunTag = claudeCloudRunTag(profileName, request.RequestKey)
+			if cloud.HandoffContract == delegation.HandoffContractDefault {
+				// The footer joins the prompt before launch; --plan shows it.
+				footed := *prompt
+				footed.Bytes = append(append([]byte(nil), prompt.Bytes...), claudeCloudHandoffFooter(cloud.RunTag)...)
+				prompt = &footed
+			}
 		}
 		// The saved Codex Cloud environment owns its repository and ref, so only
 		// cursor-cloud reads the local checkout's target.
@@ -634,6 +661,11 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	if !opts.plan {
 		defer a.resumePendingUpdate(c)
 		renderer = a.startAutomaticMaintenance(ctx, renderer, c)
+		if selected.Harness == "claude-cloud" && cloud != nil {
+			// Best effort and read-only: the origin's claude/* tips before the
+			// session exists, so await --watch-remote can tell its pushes apart.
+			cloud.Watch = snapshotClaudeCloudRefs(ctx, cwd, cloud.Repo, cloud.RunTag)
+		}
 	}
 	prompt.Delivery = recipe.PromptDelivery
 	admissionReused := false
@@ -710,6 +742,7 @@ func canonicalDelegateSelector(in delegation.Selector) delegation.Selector {
 		settings.Access = strings.ToLower(strings.TrimSpace(settings.Access))
 		settings.AutoCompactWindow = strings.TrimSpace(settings.AutoCompactWindow)
 		settings.Repo = strings.TrimSpace(settings.Repo)
+		settings.HandoffContract = strings.TrimSpace(settings.HandoffContract)
 		if settings == (delegation.Settings{}) {
 			in.Settings = nil
 		} else {
@@ -726,13 +759,14 @@ func journalSelector(selector delegation.Selector) delegation.Selector {
 		return selector
 	}
 	settings := *selector.Settings
-	if settings.AutoCompactWindow == "" && settings.Environment == "" && settings.Branch == "" && settings.Repo == "" {
+	if settings.AutoCompactWindow == "" && settings.Environment == "" && settings.Branch == "" && settings.Repo == "" && settings.HandoffContract == "" {
 		return selector
 	}
 	settings.AutoCompactWindow = ""
 	settings.Environment = ""
 	settings.Branch = ""
 	settings.Repo = ""
+	settings.HandoffContract = ""
 	selector.Settings = &settings
 	if settings == (delegation.Settings{}) {
 		selector.Settings = nil
@@ -820,11 +854,20 @@ func writeDelegatePlan(renderer output.Renderer, binding model.DelegationBinding
 	if len(replay) != 0 {
 		receipt = replay[0].CloudReceipt
 	}
-	actions := cloudActions(&binding, receipt)
+	actions := cloudActions(&binding, receipt, reusedID)
 	if binding.NativePlan != nil && binding.NativePlan.Cloud != nil {
 		result["cloud"] = binding.NativePlan.Cloud
 	}
-	if launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
+	if binding.Resolved.Harness == "claude-cloud" {
+		result["lifecycle"].(map[string]any)["collection"] = claudeCloudCollection
+		if cloud := binding.NativePlan; cloud != nil && cloud.Cloud != nil {
+			result["handoff_contract"] = cloud.Cloud.HandoffContract
+			result["run_tag"] = cloud.Cloud.RunTag
+			if cloud.Cloud.HandoffContract == delegation.HandoffContractDefault {
+				result["handoff_footer"] = claudeCloudHandoffFooter(cloud.Cloud.RunTag)
+			}
+		}
+	} else if launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
 		if codexCloudExecPlan(binding, receipt) {
 			result["lifecycle"].(map[string]any)["collection"] = codexCloudCollection
 		} else {
@@ -858,6 +901,9 @@ func validateDelegateRoute(harness string, opts delegateOptions) *output.Error {
 	}
 	if harness == "cursor-cloud" && opts.needsResultContent() {
 		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_content_unavailable", "cursor-cloud delegation returns a handoff; collect task content from the host CloudAgent tool")
+	}
+	if harness == "claude-cloud" && opts.needsResultContent() {
+		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_content_unavailable", "claude-cloud returns a cloud session receipt, not an answer; watch the session's pushes with agentctl await <id> --watch-remote")
 	}
 	return nil
 }
@@ -1083,7 +1129,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 			if execution.CloudReceipt != nil {
 				result["cloud_receipt"] = execution.CloudReceipt
 			}
-			actions = cloudActions(binding, execution.CloudReceipt)
+			actions = cloudActions(binding, execution.CloudReceipt, execution.ID.String())
 			if execution.State == model.StateCompleted && execution.CloudReceipt != nil && adapter.IsCodexCloudThreadID(execution.CloudReceipt.SessionID) {
 				actions = append([]output.NextAction{{Label: "Retrieve the cloud turn's final answer", Argv: []string{"agentctl", "result", execution.ID.String(), "--content"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}}}, actions...)
 			}
@@ -1091,7 +1137,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 				actions = append([]output.NextAction{{Label: "Inspect cloud submission receipt", Argv: []string{"agentctl", "status", execution.ID.String()}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}}, actions...)
 			}
 		}
-		if item, ok := executionCapability(execution, adapter.CapabilityResume); ok && execution.State == model.StateCompleted && item.Status == model.CapabilitySupported {
+		if item, ok := executionCapability(execution, adapter.CapabilityResume); ok && execution.State == model.StateCompleted && item.Status == model.CapabilitySupported && execution.Adapter != "claude-cloud" {
 			actions = append(actions, output.NextAction{Label: "Send a follow-up turn to the same native session", Argv: []string{"agentctl", "continue", execution.ID.String(), "--request-key", "<key>", "--prompt-file", "<path>"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"choose a new request key for this turn"}})
 		}
 		if !cloudCLI && execution.State == model.StateCompleted && execution.Delegation.NativePlan != nil {

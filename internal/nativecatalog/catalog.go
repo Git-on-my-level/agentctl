@@ -78,11 +78,12 @@ var probers = map[string]prober{
 }
 
 var unprobed = map[string]string{
-	"codex-cloud": "no reviewed cloud model catalog",
-	"devin-cloud": "reading cloud options opens a remote session",
-	"antigravity": "no reviewed native model catalog",
-	"claude-code": "no reviewed native model catalog",
-	"zcode":       "no reviewed native model catalog",
+	"codex-cloud":  "no reviewed cloud model catalog",
+	"claude-cloud": "no reviewed cloud model catalog",
+	"devin-cloud":  "reading cloud options opens a remote session",
+	"antigravity":  "no reviewed native model catalog",
+	"claude-code":  "no reviewed native model catalog",
+	"zcode":        "no reviewed native model catalog",
 }
 
 // CheckEntries probes each harness once and compares every entry with its catalog.

@@ -201,7 +201,7 @@ func (p CapacityPool) validate(name string) error {
 		if len(candidate.Environments) != 0 && !launchrecipe.SupportsCloudEnvironment(harness) {
 			return fmt.Errorf("%s: environments requires a cloud harness", where)
 		}
-		if err := validateCloudEnvironments(where, candidate.Environments); err != nil {
+		if err := validateCloudEnvironments(where, harness, candidate.Environments); err != nil {
 			return err
 		}
 		key := strings.Join([]string{harness, candidate.Model, candidate.Effort, candidate.Account}, "\x00")

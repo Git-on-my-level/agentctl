@@ -1,0 +1,265 @@
+//go:build darwin || linux
+
+package adapter
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+const claudeCloudSessionFixture = "session_01BkbAZnKzKaF9LfbTfkczuJ"
+
+// writeClaudeCloudLauncher writes a fake interactive `claude --cloud` that
+// runs body on a PTY. The prompt is its last argument.
+func writeClaudeCloudLauncher(t *testing.T, body string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func launchClaudeCloud(t *testing.T, bin string, env ...string) Result {
+	t.Helper()
+	if len(env) == 0 {
+		// Keep the settings guard off the operator's real profile.
+		env = []string{"CLAUDE_CONFIG_DIR=" + t.TempDir()}
+	}
+	argv := []string{bin, "--settings", `{"remote":{"defaultEnvironmentId":"env_01SWw2cSa9AJwhe7ZWVy5WYF"}}`, "--model", "claude-opus-5-5", "--cloud", "PRIVATE PROMPT"}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	got, err := NewClaudeCloud().Launch(ctx, LaunchRequest{Argv: argv, PromptDelivery: PromptDeliveryArgv, PromptArgs: 1, Env: env})
+	if err != nil || got.Result == nil {
+		t.Fatalf("launch: %+v %v", got, err)
+	}
+	return *got.Result
+}
+
+// The created-session banner arrives with styling, cursor motion and a
+// carriage return. The launcher would keep its TUI open; closing the PTY ends
+// it and the receipt stands.
+func TestClaudeCloudTerminalReceipt(t *testing.T) {
+	bin := writeClaudeCloudLauncher(t, `printf '\033[?25l\033[2K\033[1G\033[1mCreated cloud session:\033[0m Fix the bug\r\n'
+printf '\033]0;title\007  View: \033[4mhttps://claude.ai/code/`+claudeCloudSessionFixture+`\033[0m\033[K\r\n'
+sleep 30`)
+	started := time.Now()
+	result := launchClaudeCloud(t, bin)
+	if !result.Success || result.State != StateCompleted || result.Data["session_id"] != claudeCloudSessionFixture || result.Data["session_url"] != "https://claude.ai/code/"+claudeCloudSessionFixture || result.Data["collection"] != ClaudeCloudCollection {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.SessionRef.OpaqueID != claudeCloudSessionFixture {
+		t.Fatalf("session ref = %+v", result.SessionRef)
+	}
+	if result.Content != "" || strings.Contains(result.Error, "PRIVATE") {
+		t.Fatalf("receipt carried terminal text: %+v", result)
+	}
+	if elapsed := time.Since(started); elapsed > 15*time.Second {
+		t.Fatalf("launcher kept running after hang-up: %s", elapsed)
+	}
+}
+
+// The folder-trust prompt is answered with Down then Enter, exactly once.
+func TestClaudeCloudTerminalAcceptsFolderTrust(t *testing.T) {
+	answers := filepath.Join(t.TempDir(), "answers")
+	bin := writeClaudeCloudLauncher(t, `stty -echo
+printf 'Do you trust the files in this folder?\r\n 1. No, exit\r\n 2. Yes, I trust this folder\r\n'
+IFS= read -r answer
+printf '%s\n' "$answer" | od -An -c | tr -s ' ' >> '`+answers+`'
+case "$answer" in *'[B'*) ;; *) echo 'refused'; exit 3 ;; esac
+printf 'Created cloud session: x\r\nView: https://claude.ai/code/`+claudeCloudSessionFixture+`\r\n'
+sleep 30`)
+	result := launchClaudeCloud(t, bin)
+	if !result.Success || result.Data["session_id"] != claudeCloudSessionFixture || result.Data["folder_trust"] != "accepted" {
+		t.Fatalf("result = %+v", result)
+	}
+	body, err := os.ReadFile(answers)
+	if err != nil || strings.Count(string(body), "033") != 1 {
+		t.Fatalf("answers = %q %v", body, err)
+	}
+}
+
+func TestClaudeCloudTerminalFailures(t *testing.T) {
+	for _, tc := range []struct{ name, body, code string }{
+		{"auth", `printf 'Not logged in \302\267 Please run /login\r\n'; exit 1`, "claude_cloud_auth_required"},
+		{"environment", `printf 'Error: environment env_01SWw2cSa9AJwhe7ZWVy5WYF not found\r\n'; exit 1`, "claude_cloud_env_invalid"},
+		{"no receipt", `printf 'Something else happened\r\n'; exit 0`, "cloud_receipt_missing"},
+		{"url without banner", `printf 'View: https://claude.ai/code/` + claudeCloudSessionFixture + `\r\n'; exit 0`, "cloud_receipt_missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := launchClaudeCloud(t, writeClaudeCloudLauncher(t, tc.body))
+			if result.Success || result.State != StateFailed || result.Data["diagnostic_code"] != tc.code {
+				t.Fatalf("result = %+v", result)
+			}
+		})
+	}
+}
+
+func TestClaudeCloudTerminalTimeout(t *testing.T) {
+	previous := claudeCloudStartupTimeout
+	claudeCloudStartupTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { claudeCloudStartupTimeout = previous })
+	started := time.Now()
+	result := launchClaudeCloud(t, writeClaudeCloudLauncher(t, `printf 'Starting\r\n'; sleep 30`))
+	if result.Success || result.Data["diagnostic_code"] != "claude_cloud_pty_timeout" {
+		t.Fatalf("result = %+v", result)
+	}
+	if elapsed := time.Since(started); elapsed > 15*time.Second {
+		t.Fatalf("timed-out launcher kept running: %s", elapsed)
+	}
+}
+
+// The interactive launcher may rewrite permissions.defaultMode; the guard
+// restores the exact bytes and file mode atomically after it exits.
+func TestClaudeCloudSettingsGuardRestores(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	original := []byte("{\n  \"permissions\": {\"defaultMode\": \"bypassPermissions\"}\n}\n")
+	if err := os.WriteFile(settings, original, 0640); err != nil {
+		t.Fatal(err)
+	}
+	bin := writeClaudeCloudLauncher(t, `printf '{"permissions":{"defaultMode":"auto"}}' > "$CLAUDE_CONFIG_DIR/settings.json"
+printf 'Created cloud session: x\r\nView: https://claude.ai/code/`+claudeCloudSessionFixture+`\r\n'`)
+	result := launchClaudeCloud(t, bin, "CLAUDE_CONFIG_DIR="+dir)
+	if !result.Success {
+		t.Fatalf("result = %+v", result)
+	}
+	got, err := os.ReadFile(settings)
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("settings = %q %v", got, err)
+	}
+	if info, err := os.Stat(settings); err != nil || info.Mode().Perm() != 0640 {
+		t.Fatalf("mode = %v %v", info, err)
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, ".settings.json.agentctl-*"))
+	if len(matches) != 0 {
+		t.Fatalf("temp files left: %v", matches)
+	}
+}
+
+func TestClaudeCloudSettingsGuardLeavesUnchangedFile(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(settings, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(settings)
+	release, _, err := prepareClaudeCloudLaunch(dir, []string{"claude"}, []string{"CLAUDE_CONFIG_DIR=" + dir})
+	if err != nil || release == nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	release()
+	after, _ := os.Stat(settings)
+	if !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatal("an unchanged settings file was rewritten")
+	}
+	// No file: nothing to guard, nothing created.
+	empty := t.TempDir()
+	if release, _, err := prepareClaudeCloudLaunch(empty, []string{"claude"}, []string{"CLAUDE_CONFIG_DIR=" + empty}); err != nil || release != nil {
+		t.Fatalf("guarded a missing file: %v", err)
+	}
+}
+
+func TestClaudeSettingsPath(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		env  []string
+		want string
+	}{
+		{[]string{"/x/claude-2-cloud"}, []string{"HOME=/h", "CLAUDE_CONFIG_DIR=/cfg"}, "/cfg/settings.json"},
+		{[]string{"/x/claude-2-cloud"}, []string{"HOME=/h"}, "/h/.claude-2/settings.json"},
+		{[]string{"/x/claude-1"}, []string{"HOME=/h"}, "/h/.claude-1/settings.json"},
+		{[]string{"claude"}, []string{"HOME=/h"}, "/h/.claude/settings.json"},
+	} {
+		if got := ClaudeSettingsPath(tc.argv, tc.env); got != tc.want {
+			t.Errorf("ClaudeSettingsPath(%v, %v) = %q, want %q", tc.argv, tc.env, got, tc.want)
+		}
+	}
+}
+
+func TestANSIStripperAcrossReads(t *testing.T) {
+	var s ansiStripper
+	input := "\x1b[1mCreated\x1b[0m\x1b[1Ccloud\x1b]0;t\x07 session:\r\nView: \x1b[4mhttps://claude.ai/code/" + claudeCloudSessionFixture + "\x1b[0m\x1b[K"
+	var out []byte
+	for i := 0; i < len(input); i += 3 {
+		out = append(out, s.feed([]byte(input[i:min(i+3, len(input))]))...)
+	}
+	want := "Created cloud session:\n\nView: https://claude.ai/code/" + claudeCloudSessionFixture + "\n"
+	if string(out) != want {
+		t.Fatalf("stripped = %q, want %q", out, want)
+	}
+	if id, _ := claudeCloudSession([]byte("View: https://claude.ai/code/session_01Bk"), false); id != "" {
+		t.Fatalf("accepted a URL that may continue in the next read: %q", id)
+	}
+	if id, _ := claudeCloudSession([]byte("View: https://claude.ai/code/session_01Bk"), true); id != "session_01Bk" {
+		t.Fatalf("missed a URL at end of stream: %q", id)
+	}
+}
+
+func TestClaudeCloudFollowUpParser(t *testing.T) {
+	for _, tc := range []struct {
+		name, document, code string
+		success              bool
+	}{
+		{"queued", `{"ok":true,"session_id":"` + claudeCloudSessionFixture + `","url":"https://claude.ai/code/` + claudeCloudSessionFixture + `"}`, "", true},
+		{"not ok", `{"ok":false,"error":{"message":"session archived"}}`, "claude_cloud_follow_up_failed", false},
+		{"no ok", `{"session_id":"` + claudeCloudSessionFixture + `"}`, "claude_cloud_follow_up_failed", false},
+		{"no session", `{"ok":true}`, "cloud_receipt_missing", false},
+		{"bad session", `{"ok":true,"session_id":"--flag"}`, "cloud_receipt_missing", false},
+		{"not json", `Error: not logged in`, "cloud_receipt_missing", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs := claudeCloudParser{}.Parse([]byte(tc.document), false)
+			code, _ := obs.Data["diagnostic_code"].(string)
+			if obs.Success != tc.success || code != tc.code || !obs.Terminal {
+				t.Fatalf("obs = %+v", obs)
+			}
+			if tc.success && (obs.Data["session_id"] != claudeCloudSessionFixture || obs.Data["session_url"] != "https://claude.ai/code/"+claudeCloudSessionFixture) {
+				t.Fatalf("obs = %+v", obs)
+			}
+		})
+	}
+}
+
+// The follow-up turn runs without a PTY through ordinary pipes, and its exit
+// status decides failure.
+func TestClaudeCloudFollowUpLaunch(t *testing.T) {
+	ran := filepath.Join(t.TempDir(), "ran")
+	bin := writeClaudeCloudLauncher(t, `[ -t 1 ] && exit 8
+printf '%s\n' "$*" > '`+ran+`'
+printf '{"ok":true,"session_id":"%s","url":"https://claude.ai/code/%s"}\n' "$3" "$3"`)
+	base := []string{bin, "--settings", `{}`, "--model", "m", "--cloud"}
+	argv, err := ContinuationArgv("claude-cloud", base, PromptDeliveryArgv, claudeCloudSessionFixture)
+	want := []string{bin, "-p", "--cloud", claudeCloudSessionFixture, "--output-format", "json"}
+	if err != nil || !reflect.DeepEqual(argv, want) {
+		t.Fatalf("argv = %v %v", argv, err)
+	}
+	got, err := NewClaudeCloud().Launch(context.Background(), LaunchRequest{Argv: append(argv, "next step"), PromptDelivery: PromptDeliveryArgv, PromptArgs: 1, Env: []string{"CLAUDE_CONFIG_DIR=" + t.TempDir()}})
+	if err != nil || got.Result == nil || !got.Result.Success || got.Result.Data["session_id"] != claudeCloudSessionFixture {
+		t.Fatalf("launch = %+v %v", got.Result, err)
+	}
+	body, _ := os.ReadFile(ran)
+	if strings.TrimSpace(string(body)) != "-p --cloud "+claudeCloudSessionFixture+" --output-format json next step" {
+		t.Fatalf("ran %q", body)
+	}
+	if _, err := NewClaudeCloud().Launch(context.Background(), LaunchRequest{Argv: []string{bin, "-p", "--cloud", "not-a-session", "--output-format", "json", "x"}, PromptDelivery: PromptDeliveryArgv, PromptArgs: 1}); err == nil {
+		t.Fatal("continued a non-session ID")
+	}
+	if _, err := ContinuationArgv("claude-cloud", base, PromptDeliveryStdin, claudeCloudSessionFixture); err == nil {
+		t.Fatal("continued with stdin delivery")
+	}
+}
+
+func TestClaudeCloudRefusesOtherArgv(t *testing.T) {
+	for _, argv := range [][]string{{"claude", "-p", "x"}, {"claude", "--model", "m"}, {"claude", "-p", "--cloud", "--flag", "--output-format", "json", "x"}} {
+		if _, err := NewClaudeCloud().Launch(context.Background(), LaunchRequest{Argv: argv, PromptDelivery: PromptDeliveryArgv, PromptArgs: 1}); err == nil {
+			t.Errorf("accepted %v", argv)
+		}
+	}
+}

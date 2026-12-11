@@ -448,7 +448,9 @@ func (a *app) configSetProfile(renderer output.Renderer, path string, args []str
 		cloudUpdated := false
 		for adapterName, adapter := range existing.Adapters {
 			harness, _ := launchrecipe.CanonicalHarness(adapterName)
-			if launchrecipe.SupportsCloudEnvironment(harness) {
+			// --environment is a Codex Cloud saved environment; claude-cloud
+			// env_ IDs live in reviewed environments maps.
+			if harness == "codex-cloud" {
 				adapter.Environment = environment
 				cloudUpdated = true
 			}
@@ -467,8 +469,10 @@ func (a *app) configSetProfile(renderer output.Renderer, path string, args []str
 			if !launchrecipe.SupportsCloudEnvironment(harness) {
 				continue
 			}
-			cloudConfigured = true
-			adapter.Environment = environment
+			if harness == "codex-cloud" {
+				cloudConfigured = true
+				adapter.Environment = environment
+			}
 			if adapter.Environment == "" {
 				adapter.Environment = existing.Adapters[adapterName].Environment
 				if adapter.Environment == "" {
@@ -490,7 +494,7 @@ func (a *app) configSetProfile(renderer output.Renderer, path string, args []str
 		if environment != "" && !cloudConfigured {
 			for adapterName, adapter := range existing.Adapters {
 				harness, _ := launchrecipe.CanonicalHarness(adapterName)
-				if launchrecipe.SupportsCloudEnvironment(harness) {
+				if harness == "codex-cloud" {
 					adapter.Environment = environment
 					adapters[adapterName] = adapter
 					cloudConfigured = true

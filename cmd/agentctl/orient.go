@@ -388,7 +388,7 @@ func unconfiguredAuthorities() []orientAuthority {
 }
 
 func discoveredOrientAdapters(deps orientDependencies) []orientAdapter {
-	known := []struct{ name, executable string }{{"antigravity", "agy"}, {"claude", "claude"}, {"codex", "codex"}, {"codex-cloud", "codex"}, {"cursor", "cursor-agent"}, {"devin", "devin"}, {"devin-cloud", "devin"}, {"hermes", "hermes"}, {"omp", "omp"}, {"openclaw", "openclaw"}, {"opencode", "opencode"}, {"zcode", "zcode"}}
+	known := []struct{ name, executable string }{{"antigravity", "agy"}, {"claude", "claude"}, {"codex", "codex"}, {"codex-cloud", "codex"}, {"claude-cloud", "claude"}, {"cursor", "cursor-agent"}, {"devin", "devin"}, {"devin-cloud", "devin"}, {"hermes", "hermes"}, {"omp", "omp"}, {"openclaw", "openclaw"}, {"opencode", "opencode"}, {"zcode", "zcode"}}
 	values := make([]orientAdapter, 0, len(known))
 	for _, item := range known {
 		path, err := deps.lookPath(item.executable)

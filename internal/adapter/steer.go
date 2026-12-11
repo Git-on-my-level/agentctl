@@ -63,18 +63,19 @@ type steerRoute struct {
 }
 
 var steerRoutes = map[string]steerRoute{
-	"antigravity": {live: antigravityLiveProtocol, liveArgv: []string{"--input-format", "stream-json", "--output-format", "stream-json"}, resume: antigravityResumeArgv},
-	"claude-code": {live: claudeLiveProtocol, liveArgv: []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages"}, resume: claudeResumeArgv, interruptible: true},
-	"hermes":      {resume: hermesResumeArgv, unavailable: "Hermes interrupt and resume has not been verified; continue only after a completed turn"},
-	"codex":       {resume: codexResumeArgv, interruptible: true},
-	"cursor":      {resume: cursorResumeArgv, unavailable: "cursor-agent does not persist the prompt of a turn that is interrupted, so resuming would continue without the task; cursor-agent acp is not mapped by this adapter"},
-	"omp":         {resume: ompResumeArgv, unavailable: "omp does not persist a session that is interrupted during its first turn, so interrupt_resume is unverified; its --mode rpc steer command is not mapped by this adapter"},
-	"zcode":       {resume: zcodeResumeArgv, unavailable: "ZCode has no verified steering route; only exited-turn continuation is supported"},
-	"opencode":    {resume: opencodeResumeArgv, unavailable: "OpenCode background turns can outlive the client; only exited-turn continuation is supported"},
-	"devin":       {resume: acpResumeArgv, unavailable: "devin ACP cancel plus reprompt steering has not been verified against the real CLI; print mode does not report its session id"},
-	"codex-cloud": {resume: codexCloudResumeArgv, unavailable: "codex exec --cloud blocks until the cloud turn ends; interrupting the local client is not verified to stop or keep the remote turn, so only completed-turn continuation is supported"},
-	"devin-cloud": {resume: acpResumeArgv, unavailable: "devin cloud ACP cancel plus reprompt steering has not been verified against the real service"},
-	"multica":     {unavailable: "Multica owns run input; no verified steering route exists for the current CLI", unresumable: "Multica owns issue and run continuation"},
+	"antigravity":  {live: antigravityLiveProtocol, liveArgv: []string{"--input-format", "stream-json", "--output-format", "stream-json"}, resume: antigravityResumeArgv},
+	"claude-code":  {live: claudeLiveProtocol, liveArgv: []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages"}, resume: claudeResumeArgv, interruptible: true},
+	"hermes":       {resume: hermesResumeArgv, unavailable: "Hermes interrupt and resume has not been verified; continue only after a completed turn"},
+	"codex":        {resume: codexResumeArgv, interruptible: true},
+	"cursor":       {resume: cursorResumeArgv, unavailable: "cursor-agent does not persist the prompt of a turn that is interrupted, so resuming would continue without the task; cursor-agent acp is not mapped by this adapter"},
+	"omp":          {resume: ompResumeArgv, unavailable: "omp does not persist a session that is interrupted during its first turn, so interrupt_resume is unverified; its --mode rpc steer command is not mapped by this adapter"},
+	"zcode":        {resume: zcodeResumeArgv, unavailable: "ZCode has no verified steering route; only exited-turn continuation is supported"},
+	"opencode":     {resume: opencodeResumeArgv, unavailable: "OpenCode background turns can outlive the client; only exited-turn continuation is supported"},
+	"devin":        {resume: acpResumeArgv, unavailable: "devin ACP cancel plus reprompt steering has not been verified against the real CLI; print mode does not report its session id"},
+	"codex-cloud":  {resume: codexCloudResumeArgv, unavailable: "codex exec --cloud blocks until the cloud turn ends; interrupting the local client is not verified to stop or keep the remote turn, so only completed-turn continuation is supported"},
+	"claude-cloud": {resume: claudeCloudResumeArgv, unavailable: "claude --cloud submits an asynchronous cloud session and exits; follow-up turns are queued to the session with agentctl continue, and there is no verified route to interrupt a running remote turn"},
+	"devin-cloud":  {resume: acpResumeArgv, unavailable: "devin cloud ACP cancel plus reprompt steering has not been verified against the real service"},
+	"multica":      {unavailable: "Multica owns run input; no verified steering route exists for the current CLI", unresumable: "Multica owns issue and run continuation"},
 }
 
 func (r steerRoute) steerable() bool { return r.live != nil || (r.resume != nil && r.interruptible) }
