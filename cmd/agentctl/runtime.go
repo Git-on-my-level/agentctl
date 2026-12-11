@@ -1420,8 +1420,7 @@ func appendPromptStdinArgv(argv []string, command string) []string {
 	}
 	for i, arg := range argv {
 		if arg == "--" {
-			out := make([]string, 0, len(argv)+len(stdin))
-			out = append(out, argv[:i]...)
+			out := append([]string(nil), argv[:i]...)
 			out = append(out, stdin...)
 			return append(out, argv[i:]...)
 		}

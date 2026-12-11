@@ -397,9 +397,16 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 	if info, statErr := os.Stat(*source.CWD); statErr != nil || !info.IsDir() {
 		return continueError(output.CodeInvalidState, "continue_cwd_missing", "the execution's working directory no longer exists; follow-up turns run where the original ran", source)
 	}
+	clonedCloud := cloneCloudTarget(plan.Cloud)
+	if !opts.plan && source.Adapter == "claude-cloud" && clonedCloud != nil {
+		// Refresh the remote claude/* baseline for the follow-up turn so
+		// await <follow-up-id> --watch-remote does not immediately match the
+		// prior turn's done/blocked commit before the follow-up pushes.
+		clonedCloud.Watch = snapshotClaudeCloudRefs(ctx, *source.CWD, clonedCloud.Repo, clonedCloud.RunTag)
+	}
 	binding := &model.DelegationBinding{Continuation: continuation, RequestSHA256: inputDigest, ConfigurationSHA256: source.Delegation.ConfigurationSHA256, Requested: append(json.RawMessage(nil), source.Delegation.Requested...), RequestKey: strings.TrimSpace(requestKey),
 		Resolved: source.Delegation.Resolved, Defaulted: append([]string(nil), source.Delegation.Defaulted...), Capacity: source.Delegation.Capacity,
-		NativePlan: &model.DelegationNativePlan{Cloud: cloneCloudTarget(plan.Cloud), Env: append([]string(nil), plan.Env...), Argv: argv, PromptDelivery: plan.PromptDelivery, Permissions: plan.Permissions, RecipeArgv: append([]string(nil), recipe...)}}
+		NativePlan: &model.DelegationNativePlan{Cloud: clonedCloud, Env: append([]string(nil), plan.Env...), Argv: argv, PromptDelivery: plan.PromptDelivery, Permissions: plan.Permissions, RecipeArgv: append([]string(nil), recipe...)}}
 	if binding.Resolved.Harness == "zcode" {
 		var requested struct {
 			Settings struct {

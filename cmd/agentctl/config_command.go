@@ -446,17 +446,24 @@ func (a *app) configSetProfile(renderer output.Renderer, path string, args []str
 		// preserved even when --replace is passed.
 		updatedAdapters := make(map[string]config.Adapter, len(existing.Adapters)+1)
 		cloudUpdated := false
+		hasClaudeCloud := false
 		for adapterName, adapter := range existing.Adapters {
 			harness, _ := launchrecipe.CanonicalHarness(adapterName)
 			// --environment is a Codex Cloud saved environment; claude-cloud
 			// env_ IDs live in reviewed environments maps.
-			if harness == "codex-cloud" {
+			switch harness {
+			case "codex-cloud":
 				adapter.Environment = environment
 				cloudUpdated = true
+			case "claude-cloud":
+				hasClaudeCloud = true
 			}
 			updatedAdapters[adapterName] = adapter
 		}
 		if !cloudUpdated {
+			if hasClaudeCloud {
+				return output.NewError(output.CodeUsage, "--environment configures codex-cloud only; set claude-cloud env_ IDs in adapters.claude-cloud.environments or pool candidate environments", false)
+			}
 			updatedAdapters["codex-cloud"] = config.Adapter{Environment: environment}
 		}
 		profile = existing

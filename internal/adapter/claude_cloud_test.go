@@ -5,6 +5,7 @@ package adapter
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -172,14 +173,55 @@ func TestClaudeSettingsPath(t *testing.T) {
 		env  []string
 		want string
 	}{
-		{[]string{"/x/claude-2-cloud"}, []string{"HOME=/h", "CLAUDE_CONFIG_DIR=/cfg"}, "/cfg/settings.json"},
+		{[]string{"/x/claude-2-cloud"}, []string{"HOME=/h", "CLAUDE_CONFIG_DIR=/cfg"}, "/h/.claude-2/settings.json"},
+		{[]string{"claude"}, []string{"HOME=/h", "CLAUDE_CONFIG_DIR=/cfg"}, "/cfg/settings.json"},
 		{[]string{"/x/claude-2-cloud"}, []string{"HOME=/h"}, "/h/.claude-2/settings.json"},
 		{[]string{"/x/claude-1"}, []string{"HOME=/h"}, "/h/.claude-1/settings.json"},
 		{[]string{"claude"}, []string{"HOME=/h"}, "/h/.claude/settings.json"},
 	} {
-		if got := ClaudeSettingsPath(tc.argv, tc.env); got != tc.want {
-			t.Errorf("ClaudeSettingsPath(%v, %v) = %q, want %q", tc.argv, tc.env, got, tc.want)
+		if got := claudeSettingsPath(tc.argv, tc.env); got != tc.want {
+			t.Errorf("claudeSettingsPath(%v, %v) = %q, want %q", tc.argv, tc.env, got, tc.want)
 		}
+	}
+}
+
+func TestClaudeSettingsGuardOverlappingAndPreservesUnrelatedEdits(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	original := []byte("{\n  \"permissions\": {\n    \"defaultMode\": \"bypassPermissions\"\n  },\n  \"theme\": \"dark\"\n}\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"CLAUDE_CONFIG_DIR=" + dir}
+	relA, _, err := prepareClaudeCloudLaunch(dir, []string{"claude"}, env)
+	if err != nil || relA == nil {
+		t.Fatalf("acquire A: %v", err)
+	}
+	// Simulate launcher A drifting defaultMode and an operator editing theme.
+	drifted := []byte("{\n  \"permissions\": {\n    \"defaultMode\": \"auto\"\n  },\n  \"theme\": \"light\"\n}\n")
+	if err := os.WriteFile(path, drifted, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Overlapping launch B must share A's pre-launch snapshot, not snapshot drifted.
+	relB, _, err := prepareClaudeCloudLaunch(dir, []string{"claude"}, env)
+	if err != nil || relB == nil {
+		t.Fatalf("acquire B: %v", err)
+	}
+	relA()
+	relB()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(got, &doc); err != nil {
+		t.Fatalf("invalid json after restore: %v %s", err, got)
+	}
+	if perms := doc["permissions"].(map[string]any); perms["defaultMode"] != "bypassPermissions" {
+		t.Fatalf("defaultMode = %v, want bypassPermissions", perms["defaultMode"])
+	}
+	if doc["theme"] != "light" {
+		t.Fatalf("unrelated edit lost: theme = %v, want light", doc["theme"])
 	}
 }
 

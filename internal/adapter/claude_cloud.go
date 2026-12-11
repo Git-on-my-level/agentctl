@@ -9,8 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,7 +33,7 @@ const (
 	claudeCloudTerminalWindow = 64 << 10
 	// claudeCloudHangupGrace is how long the launcher may take to exit after
 	// agentctl closes the PTY before its process group is terminated.
-	claudeCloudHangupGrace = 10 * time.Second
+	claudeCloudHangupGrace = 500 * time.Millisecond
 	// ClaudeCloudCollection is the receipt collection mode.
 	ClaudeCloudCollection = "async_cloud_session"
 )
@@ -346,41 +348,42 @@ func StripANSI(text []byte) []byte {
 	return s.feed(text)
 }
 
-// prepareClaudeCloudLaunch snapshots the target profile's settings.json and
-// restores its exact bytes after the launcher exits if they changed. The
-// interactive cloud launcher can rewrite permissions.defaultMode (for example
-// from bypassPermissions to auto); the guard is defense in depth.
+// prepareClaudeCloudLaunch coordinates settings.json protection per resolved
+// path across overlapping launches. The first active launch snapshots the
+// pre-launch file (and specifically permissions.defaultMode); subsequent
+// overlapping launches share that pre-launch snapshot so a second launch can
+// never capture the CLI's mutated state and restore it over the original.
 func prepareClaudeCloudLaunch(_ string, argv, env []string) (func(), []string, error) {
 	path := claudeSettingsPath(argv, env)
 	if path == "" {
 		return nil, nil, nil
 	}
-	guard, ok := snapshotSettings(path)
+	release, ok := acquireSettingsGuard(path)
 	if !ok {
 		return nil, nil, nil
 	}
-	return guard.restore, nil, nil
+	return release, nil, nil
 }
 
-// ClaudeSettingsPath reports the settings.json a launch of argv with env
-// reads: $CLAUDE_CONFIG_DIR/settings.json, else the profile an account
-// launcher named claude-<N> or claude-<N>-cloud uses ($HOME/.claude-<N>),
-// else $HOME/.claude/settings.json.
-func ClaudeSettingsPath(argv, env []string) string { return claudeSettingsPath(argv, env) }
-
+// claudeSettingsPath reports the settings.json a launch of argv with env
+// reads. Account launchers named claude-<N> or claude-<N>-cloud always pin
+// CLAUDE_CONFIG_DIR to $HOME/.claude-<N> (overriding any inherited value);
+// bare claude uses $CLAUDE_CONFIG_DIR when set, else $HOME/.claude.
 func claudeSettingsPath(argv, env []string) string {
-	if dir := environmentValue(env, "CLAUDE_CONFIG_DIR"); dir != "" {
-		return filepath.Join(dir, "settings.json")
-	}
 	home := environmentValue(env, "HOME")
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
+	if home != "" && len(argv) > 0 {
+		if match := claudeProfileLauncher.FindStringSubmatch(filepath.Base(argv[0])); match != nil {
+			return filepath.Join(home, ".claude-"+match[1], "settings.json")
+		}
+	}
+	if dir := environmentValue(env, "CLAUDE_CONFIG_DIR"); dir != "" {
+		return filepath.Join(dir, "settings.json")
+	}
 	if home == "" || len(argv) == 0 {
 		return ""
-	}
-	if match := claudeProfileLauncher.FindStringSubmatch(filepath.Base(argv[0])); match != nil {
-		return filepath.Join(home, ".claude-"+match[1], "settings.json")
 	}
 	return filepath.Join(home, ".claude", "settings.json")
 }
@@ -399,40 +402,125 @@ func environmentValue(env []string, key string) string {
 const maxSettingsBytes = 4 << 20
 
 type settingsGuard struct {
-	path     string
-	original []byte
-	mode     os.FileMode
+	path           string
+	original       []byte
+	mode           os.FileMode
+	hasDefaultMode bool
+	defaultMode    any
+	count          int
 }
 
-// snapshotSettings reads the real file behind path. A missing, unreadable or
-// oversized file is not guarded: there is nothing exact to restore.
-func snapshotSettings(path string) (settingsGuard, bool) {
+var (
+	settingsGuardsMu sync.Mutex
+	settingsGuards   = map[string]*settingsGuard{}
+)
+
+func acquireSettingsGuard(path string) (func(), bool) {
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return settingsGuard{}, false
+		return nil, false
+	}
+	settingsGuardsMu.Lock()
+	defer settingsGuardsMu.Unlock()
+	if active, ok := settingsGuards[real]; ok {
+		active.count++
+		return func() { releaseSettingsGuard(real) }, true
 	}
 	info, err := os.Stat(real)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSettingsBytes {
-		return settingsGuard{}, false
+		return nil, false
 	}
 	original, err := os.ReadFile(real)
 	if err != nil {
-		return settingsGuard{}, false
+		return nil, false
 	}
-	return settingsGuard{path: real, original: original, mode: info.Mode().Perm()}, true
+	guard := &settingsGuard{path: real, original: original, mode: info.Mode().Perm(), count: 1}
+	guard.defaultMode, guard.hasDefaultMode = extractDefaultPermissionMode(original)
+	settingsGuards[real] = guard
+	return func() { releaseSettingsGuard(real) }, true
 }
 
-// restore puts the snapshot back atomically (temp file, chmod, rename) when
-// the bytes changed or the file disappeared. It never writes otherwise.
-func (g settingsGuard) restore() {
+func releaseSettingsGuard(real string) {
+	settingsGuardsMu.Lock()
+	guard, ok := settingsGuards[real]
+	if !ok {
+		settingsGuardsMu.Unlock()
+		return
+	}
+	guard.count--
+	if guard.count > 0 {
+		settingsGuardsMu.Unlock()
+		return
+	}
+	delete(settingsGuards, real)
+	settingsGuardsMu.Unlock()
+	guard.restore()
+}
+
+func extractDefaultPermissionMode(body []byte) (any, bool) {
+	var doc map[string]any
+	if json.Unmarshal(body, &doc) != nil {
+		return nil, false
+	}
+	perms, ok := doc["permissions"].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	val, exists := perms["defaultMode"]
+	return val, exists
+}
+
+// restore repairs permissions.defaultMode drift atomically while preserving
+// unrelated valid edits made during the launch. If the file vanished or is no
+// longer valid JSON, it falls back to restoring the exact pre-launch bytes.
+func (g *settingsGuard) restore() {
 	current, err := os.ReadFile(g.path)
 	if err == nil && bytes.Equal(current, g.original) {
 		return
 	}
-	if err != nil && !os.IsNotExist(err) {
+	if err != nil {
+		if os.IsNotExist(err) {
+			_ = writeFileAtomic(g.path, g.original, g.mode)
+		}
 		return
 	}
-	_ = writeFileAtomic(g.path, g.original, g.mode)
+	var doc map[string]any
+	if json.Unmarshal(current, &doc) != nil {
+		_ = writeFileAtomic(g.path, g.original, g.mode)
+		return
+	}
+	curMode, curHas := extractDefaultPermissionMode(current)
+	if curHas == g.hasDefaultMode && fmt.Sprint(curMode) == fmt.Sprint(g.defaultMode) {
+		// Unrelated settings were edited cleanly without drifting defaultMode.
+		return
+	}
+	if g.hasDefaultMode {
+		perms, ok := doc["permissions"].(map[string]any)
+		if !ok {
+			perms = map[string]any{}
+			doc["permissions"] = perms
+		}
+		perms["defaultMode"] = g.defaultMode
+	} else if perms, ok := doc["permissions"].(map[string]any); ok {
+		delete(perms, "defaultMode")
+		if len(perms) == 0 {
+			delete(doc, "permissions")
+		}
+	}
+	// If restoring defaultMode reproduces the exact original document, write
+	// g.original verbatim so formatting and key order stay byte-identical.
+	var origDoc map[string]any
+	if json.Unmarshal(g.original, &origDoc) == nil && reflect.DeepEqual(doc, origDoc) {
+		_ = writeFileAtomic(g.path, g.original, g.mode)
+		return
+	}
+	patched, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		_ = writeFileAtomic(g.path, g.original, g.mode)
+		return
+	}
+	patched = append(patched, '\n')
+	_ = writeFileAtomic(g.path, patched, g.mode)
 }
 
 func writeFileAtomic(path string, body []byte, mode os.FileMode) error {

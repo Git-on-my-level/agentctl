@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
+	"github.com/Git-on-my-level/agentctl/internal/store"
 )
 
 // A Claude Code cloud session has no status command: the only external
@@ -154,17 +156,25 @@ type remoteCommit struct {
 }
 
 // inspectRemoteCommit reads one tip's message from a throwaway bare
-// repository: git init --bare, a shallow fetch of that tip from the origin's
-// URL, then git log. The caller's checkout, refs and FETCH_HEAD are never
-// written; the scratch directory is removed before returning.
+// repository: git init --bare, configure origin (and any local core.sshCommand)
+// in the scratch repo's 0600 config file so credential-bearing URLs never
+// appear in process argv, then shallow-fetch by remote name and read git log.
+// The caller's checkout, refs and FETCH_HEAD are never written; the scratch
+// directory is removed before returning.
 func inspectRemoteCommit(ctx context.Context, cwd, ref, sha string) (remoteCommit, error) {
 	url, err := runWatchGit(ctx, cwd, 64<<10, "-C", cwd, "--no-optional-locks", "remote", "get-url", "origin")
 	if err != nil {
 		return remoteCommit{}, err
 	}
 	origin := strings.TrimSpace(string(url))
-	if origin == "" || strings.HasPrefix(origin, "-") {
+	if origin == "" || strings.HasPrefix(origin, "-") || strings.ContainsAny(origin, "\r\n") {
 		return remoteCommit{}, errors.New("origin has no usable URL")
+	}
+	sshCommand := ""
+	if raw, sshErr := runWatchGit(ctx, cwd, 64<<10, "-C", cwd, "--no-optional-locks", "config", "--get", "core.sshCommand"); sshErr == nil {
+		if trimmed := strings.TrimSpace(string(raw)); trimmed != "" && !strings.ContainsAny(trimmed, "\r\n") {
+			sshCommand = trimmed
+		}
 	}
 	scratch, err := os.MkdirTemp("", "agentctl-watch-")
 	if err != nil {
@@ -174,12 +184,16 @@ func inspectRemoteCommit(ctx context.Context, cwd, ref, sha string) (remoteCommi
 	if _, err := runWatchGit(ctx, scratch, 64<<10, "init", "--bare", "--quiet", scratch); err != nil {
 		return remoteCommit{}, err
 	}
+	if err := writeScratchWatchRemoteConfig(filepath.Join(scratch, "config"), origin, sshCommand); err != nil {
+		return remoteCommit{}, err
+	}
 	// Fetch from the checkout's directory so a relative origin path resolves
-	// as it does for the checkout; --git-dir keeps every write in scratch.
+	// as it does for the checkout; --git-dir keeps every write in scratch,
+	// and fetching by remote name keeps any URL credentials out of argv.
 	fetched := false
 	depth := fmt.Sprintf("--depth=%d", watchHistoryDepth)
 	for _, want := range []string{sha, ref} {
-		if _, err := runWatchGit(ctx, cwd, 64<<10, "--git-dir", scratch, "fetch", "--quiet", "--no-tags", depth, origin, want); err == nil {
+		if _, err := runWatchGit(ctx, cwd, 64<<10, "--git-dir", scratch, "fetch", "--quiet", "--no-tags", depth, "origin", want); err == nil {
 			fetched = true
 			break
 		}
@@ -214,17 +228,62 @@ func inspectRemoteCommit(ctx context.Context, cwd, ref, sha string) (remoteCommi
 	return commit, nil
 }
 
+// writeScratchWatchRemoteConfig appends the origin URL (and optional local
+// core.sshCommand) into the throwaway bare repo's 0600 config file so no
+// credential-bearing URL ever passes through process argv.
+func writeScratchWatchRemoteConfig(configPath, origin, sshCommand string) error {
+	existing, err := os.ReadFile(configPath)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	buf.Write(existing)
+	if len(existing) > 0 && existing[len(existing)-1] != '\n' {
+		buf.WriteByte('\n')
+	}
+	if sshCommand != "" {
+		buf.WriteString("[core]\n\tsshCommand = ")
+		buf.WriteString(gitConfigEscape(sshCommand))
+		buf.WriteByte('\n')
+	}
+	buf.WriteString("[remote \"origin\"]\n\turl = ")
+	buf.WriteString(gitConfigEscape(origin))
+	buf.WriteByte('\n')
+	return os.WriteFile(configPath, buf.Bytes(), 0o600)
+}
+
+func gitConfigEscape(value string) string {
+	escaped := strings.ReplaceAll(value, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+	return `"` + escaped + `"`
+}
+
 var trailerValue = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
-// parseAgentctlTrailers reads the subject and the last Agentctl-Run and
-// Agentctl-Status trailers of a commit message.
+// parseAgentctlTrailers reads the subject and the Agentctl-Run / Agentctl-Status
+// trailers from the trailing trailer paragraph only, so body prose mentioning
+// "Agentctl-Status: done" cannot falsely terminate a watch.
 func parseAgentctlTrailers(message string) remoteCommit {
 	var commit remoteCommit
-	for _, line := range strings.Split(message, "\n") {
-		line = strings.TrimSpace(line)
-		if commit.Subject == "" && line != "" {
-			commit.Subject = boundedText(line, 200)
+	lines := strings.Split(strings.ReplaceAll(message, "\r\n", "\n"), "\n")
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" {
+			commit.Subject = boundedText(trimmed, 200)
+			break
 		}
+	}
+	// Trim trailing blank lines, then scan only the final paragraph.
+	end := len(lines)
+	for end > 0 && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	start := end
+	for start > 0 && strings.TrimSpace(lines[start-1]) != "" {
+		start--
+	}
+	for _, line := range lines[start:end] {
+		line = strings.TrimSpace(line)
 		key, value, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
@@ -360,6 +419,26 @@ func (w *remoteWatcher) poll(ctx context.Context, result *remoteWatchResult) (*r
 		}
 		return w.event(watchFirstPush, w.commits[w.matchedSHA]), nil
 	}
+	// If we previously correlated only by single-branch inference, keep checking
+	// other changed refs so a later push carrying the exact Agentctl-Run trailer
+	// upgrades correlation instead of staying stuck on an unrelated untagged ref.
+	if result.Correlation == correlationInferredSingle && w.tag != "" {
+		var changed []string
+		for ref, sha := range refs {
+			if ref != w.matchedRef && w.baseline[ref] != sha {
+				changed = append(changed, ref)
+			}
+		}
+		sort.Strings(changed)
+		for _, ref := range changed {
+			commit, inspected := w.commit(ctx, ref, refs[ref])
+			if inspected && commit.Runs[w.tag] {
+				w.matchedRef, w.matchedSHA = ref, refs[ref]
+				result.Correlation = correlationTrailer
+				return w.event(watchFirstPush, commit), nil
+			}
+		}
+	}
 	sha, ok := refs[w.matchedRef]
 	if !ok || sha == w.matchedSHA {
 		return nil, nil
@@ -432,7 +511,7 @@ func (w *remoteWatcher) watchRemote(ctx context.Context, opts remoteWatchOptions
 			case "first-push":
 				return nil
 			case "update":
-				if terminal || event.CommitSHA != w.initialSHA {
+				if event.CommitSHA != w.initialSHA {
 					return nil
 				}
 			default:
@@ -554,6 +633,11 @@ func (a *app) awaitWatchRemote(ctx context.Context, renderer output.Renderer, c 
 	}
 	if err := renderer.Success(output.Success{Result: result, NextActions: actions, Lines: []output.Line{{Lead: execution.ID.String(), Fields: fields}}}); err != nil {
 		return a.fail(renderer, output.Wrap(output.CodeInternal, "write remote watch", false, err))
+	}
+	if result.WatchState == watchDone || result.WatchState == watchBlocked {
+		if problem := a.acknowledgeRecoveredExecution(ctx, c, execution, execution.ID, store.AcknowledgementAwait); problem != nil {
+			_, _ = fmt.Fprintln(a.stderr, "agentctl: terminal state delivered but acknowledgement failed:", problem)
+		}
 	}
 	return 0
 }

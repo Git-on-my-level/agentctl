@@ -164,6 +164,7 @@ func schemaCatalog() []map[string]any {
 		{"name": "anx-requeue-result", "version": 1, "file": "schemas/anx-requeue-result.schema.json"},
 		{"name": "adapter-manifest", "version": 1, "file": "schemas/adapter-manifest.schema.json"},
 		{"name": "await-any-result", "version": 1, "file": "schemas/await-any-result.schema.json"},
+		{"name": "await-watch-remote-result", "version": 1, "file": "schemas/await-watch-remote-result.schema.json"},
 		{"name": "callback-envelope", "version": 1, "file": "schemas/callback-envelope.schema.json"},
 		{"name": "config-bundle", "version": 1, "file": "schemas/config-bundle.schema.json"},
 		{"name": "context-result", "version": 1, "file": "schemas/context-result.schema.json"},
