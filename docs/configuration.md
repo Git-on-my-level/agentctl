@@ -92,6 +92,16 @@ executable or an absent model or effort is `unavailable`, which exits with
 `dependency_unavailable` and the report at `error.details.report`. See
 [live-catalog-report](../schemas/live-catalog-report.schema.json).
 
+`config doctor --live` also adds `cloud_auth`: it asks each configured
+`claude-cloud` and `codex-cloud` launcher, standalone or as a pool
+candidate, whether its cloud login is signed in, expiring within 7 days or
+needs sign-in, and names each launcher's own refresh command and guardrail.
+A pool with every candidate signed out, or a signed-out standalone adapter
+with no healthy pool, exits `dependency_unavailable`; otherwise a signed-out,
+expiring or unverifiable account is a warning. Plain `config doctor` starts
+no such probe. See [Cloud login readiness](adapters.md#cloud-login-readiness)
+and [cloud-auth-report](../schemas/cloud-auth-report.schema.json).
+
 `agent_preferences` is ordered, portable guidance for callers and delegated
 agents. Its only supported mode is `advisory`; agentctl does not invent a second
 preference document or silently remap argv onto a different adapter or model.

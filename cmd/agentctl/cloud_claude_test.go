@@ -44,7 +44,7 @@ type claudeCloudFixture struct {
 func claudeCloudScript(account, ran, prompts string) string {
 	return `#!/bin/sh
 if [ "$1" = '--version' ]; then echo 9.9.9; exit 0; fi
-for last; do :; done
+` + cloudAuthStatusScript + `for last; do :; done
 printf '%s' "$last" > '` + prompts + `'
 case " $* " in
 *" -p "*)

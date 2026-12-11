@@ -79,6 +79,7 @@ func TestSchemaListPublishesEverySchemaArtifact(t *testing.T) {
 		"reconcile-plan":            "schemas/reconcile-plan.schema.json",
 		"launch-recipe-report":      "schemas/launch-recipe-report.schema.json",
 		"live-catalog-report":       "schemas/live-catalog-report.schema.json",
+		"cloud-auth-report":         "schemas/cloud-auth-report.schema.json",
 		"inbox-result":              "schemas/inbox-result.schema.json",
 		"knowledge-source":          "schemas/knowledge-source.schema.json",
 		"outcome":                   "schemas/outcome.schema.json",

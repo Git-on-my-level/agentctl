@@ -21,8 +21,12 @@ type Stderr struct {
 const CodexCapacityMessage = "Selected model is at capacity. Please try a different model."
 
 func IsCodexCapacity(message string) bool { return strings.TrimSpace(message) == CodexCapacityMessage }
+
+// AuthenticationRequired reports a fixed sign-in phrase, including the
+// expired or revoked cloud login phrases Codex and Claude Code print.
 func AuthenticationRequired(message string) bool {
-	return containsAny(strings.ToLower(message), "authentication required", "authentication failed", "auth required", "auth failed", "not authenticated", "unauthorized", "login required", "please login", "please log in", "sign in", "invalid refresh token", "oauthrefreshfailureerror")
+	return containsAny(strings.ToLower(message), "authentication required", "authentication failed", "auth required", "auth failed", "not authenticated", "unauthorized", "login required", "please login", "please log in", "sign in", "invalid refresh token", "oauthrefreshfailureerror",
+		"not logged in", "no login in", "token expired", "session expired", "re-authenticate", "refresh_token_reused", "401 unauthorized", "oauth token")
 }
 
 var hashPattern = regexp.MustCompile(`^sha256:[a-f0-9]{24}$`)

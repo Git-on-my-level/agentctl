@@ -896,7 +896,8 @@ for `Created cloud session` and
 `View: https://claude.ai/code/session_...`. It then closes the terminal;
 the remote session keeps running. The launcher's own exit status after the
 hang-up does not decide the outcome. Failures are typed:
-`claude_cloud_auth_required` (no stored claude.ai login for the account),
+`claude_cloud_auth_required` (no stored claude.ai login for the account;
+see [Cloud login readiness](#cloud-login-readiness)),
 `claude_cloud_env_invalid`, `claude_cloud_pty_timeout` and
 `cloud_receipt_missing`. Terminal text is never stored: it can echo the
 prompt.
@@ -973,3 +974,85 @@ clean local checkout). `agentctl continue` reuses the frozen launcher,
 so a pooled session stays on its account, and records the follow-up as a
 new execution in the same lineage with its own receipt. Steering is
 unavailable: no route to interrupt a running remote turn is verified.
+
+### Cloud login readiness
+
+`claude-cloud` needs a stored claude.ai login in the launcher's config
+directory, and `codex-cloud` a ChatGPT login in its Codex home. agentctl
+never reads either credential store; it asks the launcher itself, with no
+stdin, a 5 second bound and 64 KiB of output kept per stream:
+
+| Harness | Probe | Signed in when |
+| --- | --- | --- |
+| `claude-cloud` | `<launcher> auth status --json`; only `loggedIn`, `authMethod`, `storedClaudeAiLogin` and `loginExpiresAt` are read | `loggedIn` is true and `authMethod` is `claude.ai` or `storedClaudeAiLogin` is true. `authMethod: "oauth_token"` (a `CLAUDE_CODE_OAUTH_TOKEN` launcher) is refused: `claude --cloud` needs the stored login. A `loginExpiresAt` at or before now is `expired`; within 7 days, `expiring_soon`. Exit 78 without JSON is `logged_out`. |
+| `codex-cloud` | `<launcher> login status` (stdout and stderr) | Exit 0 naming ChatGPT. An API-key login is `wrong_auth_method_api_key`; exit 78, `Not logged in` or another sign-in phrase is `logged_out`. |
+
+Each check is `ok`, `expiring_soon`, `auth_required` or `unverified`
+(`executable_not_found` or `probe_failed`: output a future CLI changed).
+The result holds fixed words and an expiry time only: no token, e-mail or
+organization ID reaches output or the journal.
+
+**Launch preflight.** `delegate` and `continue` probe the chosen launcher
+(`native.argv[0]`, after pool selection) just before a real launch;
+`--plan` never does, so plans stay offline. `auth_required` refuses the
+launch before anything is journaled or started, and never fails over to
+another pool account: the command exits 7 (`authentication_required`)
+with `diagnostic_code` `claude_cloud_auth_required` or
+`codex_cloud_auth_required` and details `harness`, `account`,
+`executable`, `auth_state`, `reason`, `auth_method`, `expires_at`,
+`refresh_command`, `refresh_argv`, `guardrail` and `isolated_target`,
+plus a next action running `refresh_argv` (side effect
+`external_side_effect`, precondition "interactive sign-in by the account
+owner"). `expiring_soon` launches with a `cloud_auth_expiring_soon`
+warning and `unverified` with `cloud_auth_unverified`; a real auth failure
+is still caught at runtime.
+
+**Runtime.** A Codex Cloud `error` or `turn.failed` event with a sign-in
+phrase (expired or revoked token, `refresh_token_reused`, `401
+Unauthorized`, ...) fails with `codex_cloud_auth_required`, even before
+`thread.started`; so does a `cloud_receipt_missing` or `cloud_turn_failed`
+run whose stderr names a sign-in problem or that exits 78. Claude Cloud's
+PTY and follow-up failures do the same with `claude_cloud_auth_required`.
+The result carries the same refresh fields, and local `delegate --wait` and
+`continue --wait` attach them and the next action to the
+`execution_failed` error (`failure.code` keeps the auth code; remote SSH
+preflight auth errors wrap their next action in `ssh -t -- <destination>`,
+while remote `--wait` preserves `failure.code` without local launcher argv).
+
+**Refresh guidance** is scoped to the launcher's own account; agentctl
+never runs it:
+
+| Launcher | `refresh_command` | Updates |
+| --- | --- | --- |
+| `claude-<acct>-cloud` | `claude-<acct>-cloud auth login --claudeai` | the stored claude.ai login in `~/.claude-<acct>` only; `~/.claude` and the long-lived hostctl OAuth token (`claude-<acct>-oauth-token`) are untouched |
+| `claude-<acct>` (a local launcher wired to `claude-cloud`) | `claude-<acct>-cloud auth login --claudeai` when that launcher exists, else `env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN CLAUDE_CONFIG_DIR=~/.claude-<acct> claude auth login --claudeai` | `~/.claude-<acct>`; the guardrail says to point `claude-cloud` at `claude-<acct>-cloud`, because `claude-<acct>` injects `CLAUDE_CODE_OAUTH_TOKEN`, which `claude --cloud` refuses |
+| `claude` or a custom launcher | `<launcher> auth login --claudeai` | the active `CLAUDE_CONFIG_DIR` (`~/.claude` when unset) |
+| `codex-<acct>` | `codex-<acct>-login` when it sits next to the launcher (or on `PATH` for a bare name), else `codex-<acct> login --device-auth` with `CODEX_HOME=~/.codex-<acct>` | `~/.codex-<acct>/auth.json` on this host only |
+| `codex` or a custom launcher | `<launcher> login --device-auth` | `~/.codex/auth.json` (or `$CODEX_HOME`) on this host only |
+
+Every `guardrail` names what not to run instead: bare `claude auth login`
+(overwrites `~/.claude`), `claude-<acct>-login` or `claude setup-token`
+(they rotate the long-lived local OAuth token, not the cloud login), and
+bare `codex login` (overwrites `~/.codex/auth.json`). Never copy
+`auth.json` across Codex homes or hosts: copies share one refresh token
+and revoke each other.
+
+**Doctor.** Plain `config doctor` starts no cloud probe. `config doctor
+--live` adds `cloud_auth`
+([schema](../schemas/cloud-auth-report.schema.json)): one entry per
+standalone `claude-cloud`/`codex-cloud` adapter (configured in `adapters`
+or named by `agent_preferences`) and per cloud pool candidate, with
+`scope`, `pool`, `account`, `executable`, `status`, `reason`,
+`auth_method`, `expires_at` and the refresh fields; each distinct
+launcher is probed once. `status` is `ok` when every entry is `ok`.
+It is `unavailable` when a cloud-only pool's candidates are all
+`auth_required` (mixed pools that also have non-cloud candidates stay
+`degraded`), or a standalone cloud adapter is `auth_required` and no
+pool of its harness has an `ok` or `expiring_soon` candidate; the command
+then exits 6 (`dependency_unavailable`, `diagnostic_code:
+"cloud_auth_unavailable"`) with the report at `error.details.report` and
+one refresh next action per signed-out launcher. Otherwise any other
+entry makes it `degraded`: exit 0 with `cloud_auth_account_required`,
+`cloud_auth_expiring_soon` or `cloud_auth_unverified` warnings carrying
+each account's `refresh_command` and `guardrail`. Text output adds
+`config.cloud_auth` and one `config.cloud_auth_check` line per entry.

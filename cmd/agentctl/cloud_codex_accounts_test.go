@@ -31,7 +31,7 @@ type cloudAccountsFixture struct {
 func codexCloudAccountScript(account, ran string) string {
 	return `#!/bin/sh
 if [ "$1" = '--version' ]; then echo 0.177.1; exit 0; fi
-prompt=$(cat)
+` + cloudAuthStatusScript + `prompt=$(cat)
 [ -n "$prompt" ] || exit 9
 echo "` + account + ` $*" >> '` + ran + `'
 if [ "$2" = resume ]; then

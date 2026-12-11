@@ -9,6 +9,8 @@ import (
 	"io"
 	"regexp"
 	"strings"
+
+	"github.com/Git-on-my-level/agentctl/internal/diagnostic"
 )
 
 // Codex 0.175 removed `codex cloud exec`. `codex exec --cloud --json` streams
@@ -135,6 +137,16 @@ func (p cloudReceiptParser) parseStream(stream cloudStream) parsedObservation {
 			message, _ := codexErrorParts(event.Error)
 			completed, failure = false, firstNonEmpty(message, strings.TrimSpace(event.Message), "cloud turn failed")
 		}
+	}
+	if failure != "" && diagnostic.AuthenticationRequired(failure) {
+		// An expired or revoked login fails before or during the turn,
+		// often before thread.started. The launcher's scoped sign-in
+		// command joins the result when the process finishes.
+		if id != "" {
+			data["session_id"] = id
+		}
+		data["diagnostic_code"] = CodexCloudAuthRequired
+		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: "codex-cloud needs a fresh ChatGPT login for this launcher's account", Data: data}
 	}
 	if id == "" {
 		data["diagnostic_code"] = "cloud_receipt_missing"

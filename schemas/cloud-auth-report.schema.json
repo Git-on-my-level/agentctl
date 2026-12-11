@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentctl:schema:cloud-auth-report:v1",
+  "x-agentctl-docs": "../docs/adapters.md",
+  "title": "agentctl cloud login readiness report v1",
+  "description": "The cloud_auth member of config doctor --live: one entry per configured claude-cloud or codex-cloud adapter and cloud pool candidate. Probes run `<launcher> auth status --json` or `<launcher> login status` once per distinct launcher; no credential file is read and no token, e-mail or organization ID is kept. Status unavailable (a cloud pool with every candidate auth_required, or a standalone cloud adapter auth_required with no healthy pool for its harness) fails the command with dependency_unavailable, diagnostic_code cloud_auth_unavailable and the doctor report at error.details.report. Status degraded exits 0 with cloud_auth_account_required, cloud_auth_expiring_soon or cloud_auth_unverified warnings.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "checked_at", "targets"],
+  "properties": {
+    "status": {"enum": ["ok", "degraded", "unavailable"]},
+    "checked_at": {"type": "string", "format": "date-time"},
+    "targets": {"type": "array", "items": {"$ref": "#/$defs/target"}},
+    "unavailable_pools": {"type": "array", "items": {"type": "string"}},
+    "unavailable_adapters": {"type": "array", "items": {"enum": ["claude-cloud", "codex-cloud"]}}
+  },
+  "$defs": {
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["harness", "scope", "executable", "status", "refresh_command", "refresh_argv", "guardrail"],
+      "properties": {
+        "harness": {"enum": ["claude-cloud", "codex-cloud"]},
+        "scope": {"enum": ["adapter", "pool"]},
+        "pool": {"type": "string"},
+        "account": {"type": "string"},
+        "executable": {"type": "string"},
+        "status": {"enum": ["ok", "expiring_soon", "auth_required", "unverified"]},
+        "reason": {"enum": ["logged_out", "wrong_auth_method", "wrong_auth_method_oauth_token", "wrong_auth_method_api_key", "expired", "expiring_soon", "executable_not_found", "probe_failed"]},
+        "auth_method": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,32}$"},
+        "expires_at": {"type": "string", "format": "date-time"},
+        "refresh_command": {"type": "string", "minLength": 1, "description": "Launcher-scoped interactive sign-in for the account owner; agentctl never runs it."},
+        "refresh_argv": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "guardrail": {"type": "string", "minLength": 1, "description": "Which login the command updates and which commands must not be used instead (bare claude auth login, claude-<N>-login, claude setup-token, bare codex login, copying auth.json)."},
+        "isolated_target": {"type": "string"}
+      },
+      "if": {"properties": {"scope": {"const": "pool"}}},
+      "then": {"required": ["pool"]}
+    }
+  }
+}

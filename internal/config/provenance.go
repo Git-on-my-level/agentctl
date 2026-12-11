@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Git-on-my-level/agentctl/internal/cloudauth"
 	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
 	"github.com/Git-on-my-level/agentctl/internal/nativecatalog"
 )
@@ -54,6 +55,8 @@ type ProvenanceReport struct {
 	Source           *SourceStatus                   `json:"source,omitempty"`
 	LaunchRecipes    LaunchRecipeReport              `json:"launch_recipes"`
 	LiveCatalog      *nativecatalog.Report           `json:"live_catalog,omitempty"`
+	// CloudAuth is set only by config doctor --live.
+	CloudAuth *cloudauth.Report `json:"cloud_auth,omitempty"`
 }
 
 // ProvenanceOptions injects deterministic local functions for tests and

@@ -2537,6 +2537,7 @@ const (
 	failureMessageOpenCodeRateLimit = "Provider rate limit (HTTP 429): retry later; switching models is not required."
 	failureMessageTrust             = "workspace trust required"
 	failureMessageAuth              = "authentication required"
+	failureMessageCloudAuth         = "cloud launcher login is missing, expired or revoked; sign in with the launcher-scoped refresh command"
 	failureMessageApproval          = "approval required"
 	failureMessageQuota             = "quota or rate limit exceeded"
 	failureMessageUnextracted       = "native process exited cleanly without an explicit structured terminal result"
@@ -2580,6 +2581,8 @@ func allowlistedFailureMessage(failure model.OutcomeFailure) string {
 		return failureMessageTrust
 	case "authentication_required":
 		return failureMessageAuth
+	case adapter.ClaudeCloudAuthRequired, adapter.CodexCloudAuthRequired:
+		return failureMessageCloudAuth
 	case "approval_required":
 		return failureMessageApproval
 	case "quota_exceeded":
@@ -2688,6 +2691,9 @@ func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, provid
 		return diagnosticCode, "timeout", "", true
 	case "macos_login_keychain_locked":
 		return diagnosticCode, "authentication", "", true
+	case adapter.ClaudeCloudAuthRequired, adapter.CodexCloudAuthRequired:
+		// Only the account owner's interactive sign-in clears it.
+		return diagnosticCode, "authentication", "", false
 	case "zcode_read_only_unavailable", "zcode_read_only_project_config_present", "zcode_read_only_dotenv_present", "zcode_read_only_slot_held":
 		return diagnosticCode, "configuration", "", false
 	}

@@ -659,6 +659,13 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		return writeCursorCloudHandoff(renderer, *binding, *cloud, prompt, opts)
 	}
 	if !opts.plan {
+		// Plans stay offline; a real launch checks the chosen launcher's
+		// cloud login first and never fails over to another account.
+		warnings, problem := a.cloudAuthPreflight(ctx, selected.Harness, cwd, binding)
+		if problem != nil {
+			return recoverAdmission(problem)
+		}
+		renderer = renderer.WithWarnings(warnings...)
 		defer a.resumePendingUpdate(c)
 		renderer = a.startAutomaticMaintenance(ctx, renderer, c)
 		if selected.Harness == "claude-cloud" && cloud != nil {
@@ -1026,6 +1033,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 		case model.StateFailed:
 			problem := delegateExecutionError(output.CodeExecutionFailed, "delegated execution failed", execution)
 			a.attachNativeFailure(ctx, c, physical, problem)
+			withCloudAuthFailureGuidance(problem, execution)
 			return problem
 		case model.StateCancelled:
 			return delegateExecutionError(output.CodeExecutionCancelled, "delegated execution was cancelled", execution)
