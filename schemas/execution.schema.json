@@ -199,10 +199,10 @@
     "cloud_receipt": {
       "type": "object", "additionalProperties": false, "required": ["session_id"],
       "properties": {
-        "session_id": {"type": "string", "pattern": "^(task|session|cse)_[A-Za-z0-9_-]{1,200}$"},
+        "session_id": {"type": "string", "pattern": "^(?:(?:task|session|cse)_[A-Za-z0-9_-]{1,200}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$", "description": "Legacy cloud task ID, or the Codex Cloud thread UUID from codex exec --cloud."},
         "session_url": {"type": "string", "format": "uri"}
       },
-      "description": "Acknowledgement from the cloud launch CLI. Execution completion describes the local submission."
+      "description": "Receipt from the cloud launch CLI. For codex exec --cloud, execution completion describes the cloud turn's outcome; for legacy receipts, the local submission."
     },
     "delegation": {
       "type": "object",

@@ -126,7 +126,7 @@
       "required": ["environment"],
       "properties": {
         "executable": {"type": "string", "minLength": 1},
-        "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$"}
+        "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$"}
       }
     },
     "adapter": {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
+	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
 	"github.com/Git-on-my-level/agentctl/internal/store"
 )
@@ -386,5 +387,15 @@ func TestConfigSetProfileCodexCloudEnvironmentPreservesProfile(t *testing.T) {
 	}
 	if got.Capacity == nil || len(got.Capacity.Pools["local"].Candidates) != 1 {
 		t.Fatalf("capacity lost: %+v", got.Capacity)
+	}
+}
+
+func TestCodexCloudActionsSkipLegacyTaskReceipts(t *testing.T) {
+	binding := &model.DelegationBinding{Resolved: model.DelegationTarget{Harness: "codex-cloud"}, NativePlan: &model.DelegationNativePlan{Argv: []string{"codex", "exec", "--cloud"}}}
+	if actions := cloudActions(binding, &model.CloudReceipt{SessionID: "task_e_fixture"}); actions != nil {
+		t.Fatalf("legacy task receipt got thread actions: %+v", actions)
+	}
+	if actions := cloudActions(binding, &model.CloudReceipt{SessionID: codexCloudThread}); len(actions) != 2 {
+		t.Fatalf("thread receipt actions: %+v", actions)
 	}
 }

@@ -12,8 +12,10 @@ func SupportsCloudEnvironment(harness string) bool {
 	return harness == "codex-cloud"
 }
 
+// ValidCloudEnvironment rejects ccarenv_ IDs: they name a task's runtime
+// instance, and thread/start refuses them with gRPC INVALID_ARGUMENT.
 func ValidCloudEnvironment(environment string) bool {
-	return cloudEnvironmentPattern.MatchString(environment)
+	return cloudEnvironmentPattern.MatchString(environment) && !strings.HasPrefix(environment, "ccarenv_")
 }
 
 // ValidCloudBranch accepts Git branch names that can be passed as option values.

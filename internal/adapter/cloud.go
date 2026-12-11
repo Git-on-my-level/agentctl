@@ -52,13 +52,15 @@ type cloudReceiptParser struct{ id *regexp.Regexp }
 
 func (p cloudReceiptParser) Name() string { return "cloud-receipt" }
 
+// IsCodexCloudThreadID reports whether id is a Codex Cloud thread ID from
+// `codex exec --cloud`, as opposed to a legacy `codex cloud exec` task ID.
+func IsCodexCloudThreadID(id string) bool { return codexCloudThreadID.MatchString(id) }
+
 type cloudEvent struct {
 	Type     string `json:"type"`
 	ThreadID string `json:"thread_id"`
 	Message  string `json:"message"`
-	Error    *struct {
-		Message string `json:"message"`
-	} `json:"error"`
+	Error    any    `json:"error"`
 }
 
 // Parse reads the retained lifecycle lines of one `codex exec --cloud --json`
@@ -80,16 +82,12 @@ func (p cloudReceiptParser) Parse(document []byte, stderr bool) parsedObservatio
 			if id == "" && p.id.MatchString(event.ThreadID) {
 				id = event.ThreadID
 			}
+		// The last lifecycle outcome wins: a retried error can precede turn.completed.
 		case "turn.completed":
-			completed = true
-		case "turn.failed":
-			if event.Error != nil {
-				failure = firstNonEmpty(event.Error.Message, "cloud turn failed")
-			} else {
-				failure = "cloud turn failed"
-			}
-		case "error":
-			failure = firstNonEmpty(event.Message, "cloud turn failed")
+			completed, failure = true, ""
+		case "turn.failed", "error":
+			message, _ := codexErrorParts(event.Error)
+			completed, failure = false, firstNonEmpty(message, strings.TrimSpace(event.Message), "cloud turn failed")
 		}
 	}
 	if id == "" {

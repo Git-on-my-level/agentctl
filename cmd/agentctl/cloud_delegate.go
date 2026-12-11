@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
@@ -145,6 +146,10 @@ func cloudActions(binding *model.DelegationBinding, receipt *model.CloudReceipt)
 	}
 	id := "<thread-id>"
 	if receipt != nil {
+		// A legacy `codex cloud exec` task ID names no thread these commands can open.
+		if !adapter.IsCodexCloudThreadID(receipt.SessionID) {
+			return nil
+		}
 		id = receipt.SessionID
 	}
 	exe := binding.NativePlan.Argv[0]

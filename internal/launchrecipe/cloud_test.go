@@ -25,6 +25,7 @@ func TestCloudLaunchRecipes(t *testing.T) {
 		{Harness: "codex-cloud", Model: "x", Environment: "env", Branch: "../main"},
 		{Harness: "codex-cloud", Model: "x", Environment: "env", Branch: "review/one"},
 		{Harness: "codex-cloud", Model: "x", Environment: "~env"},
+		{Harness: "codex-cloud", Model: "x", Environment: "ccarenv_0324feaeb2ec8191b416637bb88d72fe"},
 		{Harness: "codex-cloud", Model: "x", Environment: "env", Effort: "high"},
 		{Harness: "cursor-cloud", Model: "x", Executable: "/bin/echo"},
 		{Harness: "cursor-cloud", Model: "x", Environment: "env"},

@@ -12,6 +12,7 @@ func TestCloudAdapterConfiguration(t *testing.T) {
 		{"codex-cloud", "/bin/codex-private", "", false},
 		{"codex-cloud", "/bin/codex-private", "env", true},
 		{"codex-cloud", "", "-option", false},
+		{"codex-cloud", "", "ccarenv_b64_Y2NhcmVudl8wMzI0ZmVhZWIyZWM4MTkxYjQxNjYzN2JiODhkNzJmZQ", false},
 		{"codex", "/bin/codex", "env", false},
 		{"cursor-cloud", "/bin/cursor", "", false},
 	} {

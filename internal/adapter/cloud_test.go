@@ -2,8 +2,10 @@ package adapter
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +45,8 @@ func TestCloudLaunchReceiptUsesExitStatus(t *testing.T) {
 		{"nonzero exit", cloudJSONL(cloudStarted, cloudTurn, cloudCompleted), "4", cloudThreadFixture, ""},
 		{"turn failed", cloudJSONL(cloudStarted, cloudTurn, `{"type":"turn.failed","error":{"message":"cloud said no"}}`), "0", cloudThreadFixture, "cloud_turn_failed"},
 		{"turn incomplete", cloudJSONL(cloudStarted, cloudTurn), "0", cloudThreadFixture, "cloud_turn_incomplete"},
+		{"retried error then completed", cloudJSONL(cloudStarted, cloudTurn, `{"type":"error","message":"reconnecting"}`, cloudCompleted), "0", cloudThreadFixture, ""},
+		{"string error payload", cloudJSONL(cloudStarted, cloudTurn, `{"type":"turn.failed","error":"quota exhausted"}`), "0", cloudThreadFixture, "cloud_turn_failed"},
 		{"no thread", "Error: thread/start failed: gRPC failed", "1", "", "cloud_receipt_missing"},
 		{"malformed thread", `{"type":"thread.started","thread_id":"--option"}` + "\n" + cloudCompleted, "0", "", "cloud_receipt_missing"},
 	} {
@@ -113,5 +117,39 @@ func TestCloudResultWaitsForLauncherExitAfterStdoutCloses(t *testing.T) {
 	}
 	if got, err := a.Result(ctx, req); err != nil || got.State != StateCancelled || got.Success || got.Data["session_id"] != cloudThreadFixture {
 		t.Fatalf("result after cancellation: %+v, %v", got, err)
+	}
+}
+
+// The receipt schema must accept every ID the parser records.
+func TestCloudReceiptSchemaAcceptsThreadIDs(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "schemas", "execution.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties struct {
+			CloudReceipt struct {
+				Properties struct {
+					SessionID struct {
+						Pattern string `json:"pattern"`
+					} `json:"session_id"`
+				} `json:"properties"`
+			} `json:"cloud_receipt"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(data, &schema); err != nil {
+		t.Fatal(err)
+	}
+	pattern, err := regexp.Compile(schema.Properties.CloudReceipt.Properties.SessionID.Pattern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{cloudThreadFixture, "task_e_fixture"} {
+		if !pattern.MatchString(id) {
+			t.Errorf("receipt schema rejects %q", id)
+		}
+	}
+	if !IsCodexCloudThreadID(cloudThreadFixture) || IsCodexCloudThreadID("task_e_fixture") {
+		t.Fatal("thread ID classification changed")
 	}
 }
