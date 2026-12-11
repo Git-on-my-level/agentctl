@@ -78,6 +78,7 @@ func DefaultRegistry() *Registry {
 	registerSingleton([]string{"devin"}, adapter.NewDevin())
 	registerSingleton([]string{"devin-cloud"}, adapter.NewDevinCloud())
 	registerSingleton([]string{"codex-cloud"}, adapter.NewCodexCloud())
+	registerSingleton([]string{"claude-cloud"}, adapter.NewClaudeCloud())
 	registerSingleton([]string{"generic", "generic-process"}, adapter.NewGenericProcess())
 	_ = r.Register("multica", func(spec AdapterSpec) (adapter.Adapter, error) {
 		if err := spec.Validate(); err != nil {

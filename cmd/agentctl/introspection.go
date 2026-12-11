@@ -56,7 +56,7 @@ func (a *app) capabilitiesCommand(ctx context.Context, renderer output.Renderer,
 	if probe && (name != "generic" && name != "generic-process" || executable != "") {
 		observation, err := value.Probe(ctx, adapter.ProbeRequest{Executable: executable, Profile: c.profile, Fresh: true})
 		if err != nil {
-			return mapAdapterError("adapter probe failed", err).WithDetail("adapter", name).WithDetail("known_adapters", []string{"antigravity", "codex", "cursor", "claude", "omp", "openclaw", "opencode", "hermes", "zcode", "devin", "devin-cloud", "codex-cloud", "generic-process", "multica"})
+			return mapAdapterError("adapter probe failed", err).WithDetail("adapter", name).WithDetail("known_adapters", []string{"antigravity", "codex", "cursor", "claude", "omp", "openclaw", "opencode", "hermes", "zcode", "devin", "devin-cloud", "codex-cloud", "claude-cloud", "generic-process", "multica"})
 		}
 		result["probe"] = observation
 		lines = append(lines, output.Line{Lead: "probe", Fields: []output.Field{{Name: "adapter", Value: manifest.Adapter}, {Name: "version", Value: observation.AdapterVersion}, {Name: "capabilities", Value: len(observation.Capabilities)}}})
@@ -135,6 +135,8 @@ func (a *app) adapterForIntrospection(name string, c common) (adapter.Adapter, *
 		return adapter.NewDevin(), nil
 	case "codex-cloud":
 		return adapter.NewCodexCloud(), nil
+	case "claude-cloud":
+		return adapter.NewClaudeCloud(), nil
 	case "devin-cloud":
 		return adapter.NewDevinCloud(), nil
 	case "multica":
@@ -152,7 +154,7 @@ func (a *app) adapterForIntrospection(name string, c common) (adapter.Adapter, *
 		m := profile.Multica
 		return adapter.NewMultica(adapter.MulticaConfig{Binary: m.Executable, Profile: m.Profile, Endpoint: m.ServerURL, Workspace: m.WorkspaceID}), nil
 	default:
-		return nil, output.NewError(output.CodeUsage, "unknown adapter", false).WithDetail("adapter", name).WithDetail("known_adapters", []string{"antigravity", "codex", "cursor", "claude", "omp", "openclaw", "opencode", "hermes", "zcode", "devin", "devin-cloud", "codex-cloud", "generic-process", "multica"})
+		return nil, output.NewError(output.CodeUsage, "unknown adapter", false).WithDetail("adapter", name).WithDetail("known_adapters", []string{"antigravity", "codex", "cursor", "claude", "omp", "openclaw", "opencode", "hermes", "zcode", "devin", "devin-cloud", "codex-cloud", "claude-cloud", "generic-process", "multica"})
 	}
 }
 
@@ -162,6 +164,7 @@ func schemaCatalog() []map[string]any {
 		{"name": "anx-requeue-result", "version": 1, "file": "schemas/anx-requeue-result.schema.json"},
 		{"name": "adapter-manifest", "version": 1, "file": "schemas/adapter-manifest.schema.json"},
 		{"name": "await-any-result", "version": 1, "file": "schemas/await-any-result.schema.json"},
+		{"name": "await-watch-remote-result", "version": 1, "file": "schemas/await-watch-remote-result.schema.json"},
 		{"name": "callback-envelope", "version": 1, "file": "schemas/callback-envelope.schema.json"},
 		{"name": "config-bundle", "version": 1, "file": "schemas/config-bundle.schema.json"},
 		{"name": "context-result", "version": 1, "file": "schemas/context-result.schema.json"},

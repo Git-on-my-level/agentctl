@@ -119,22 +119,67 @@ type CarryForwardResult struct {
 // records the repository and branch of the local checkout. codex-cloud records
 // the target repository when one was known, the saved environment that runs
 // it, the configured key that chose that environment, and the pool account.
+//
+// claude-cloud also records the handoff contract and its run tag, and, at
+// launch, the read-only baseline of the origin's claude/* branches that
+// `await --watch-remote` compares against.
 type CloudTarget struct {
 	Repo           string `json:"repo,omitempty"`
 	Branch         string `json:"branch,omitempty"`
 	EnvironmentID  string `json:"environment_id,omitempty"`
 	EnvironmentKey string `json:"environment_key,omitempty"`
 	Account        string `json:"account,omitempty"`
+	// HandoffContract is "default" or "none" for claude-cloud.
+	HandoffContract string `json:"handoff_contract,omitempty"`
+	// RunTag is the 8-hex-character Agentctl-Run trailer value of a
+	// claude-cloud launch, derived from the profile and request key.
+	RunTag string      `json:"run_tag,omitempty"`
+	Watch  *CloudWatch `json:"watch,omitempty"`
 }
 
-// CloudReceipt names the cloud session a launch created and, for codex-cloud,
-// the environment, repository and account it was resolved against.
+// Values for CloudReceipt.Collection.
+const (
+	// CloudCollectionAsyncSession marks a receipt for a submitted cloud
+	// session whose remote work continues after the local CLI exits. The
+	// execution's COMPLETED state describes the submission, never the
+	// remote coding job.
+	CloudCollectionAsyncSession = "async_cloud_session"
+)
+
+// Values for CloudWatch.BaselineStatus.
+const (
+	CloudWatchBaselineCaptured    = "captured"
+	CloudWatchBaselineUnavailable = "unavailable"
+)
+
+// CloudWatch is what `await --watch-remote` needs to recognize a cloud
+// session's pushes: the repository, the run tag its commits carry, and the
+// origin's claude/* branch tips at launch. It holds no credentials, remote
+// URLs or prompt text.
+type CloudWatch struct {
+	Repo   string `json:"repo,omitempty"`
+	RunTag string `json:"run_tag,omitempty"`
+	// BaselineStatus is "captured" or "unavailable" (offline, timed out, or
+	// too many refs); without a baseline only run-tag trailers correlate.
+	BaselineStatus string `json:"baseline_status"`
+	// BaselineRefs maps refs/heads/claude/* names to commit IDs at launch.
+	BaselineRefs map[string]string `json:"baseline_refs,omitempty"`
+}
+
+// CloudReceipt names the cloud session a launch created and, for codex-cloud
+// and claude-cloud, the environment, repository and account it was resolved
+// against.
 type CloudReceipt struct {
 	SessionID     string `json:"session_id"`
 	SessionURL    string `json:"session_url,omitempty"`
 	EnvironmentID string `json:"environment_id,omitempty"`
 	Repo          string `json:"repo,omitempty"`
 	Account       string `json:"account,omitempty"`
+	// Collection is "async_cloud_session" for claude-cloud: the receipt
+	// proves submission only.
+	Collection string      `json:"collection,omitempty"`
+	RunTag     string      `json:"run_tag,omitempty"`
+	Watch      *CloudWatch `json:"watch,omitempty"`
 }
 
 // DelegationNativePlan is private operational metadata retained with the admitted request.

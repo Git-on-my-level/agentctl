@@ -422,10 +422,10 @@ func TestConfigSetProfileCodexCloudEnvironmentPreservesProfile(t *testing.T) {
 
 func TestCodexCloudActionsSkipLegacyTaskReceipts(t *testing.T) {
 	binding := &model.DelegationBinding{Resolved: model.DelegationTarget{Harness: "codex-cloud"}, NativePlan: &model.DelegationNativePlan{Argv: []string{"codex", "exec", "--cloud"}}}
-	if actions := cloudActions(binding, &model.CloudReceipt{SessionID: "task_e_fixture"}); actions != nil {
+	if actions := cloudActions(binding, &model.CloudReceipt{SessionID: "task_e_fixture"}, ""); actions != nil {
 		t.Fatalf("legacy task receipt got thread actions: %+v", actions)
 	}
-	if actions := cloudActions(binding, &model.CloudReceipt{SessionID: codexCloudThread}); len(actions) != 1 {
+	if actions := cloudActions(binding, &model.CloudReceipt{SessionID: codexCloudThread}, ""); len(actions) != 1 {
 		t.Fatalf("thread receipt actions: %+v", actions)
 	}
 }

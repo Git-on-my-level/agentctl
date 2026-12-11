@@ -636,15 +636,30 @@ document the native cloud receipts and host handoff. For
 the cloud turn ends and the local CLI exits. `--content` and result
 assertions read that answer, the last `agent_message` of the turn. Send a
 follow-up turn with `agentctl continue`; it resumes the same cloud thread
-with the frozen launcher, so a pooled turn keeps its account. Only
-`cursor-cloud` returns `delegate_cloud_content_unavailable`.
+with the frozen launcher, so a pooled turn keeps its account.
+`cursor-cloud` and `claude-cloud` return `delegate_cloud_content_unavailable`.
+
+`claude-cloud` submits an asynchronous Claude Code cloud session from a
+checkout with a GitHub `origin` ([Claude Cloud](adapters.md#claude-cloud)).
+Its completed execution is a `cloud_receipt` with `collection:
+"async_cloud_session"`: proof of submission, never of finished remote work.
+Unless `selector.settings.handoff_contract` is `none`, the prompt gets a
+deterministic git handoff footer before launch; `--plan` shows
+`handoff_contract`, `run_tag` and `handoff_footer`. Watch the session's
+`claude/...` pushes with `agentctl await <id> --watch-remote`, send a
+follow-up turn with `agentctl continue`, and teleport its branch with the
+launcher's `--teleport <session_id>`. `selector.settings.handoff_contract`
+is a launch setting like `repo`: other harnesses refuse it with
+`delegate_handoff_contract_unavailable`, and it is stripped from the
+journaled selector.
 
 `selector.settings.repo` (`owner/repo` or a bare repository name) names the
 target repository that picks a saved environment; without it the GitHub
 `origin` of `--cwd` is used when present. `selector.settings.environment`
 names the environment directly. Both are launch settings: they are part of
 the request digest and the frozen launch plan but not of the journaled
-selector. Other harnesses refuse `selector.settings.repo`. A pool chooses among the cloud accounts with an environment for the
+selector. Other harnesses refuse `selector.settings.repo`; `claude-cloud`
+requires it to name the checkout's own GitHub repository. A pool chooses among the cloud accounts with an environment for the
 target repository, as described in
 [cloud delegation settings](configuration.md#cloud-delegation-settings).
 If nothing supplies an environment ID, preflight exits 2 with

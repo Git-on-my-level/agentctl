@@ -1268,11 +1268,14 @@ func (a *app) events(ctx context.Context, renderer output.Renderer, c common, ar
 
 func (a *app) await(ctx context.Context, renderer output.Renderer, c common, args []string) int {
 	if len(args) < 1 {
-		return a.fail(renderer, output.NewError(output.CodeUsage, "usage: agentctl await <execution-id> [--timeout duration | --no-timeout | --through-execution-deadline] [--ignore-attention] [--content]", false))
+		return a.fail(renderer, output.NewError(output.CodeUsage, "usage: agentctl await <execution-id> [--timeout duration | --no-timeout | --through-execution-deadline] [--ignore-attention] [--content] | agentctl await <execution-id> --watch-remote [--poll-interval 30s] [--first-push-timeout 10m] [--stall-timeout 20m] [--until first-push|done|update]", false))
 	}
 	id, problem := parseExecutionRef(args[0], c)
 	if problem != nil {
 		return a.fail(renderer, problem)
+	}
+	if remoteWatchFlag(args[1:]) {
+		return a.awaitWatchRemote(ctx, renderer, c, id, args[1:])
 	}
 	var timeout time.Duration
 	noTimeout := false
@@ -1698,7 +1701,7 @@ func writeExecutionReported(renderer output.Renderer, e model.Execution, operati
 		}
 	}
 	if e.Delegation != nil && e.CloudReceipt != nil {
-		actions = append(actions, cloudActions(e.Delegation, e.CloudReceipt)...)
+		actions = append(actions, cloudActions(e.Delegation, e.CloudReceipt, e.ID.String())...)
 	}
 	if e.State.Terminal() && operation != "result" && e.CloudReceipt == nil {
 		actions = append(actions, output.NextAction{Label: "Read terminal result", Argv: []string{"agentctl", "result", e.ID.String(), "--output", string(renderer.Mode)}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}})

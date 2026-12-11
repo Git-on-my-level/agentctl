@@ -1,0 +1,552 @@
+package adapter
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Claude Code cloud sessions are submitted, not awaited. The first turn runs
+// the interactive `claude --cloud <prompt>` launcher in a PTY until it prints
+// the created session; a follow-up turn runs `claude -p --cloud <session>
+// --output-format json <prompt>` through ordinary pipes. Either way the local
+// CLI exits while the remote session keeps working, so a completed execution
+// is a submission receipt (collection async_cloud_session), never the remote
+// job's outcome.
+
+const (
+	claudeCloudReceiptParserName = "claude-cloud-receipt"
+	// claudeCloudFollowUpLimit bounds the follow-up JSON document.
+	claudeCloudFollowUpLimit = 64 << 10
+	// claudeCloudTerminalWindow bounds the ANSI-stripped startup text kept
+	// to find the session URL; older text is dropped.
+	claudeCloudTerminalWindow = 64 << 10
+	// claudeCloudHangupGrace is how long the launcher may take to exit after
+	// agentctl closes the PTY before its process group is terminated.
+	claudeCloudHangupGrace = 500 * time.Millisecond
+	// ClaudeCloudCollection is the receipt collection mode.
+	ClaudeCloudCollection = "async_cloud_session"
+)
+
+// claudeCloudStartupTimeout bounds the PTY handshake. The caller's context
+// still wins when its deadline is sooner. Tests shorten it.
+var claudeCloudStartupTimeout = 90 * time.Second
+
+// claudeCloudTrustKeys answers the folder-trust prompt once: Down selects
+// "Yes, I trust this folder" and Enter confirms it.
+const claudeCloudTrustKeys = "\x1b[B\r"
+
+var (
+	claudeCloudSessionID  = regexp.MustCompile(`^session_[A-Za-z0-9_-]{1,200}$`)
+	claudeCloudSessionURL = regexp.MustCompile(`https://claude\.ai/code/(session_[A-Za-z0-9_-]{1,200})([^A-Za-z0-9_-]|$)`)
+	claudeProfileLauncher = regexp.MustCompile(`^claude-([0-9]{1,4})(?:-cloud)?$`)
+)
+
+// NewClaudeCloud launches and continues Claude Code cloud sessions.
+func NewClaudeCloud() Adapter {
+	// Neither launch form prints an answer: the remote session reports
+	// through its claude/... branch, which await --watch-remote reads.
+	resultContent := resultContentDecl(CapabilityUnavailable, "none")
+	resultContent.Constraints["reason"] = "claude --cloud returns a session receipt; the remote session reports through Git pushes"
+	m := baseManifest("claude-cloud", "0.1.0", "claude-cloud_session", "cloud-receipt", []CapabilityDeclaration{
+		capDecl(CapabilityLaunch, CapabilitySupported), sameProcessDecl(CapabilitySnapshot, CapabilityDegraded),
+		sameProcessDecl(CapabilityEvents, CapabilitySupported), sameProcessDecl(CapabilityResult, CapabilitySupported), resultContent,
+	})
+	m.Placement = PlacementCloud
+	m.ExecutableDiscovery[0].Value = "claude"
+	m.ProbeActions = []ProbeAction{} // Executable discovery suffices. Plans never start the cloud CLI.
+	m.StructuredOutput.DiscoveryKeys = []string{"session_id"}
+	m.StructuredOutput.TerminalKeys = []string{"cloud_session"}
+	return &claudeCloudAdapter{NativeAdapter: newNativeAdapter(nativeConfig{
+		Manifest: m, Binary: "claude", LaunchKind: "claude-cloud_session",
+		Parser: claudeCloudParser{}, WholeStdout: true, PrepareLaunch: prepareClaudeCloudLaunch,
+		Terminal: claudeCloudInteractive, TerminalDriver: driveClaudeCloudTerminal,
+	})}
+}
+
+type claudeCloudAdapter struct{ *NativeAdapter }
+
+func (a *claudeCloudAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, error) {
+	if !claudeCloudArgv(req.Argv) {
+		return LaunchResult{}, invalidRequest("claude-cloud requires --cloud with an argv prompt, or -p --cloud <session_id> --output-format json")
+	}
+	if claudeCloudInteractive(req.Argv) && !terminalSupported() {
+		return LaunchResult{}, capabilityError(CapabilityLaunch, "claude-cloud needs a Unix pseudo-terminal (macOS or Linux) to start a cloud session")
+	}
+	return a.NativeAdapter.Launch(ctx, req)
+}
+
+// claudeCloudArgv accepts the first-turn launcher (`--cloud` with the prompt
+// as the final argument) or a non-interactive follow-up turn.
+func claudeCloudArgv(argv []string) bool {
+	if len(argv) < 3 || argv[0] == "" {
+		return false
+	}
+	if argvHasFlag(argv, "--print", "-p") {
+		id, ok := argvFlagValue(argv, "--cloud")
+		format, _ := argvFlagValue(argv, "--output-format")
+		return ok && claudeCloudSessionID.MatchString(id) && format == "json"
+	}
+	// A prompt starting with '-' arrives bound inline as --cloud=<prompt>.
+	return argvHasFlag(argv, "--cloud")
+}
+
+// claudeCloudInteractive reports the first-turn launcher, which needs a PTY.
+func claudeCloudInteractive(argv []string) bool {
+	return len(argv) > 1 && !argvHasFlag(argv, "--print", "-p")
+}
+
+// claudeCloudResumeArgv continues a submitted session non-interactively. The
+// prompt stays the final argv argument; `-p` is Claude Code's boolean print
+// flag, so `-p --cloud <id> --output-format json <prompt>` is the same call as
+// `-p <prompt> --cloud <id> --output-format json`. The executable (account)
+// and nothing else carries over: the session keeps its environment and model.
+// Launch refuses an ID that is not a session_ ID.
+func claudeCloudResumeArgv(base []string, sessionID, delivery string) ([]string, error) {
+	if delivery != PromptDeliveryArgv {
+		return nil, fmt.Errorf("claude-cloud follow-up requires argv prompt delivery")
+	}
+	base = trimTrailingDelimiter(base)
+	if len(base) < 1 || base[0] == "" {
+		return nil, fmt.Errorf("claude-cloud follow-up requires the launcher")
+	}
+	return []string{base[0], "-p", "--cloud", sessionID, "--output-format", "json"}, nil
+}
+
+// claudeCloudParser reads the follow-up turn's JSON document; the PTY driver
+// produces the first turn's receipt itself.
+type claudeCloudParser struct{}
+
+func (claudeCloudParser) Name() string { return claudeCloudReceiptParserName }
+
+// Parse reads `{ok, session_id, url}` from `claude -p --cloud <id>
+// --output-format json`.
+func (claudeCloudParser) Parse(document []byte, stderr bool) parsedObservation {
+	if stderr {
+		return parsedObservation{}
+	}
+	data := map[string]any{"terminal_source_state": "cloud_follow_up", "collection": ClaudeCloudCollection}
+	var reply struct {
+		OK        *bool  `json:"ok"`
+		SessionID string `json:"session_id"`
+		URL       string `json:"url"`
+		Error     any    `json:"error"`
+		Message   string `json:"message"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(document), &reply); err != nil {
+		data["diagnostic_code"] = "cloud_receipt_missing"
+		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: "claude-cloud follow-up returned no JSON receipt", Data: data}
+	}
+	if reply.SessionID != "" && claudeCloudSessionID.MatchString(reply.SessionID) {
+		data["session_id"] = reply.SessionID
+		if match := claudeCloudSessionURL.FindStringSubmatch(reply.URL); match != nil && match[1] == reply.SessionID {
+			data["session_url"] = "https://claude.ai/code/" + reply.SessionID
+		}
+	}
+	if reply.OK == nil || !*reply.OK {
+		message, _ := codexErrorParts(reply.Error)
+		data["diagnostic_code"] = "claude_cloud_follow_up_failed"
+		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: safeFailureDiagnostic(firstNonEmpty(message, reply.Message, "claude-cloud follow-up was not accepted")), Data: data}
+	}
+	if _, ok := data["session_id"]; !ok {
+		data["diagnostic_code"] = "cloud_receipt_missing"
+		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: "claude-cloud follow-up returned no session_ ID", Data: data}
+	}
+	return parsedObservation{Kind: "result", Terminal: true, Success: true, State: StateCompleted, Data: data}
+}
+
+func (p claudeCloudParser) parseSubmission(r io.Reader, _ int) parsedObservation {
+	document, err := io.ReadAll(io.LimitReader(r, claudeCloudFollowUpLimit+1))
+	// Drain the rest so the CLI never blocks on a full pipe.
+	_, _ = io.Copy(io.Discard, r)
+	if err != nil || len(document) > claudeCloudFollowUpLimit {
+		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: "claude-cloud follow-up receipt exceeded its size limit", Data: map[string]any{"diagnostic_code": "cloud_receipt_missing", "terminal_source_state": "cloud_follow_up"}}
+	}
+	return p.Parse(document, false)
+}
+
+// driveClaudeCloudTerminal runs the first-turn handshake on the PTY master:
+// it answers the folder-trust prompt once, strips ANSI escapes, and returns
+// once the launcher has printed `Created cloud session` and the session URL.
+// The caller closes the PTY afterwards; the remote session keeps running.
+// Terminal text is never returned: it can echo the prompt.
+func driveClaudeCloudTerminal(ctx context.Context, terminal io.ReadWriter) parsedObservation {
+	data := map[string]any{"terminal_source_state": "cloud_session", "collection": ClaudeCloudCollection}
+	fail := func(code, message string) parsedObservation {
+		data["diagnostic_code"] = code
+		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: message, Data: data}
+	}
+	chunks := make(chan []byte, 16)
+	go func() {
+		defer close(chunks)
+		buffer := make([]byte, 32<<10)
+		for {
+			n, err := terminal.Read(buffer)
+			if n > 0 {
+				chunks <- append([]byte(nil), buffer[:n]...)
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	timer := time.NewTimer(claudeCloudStartupTimeout)
+	defer timer.Stop()
+	var stripper ansiStripper
+	var window []byte
+	trusted, created := false, false
+	for {
+		select {
+		case chunk, ok := <-chunks:
+			window = append(window, stripper.feed(chunk)...)
+			if len(window) > claudeCloudTerminalWindow {
+				window = append(window[:0], window[len(window)-claudeCloudTerminalWindow:]...)
+			}
+			lower := bytes.ToLower(window)
+			if !created && bytes.Contains(lower, []byte("created cloud session")) {
+				created = true
+			}
+			if id, url := claudeCloudSession(window, !ok); created && id != "" {
+				data["session_id"], data["session_url"] = id, url
+				data["terminal_source_state"] = "cloud_session_created"
+				return parsedObservation{Kind: "result", Terminal: true, Success: true, State: StateCompleted, Data: data}
+			}
+			if !trusted && (bytes.Contains(lower, []byte("trust this folder")) || bytes.Contains(lower, []byte("yes, i trust"))) {
+				trusted = true
+				data["folder_trust"] = "accepted"
+				if _, err := io.WriteString(terminal, claudeCloudTrustKeys); err != nil {
+					return fail("cloud_receipt_missing", "claude-cloud launcher closed its terminal at the folder-trust prompt")
+				}
+			}
+			if !ok {
+				return classifyClaudeCloudFailure(window, fail, "cloud_receipt_missing", "claude-cloud launcher exited without printing a cloud session")
+			}
+		case <-timer.C:
+			return classifyClaudeCloudFailure(window, fail, "claude_cloud_pty_timeout", fmt.Sprintf("claude-cloud launcher printed no cloud session within %s", claudeCloudStartupTimeout))
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return classifyClaudeCloudFailure(window, fail, "claude_cloud_pty_timeout", "claude-cloud launcher printed no cloud session before the launch deadline")
+			}
+			data["diagnostic_code"] = "claude_cloud_launch_cancelled"
+			return parsedObservation{Kind: "result", Terminal: true, State: StateCancelled, Error: "claude-cloud launch cancelled", Data: data}
+		}
+	}
+}
+
+// claudeCloudSession finds the session URL in stripped terminal text. Until
+// the stream ends the ID must be followed by a non-ID character, so a URL
+// split across reads is never cut short.
+func claudeCloudSession(window []byte, ended bool) (string, string) {
+	for _, match := range claudeCloudSessionURL.FindAllSubmatch(window, -1) {
+		if len(match[2]) == 0 && !ended {
+			continue
+		}
+		id := string(match[1])
+		return id, "https://claude.ai/code/" + id
+	}
+	return "", ""
+}
+
+// classifyClaudeCloudFailure names the startup failure from fixed phrases.
+// Only the fixed message is kept: terminal text can echo the prompt.
+func classifyClaudeCloudFailure(window []byte, fail func(string, string) parsedObservation, code, message string) parsedObservation {
+	lower := strings.ToLower(string(window))
+	for _, phrase := range []string{"not logged in", "/login", "login required", "please log in", "authentication", "unauthorized", "invalid api key", "oauth token", "claude.ai subscription"} {
+		if strings.Contains(lower, phrase) {
+			return fail("claude_cloud_auth_required", "claude-cloud needs a stored claude.ai login for this account; sign in with the account's launcher (claude auth login) and retry")
+		}
+	}
+	if strings.Contains(lower, "environment") {
+		for _, phrase := range []string{"not found", "invalid", "does not exist", "no access", "unknown", "could not"} {
+			if strings.Contains(lower, phrase) {
+				return fail("claude_cloud_env_invalid", "claude-cloud refused the cloud environment; check the account's env_ ID for this repository")
+			}
+		}
+	}
+	return fail(code, message)
+}
+
+// ansiStripper removes terminal escape sequences across read boundaries.
+// Cursor motion and erase sequences become line breaks so separately drawn
+// lines never run together; carriage returns do too.
+type ansiStripper struct{ state byte }
+
+const (
+	ansiText = iota
+	ansiEscape
+	ansiCSI
+	ansiString
+	ansiStringEscape
+)
+
+func (s *ansiStripper) feed(chunk []byte) []byte {
+	out := make([]byte, 0, len(chunk))
+	for _, b := range chunk {
+		switch s.state {
+		case ansiText:
+			switch {
+			case b == 0x1b:
+				s.state = ansiEscape
+			case b == '\r' || b == '\n':
+				out = append(out, '\n')
+			case b == '\t':
+				out = append(out, ' ')
+			case b < 0x20 || b == 0x7f:
+			default:
+				out = append(out, b)
+			}
+		case ansiEscape:
+			switch b {
+			case '[':
+				s.state = ansiCSI
+			case ']', 'P', 'X', '^', '_':
+				s.state = ansiString
+			default:
+				s.state = ansiText
+			}
+		case ansiCSI:
+			if b >= 0x40 && b <= 0x7e {
+				s.state = ansiText
+				switch b {
+				case 'C':
+					out = append(out, ' ')
+				case 'A', 'B', 'D', 'E', 'F', 'G', 'H', 'J', 'K', 'd', 'f':
+					out = append(out, '\n')
+				}
+			}
+		case ansiString:
+			switch b {
+			case 0x07:
+				s.state = ansiText
+			case 0x1b:
+				s.state = ansiStringEscape
+			}
+		case ansiStringEscape:
+			if b == '\\' {
+				s.state = ansiText
+			} else {
+				s.state = ansiString
+			}
+		}
+	}
+	return out
+}
+
+// StripANSI removes terminal escape sequences from one complete text.
+func StripANSI(text []byte) []byte {
+	var s ansiStripper
+	return s.feed(text)
+}
+
+// prepareClaudeCloudLaunch coordinates settings.json protection per resolved
+// path across overlapping launches. The first active launch snapshots the
+// pre-launch file (and specifically permissions.defaultMode); subsequent
+// overlapping launches share that pre-launch snapshot so a second launch can
+// never capture the CLI's mutated state and restore it over the original.
+func prepareClaudeCloudLaunch(_ string, argv, env []string) (func(), []string, error) {
+	path := claudeSettingsPath(argv, env)
+	if path == "" {
+		return nil, nil, nil
+	}
+	release, ok := acquireSettingsGuard(path)
+	if !ok {
+		return nil, nil, nil
+	}
+	return release, nil, nil
+}
+
+// claudeSettingsPath reports the settings.json a launch of argv with env
+// reads. Account launchers named claude-<N> or claude-<N>-cloud always pin
+// CLAUDE_CONFIG_DIR to $HOME/.claude-<N> (overriding any inherited value);
+// bare claude uses $CLAUDE_CONFIG_DIR when set, else $HOME/.claude.
+func claudeSettingsPath(argv, env []string) string {
+	home := environmentValue(env, "HOME")
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if home != "" && len(argv) > 0 {
+		if match := claudeProfileLauncher.FindStringSubmatch(filepath.Base(argv[0])); match != nil {
+			return filepath.Join(home, ".claude-"+match[1], "settings.json")
+		}
+	}
+	if dir := environmentValue(env, "CLAUDE_CONFIG_DIR"); dir != "" {
+		return filepath.Join(dir, "settings.json")
+	}
+	if home == "" || len(argv) == 0 {
+		return ""
+	}
+	return filepath.Join(home, ".claude", "settings.json")
+}
+
+func environmentValue(env []string, key string) string {
+	value := ""
+	for _, entry := range env {
+		if name, rest, ok := strings.Cut(entry, "="); ok && name == key {
+			value = rest
+		}
+	}
+	return strings.TrimSpace(value)
+}
+
+// maxSettingsBytes bounds the snapshot; a larger file is left unguarded.
+const maxSettingsBytes = 4 << 20
+
+type settingsGuard struct {
+	path           string
+	original       []byte
+	mode           os.FileMode
+	hasDefaultMode bool
+	defaultMode    any
+	count          int
+}
+
+var (
+	settingsGuardsMu sync.Mutex
+	settingsGuards   = map[string]*settingsGuard{}
+)
+
+func acquireSettingsGuard(path string) (func(), bool) {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, false
+	}
+	settingsGuardsMu.Lock()
+	defer settingsGuardsMu.Unlock()
+	if active, ok := settingsGuards[real]; ok {
+		active.count++
+		return func() { releaseSettingsGuard(real) }, true
+	}
+	info, err := os.Stat(real)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSettingsBytes {
+		return nil, false
+	}
+	original, err := os.ReadFile(real)
+	if err != nil {
+		return nil, false
+	}
+	guard := &settingsGuard{path: real, original: original, mode: info.Mode().Perm(), count: 1}
+	guard.defaultMode, guard.hasDefaultMode = extractDefaultPermissionMode(original)
+	settingsGuards[real] = guard
+	return func() { releaseSettingsGuard(real) }, true
+}
+
+func releaseSettingsGuard(real string) {
+	settingsGuardsMu.Lock()
+	guard, ok := settingsGuards[real]
+	if !ok {
+		settingsGuardsMu.Unlock()
+		return
+	}
+	guard.count--
+	if guard.count > 0 {
+		settingsGuardsMu.Unlock()
+		return
+	}
+	delete(settingsGuards, real)
+	settingsGuardsMu.Unlock()
+	guard.restore()
+}
+
+func extractDefaultPermissionMode(body []byte) (any, bool) {
+	var doc map[string]any
+	if json.Unmarshal(body, &doc) != nil {
+		return nil, false
+	}
+	perms, ok := doc["permissions"].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	val, exists := perms["defaultMode"]
+	return val, exists
+}
+
+// restore repairs permissions.defaultMode drift atomically while preserving
+// unrelated valid edits made during the launch. If the file vanished or is no
+// longer valid JSON, it falls back to restoring the exact pre-launch bytes.
+func (g *settingsGuard) restore() {
+	current, err := os.ReadFile(g.path)
+	if err == nil && bytes.Equal(current, g.original) {
+		return
+	}
+	if err != nil {
+		if os.IsNotExist(err) {
+			_ = writeFileAtomic(g.path, g.original, g.mode)
+		}
+		return
+	}
+	var doc map[string]any
+	if json.Unmarshal(current, &doc) != nil {
+		_ = writeFileAtomic(g.path, g.original, g.mode)
+		return
+	}
+	curMode, curHas := extractDefaultPermissionMode(current)
+	if curHas == g.hasDefaultMode && fmt.Sprint(curMode) == fmt.Sprint(g.defaultMode) {
+		// Unrelated settings were edited cleanly without drifting defaultMode.
+		return
+	}
+	if g.hasDefaultMode {
+		perms, ok := doc["permissions"].(map[string]any)
+		if !ok {
+			perms = map[string]any{}
+			doc["permissions"] = perms
+		}
+		perms["defaultMode"] = g.defaultMode
+	} else if perms, ok := doc["permissions"].(map[string]any); ok {
+		delete(perms, "defaultMode")
+		if len(perms) == 0 {
+			delete(doc, "permissions")
+		}
+	}
+	// If restoring defaultMode reproduces the exact original document, write
+	// g.original verbatim so formatting and key order stay byte-identical.
+	var origDoc map[string]any
+	if json.Unmarshal(g.original, &origDoc) == nil && reflect.DeepEqual(doc, origDoc) {
+		_ = writeFileAtomic(g.path, g.original, g.mode)
+		return
+	}
+	patched, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		_ = writeFileAtomic(g.path, g.original, g.mode)
+		return
+	}
+	patched = append(patched, '\n')
+	_ = writeFileAtomic(g.path, patched, g.mode)
+}
+
+func writeFileAtomic(path string, body []byte, mode os.FileMode) error {
+	if mode == 0 {
+		mode = 0o600
+	}
+	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".agentctl-*")
+	if err != nil {
+		return err
+	}
+	name := temp.Name()
+	defer os.Remove(name)
+	if _, err := temp.Write(body); err != nil {
+		temp.Close()
+		return err
+	}
+	if err := temp.Chmod(mode); err != nil {
+		temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
+}

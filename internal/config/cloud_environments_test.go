@@ -9,6 +9,9 @@ const (
 	envSaas    = "99318b05-b98c-4630-a63b-6e867378034e~asenvcfg_6a06da3154088191b5d6149a7bd25240"
 	envOSS     = "99318b05-b98c-4630-a63b-6e867378034e~asenvcfg_0000000000000000000000000000000a"
 	envDefault = "asenvcfg_base"
+
+	claudeEnvSaas = "env_01BkbAZnKzKaF9LfbTfkczuJ"
+	claudeEnvZhc  = "env_01SWw2cSa9AJwhe7ZWVy5WYF"
 )
 
 func TestResolveCloudEnvironment(t *testing.T) {
@@ -59,6 +62,14 @@ func TestCloudEnvironmentsValidation(t *testing.T) {
 		{"local harness", Adapter{Executable: "/bin/codex", Environments: map[string]string{"default": envDefault}}, "codex", nil, false},
 		{"candidate map", Adapter{Environment: envDefault}, "codex-cloud", map[string]string{"anx-saas": envSaas}, true},
 		{"candidate bad id", Adapter{Environment: envDefault}, "codex-cloud", map[string]string{"anx-saas": "--flag"}, false},
+		{"claude hosted map", Adapter{Environments: map[string]string{"anx-saas": claudeEnvSaas, "default": claudeEnvZhc}}, "claude-cloud", nil, true},
+		{"claude legacy single", Adapter{Environment: claudeEnvZhc}, "claude-cloud", nil, true},
+		{"claude self-hosted pool", Adapter{Environments: map[string]string{"default": "ccpool_01BkbAZnKzKaF9Lf"}}, "claude-cloud", nil, false},
+		{"claude runtime id", Adapter{Environments: map[string]string{"default": "ccarenv_0324feaeb2ec8191b416637bb88d72fe"}}, "claude-cloud", nil, false},
+		{"claude codex id", Adapter{Environments: map[string]string{"default": envSaas}}, "claude-cloud", nil, false},
+		{"claude bad single", Adapter{Environment: "ccpool_01BkbAZnKzKaF9Lf"}, "claude-cloud", nil, false},
+		{"claude candidate map", Adapter{Environment: claudeEnvZhc}, "claude-cloud", map[string]string{"anx-saas": claudeEnvSaas}, true},
+		{"claude candidate codex id", Adapter{Environment: claudeEnvZhc}, "claude-cloud", map[string]string{"anx-saas": envSaas}, false},
 	} {
 		profile := Profile{Adapters: map[string]Adapter{tc.harness: tc.adapter}}
 		if tc.candidateEnv != nil {

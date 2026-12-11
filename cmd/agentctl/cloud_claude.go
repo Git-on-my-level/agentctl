@@ -1,0 +1,85 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+
+	"github.com/Git-on-my-level/agentctl/internal/delegation"
+	"github.com/Git-on-my-level/agentctl/internal/model"
+	"github.com/Git-on-my-level/agentctl/internal/output"
+)
+
+// claudeCloudRunTag is the Agentctl-Run trailer value of one claude-cloud
+// delegation: the first 8 hex characters of sha256("claude-cloud:" + profile +
+// ":" + request_key). --plan and the live launch derive the same tag, and a
+// retry with the same key keeps it.
+func claudeCloudRunTag(profile, requestKey string) string {
+	sum := sha256.Sum256([]byte("claude-cloud:" + profile + ":" + strings.TrimSpace(requestKey)))
+	return hex.EncodeToString(sum[:])[:8]
+}
+
+// claudeCloudHandoffContract resolves selector.settings.handoff_contract:
+// the default contract unless the caller opted out with "none".
+func claudeCloudHandoffContract(settings *delegation.Settings) string {
+	if settings != nil && settings.HandoffContract == delegation.HandoffContractNone {
+		return delegation.HandoffContractNone
+	}
+	return delegation.HandoffContractDefault
+}
+
+// claudeCloudHandoffFooter is the deterministic git handoff contract appended
+// to a claude-cloud prompt. The session's pushes are the only external signal
+// of its progress, so the footer asks for an early WIP push and a final push,
+// both tagged with the run tag await --watch-remote correlates on.
+func claudeCloudHandoffFooter(tag string) string {
+	return "\n\n---\nagentctl handoff contract (Agentctl-Run: " + tag + "):\n" +
+		"- Push all work only to the claude/... branch this session was assigned. Never push feat/... branches and do not depend on gh pr create.\n" +
+		"- Within 3-5 minutes of starting, push an initial WIP/scope commit to that branch with the git trailers `Agentctl-Run: " + tag + "` and `Agentctl-Status: wip`.\n" +
+		"- On completion, push final commits whose message records a summary and the test results, with the trailers `Agentctl-Run: " + tag + "` and `Agentctl-Status: done`.\n" +
+		"- If you are blocked, push what you have with `Agentctl-Run: " + tag + "` and `Agentctl-Status: blocked`, and explain the blocker in the commit message.\n"
+}
+
+// resolveClaudeCloudCheckout reads the checkout claude --cloud will clone from
+// its GitHub origin. A repository named in selector.settings.repo must be that
+// same repository, so Claude never starts a session against the wrong one.
+func resolveClaudeCloudCheckout(cwd, requested string) (string, *output.Error) {
+	remote, _ := localCloudGit(cwd)
+	repo, ok := githubRepository(remote)
+	if !ok || strings.Contains("/"+repo+"/", "/../") || strings.Contains("/"+repo+"/", "/./") {
+		return "", delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_repository_unavailable", "claude-cloud starts from the local checkout: run from a Git checkout whose origin is a GitHub repository, with the base branch already pushed")
+	}
+	if requested != "" && !sameCloudRepo(repo, requested) {
+		return "", delegateError(output.CodeUsage, "delegate_cloud_repo_mismatch", "selector.settings.repo names a different repository than the checkout's GitHub origin; claude-cloud clones the checkout's origin, so run from a checkout of the requested repository").
+			WithDetail("repo", requested).WithDetail("checkout_repo", repo)
+	}
+	return repo, nil
+}
+
+// sameCloudRepo matches owner/repo case-insensitively; a bare name matches
+// the repository-name part.
+func sameCloudRepo(checkout, requested string) bool {
+	if strings.Contains(requested, "/") {
+		return strings.EqualFold(checkout, requested)
+	}
+	_, name, _ := strings.Cut(checkout, "/")
+	return strings.EqualFold(name, requested)
+}
+
+// claudeCloudActions lists, in order: watch the session's pushes, send a
+// follow-up turn, and teleport the session's branch into a clean checkout.
+func claudeCloudActions(binding *model.DelegationBinding, receipt *model.CloudReceipt, executionID string) []output.NextAction {
+	if executionID == "" {
+		executionID = "<execution-id>"
+	}
+	session := "<session-id>"
+	if receipt != nil && receipt.SessionID != "" {
+		session = receipt.SessionID
+	}
+	exe := binding.NativePlan.Recipe()[0]
+	return []output.NextAction{
+		{Label: "Watch the cloud session's claude/... pushes for liveness and completion", Argv: []string{"agentctl", "await", executionID, "--watch-remote"}, SideEffectClass: output.ReadOnly, Preconditions: []string{"read-only git ls-remote against the checkout's origin"}},
+		{Label: "Send a follow-up turn to the same cloud session", Argv: []string{"agentctl", "continue", executionID, "--request-key", "<key>", "--prompt-file", "<path>"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"choose a new request key for this turn"}},
+		{Label: "Teleport the cloud session's branch into the local checkout", Argv: []string{exe, "--teleport", session}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"clean local checkout of the session's repository", "interactive terminal"}},
+	}
+}

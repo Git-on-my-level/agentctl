@@ -203,9 +203,12 @@
         "session_url": {"type": "string", "format": "uri"},
         "environment_id": {"type": "string", "description": "codex-cloud saved environment the thread was started in."},
         "repo": {"type": "string", "description": "Target repository resolved at delegate preflight, when known."},
-        "account": {"type": "string", "description": "Capacity pool account whose launcher ran the turn."}
+        "account": {"type": "string", "description": "Capacity pool account whose launcher ran the turn."},
+        "collection": {"const": "async_cloud_session", "description": "claude-cloud: the receipt proves the cloud session was created (or the follow-up queued), never that its remote work finished."},
+        "run_tag": {"$ref": "#/$defs/run_tag"},
+        "watch": {"$ref": "#/$defs/cloud_watch"}
       },
-      "description": "Receipt from the cloud launch CLI. For codex exec --cloud, execution completion describes the cloud turn's outcome; for legacy receipts, the local submission."
+      "description": "Receipt from the cloud launch CLI. For codex exec --cloud, execution completion describes the cloud turn's outcome; for claude-cloud (collection async_cloud_session) and legacy receipts, the local submission."
     },
     "delegation": {
       "type": "object",
@@ -460,6 +463,17 @@
     }
   ],
   "$defs": {
+    "run_tag": {"type": "string", "pattern": "^[0-9a-f]{8}$", "description": "claude-cloud Agentctl-Run trailer value: the first 8 hex characters of sha256(\"claude-cloud:\" + profile + \":\" + request_key)."},
+    "cloud_watch": {
+      "type": "object", "additionalProperties": false, "required": ["baseline_status"],
+      "description": "What agentctl await --watch-remote needs for a claude-cloud session: repository, run tag, and the origin's refs/heads/claude/* tips read with git ls-remote at launch. No remote URL, credentials or prompt text.",
+      "properties": {
+        "repo": {"type": "string"},
+        "run_tag": {"$ref": "#/$defs/run_tag"},
+        "baseline_status": {"enum": ["captured", "unavailable"], "description": "unavailable when the origin was offline, slow (5s bound) or had more than 1000 claude/* refs; without a baseline only Agentctl-Run trailers correlate."},
+        "baseline_refs": {"type": "object", "maxProperties": 1000, "propertyNames": {"pattern": "^refs/heads/claude/"}, "additionalProperties": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}}
+      }
+    },
     "provider_admission": {
       "type": "object",
       "additionalProperties": false,

@@ -80,8 +80,8 @@ when the server advertises `loadSession`; print mode cannot continue. Devin
 steering remains unavailable until a real cancel plus reprompt route is verified.
 Devin ACP verifies the configured model id against the session's `model` option
 before the prompt; a fuzzy native match fails with `acp_config_value_unavailable`.
-Name `codex-cloud` or `cursor-cloud` explicitly, or use a configured
-cloud pool. Codex Cloud requires a saved environment ID
+Name `codex-cloud`, `claude-cloud` or `cursor-cloud` explicitly, or use a
+configured cloud pool. Codex Cloud requires a saved environment ID
 (`<owner>~asenvcfg_<hex>`), scoped to one account and repository. It
 resolves from `selector.settings.environment`, else the configured
 `environments` map for the target repository (`selector.settings.repo`,
@@ -100,6 +100,22 @@ on the calling host, including when selected by a pool. When
 `launch_status=handoff`, call the host native CloudAgent tool with the
 handoff model, repo, branch and original prompt only when launching.
 Deduplicate host calls by request key.
+
+`claude-cloud` runs from a checkout whose GitHub `origin` is the target (a
+different `selector.settings.repo` is refused) with an Anthropic-hosted
+`env_<id>` resolved like Codex Cloud's; `ccpool_`/`ccarenv_` IDs and
+`selector.settings.branch` are refused. Its completed execution is a
+submission receipt (`collection: "async_cloud_session"`), not finished
+work, and `--content` is unavailable. The prompt gets a git handoff footer
+(push only to the session's `claude/...` branch, WIP commit within 3-5
+minutes and a final commit, tagged `Agentctl-Run: <run_tag>` and
+`Agentctl-Status: wip|done|blocked`) unless
+`selector.settings.handoff_contract` is `none`; `--plan` shows it. Watch
+progress with `agentctl await <id> --watch-remote [--until
+first-push|update|done]` (read-only `git ls-remote`; `stall_timeout`
+suggests `agentctl continue`), send follow-ups with `agentctl continue
+<id>` (same account), and teleport with `<launcher> --teleport
+<session_id>` from a clean checkout.
 
 `devin-cloud` is a separate harness, reached only by naming it: it runs a Devin
 cloud session through `devin acp --cloud`, verifies `devin_version` (the configured

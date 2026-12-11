@@ -25,8 +25,9 @@ var ErrAmbiguousCloudEnvironment = errors.New("repository name matches more than
 
 // validateCloudEnvironments checks keys and saved environment IDs. Unlike the
 // legacy single environment, a map is new, so it refuses ccarenv_ runtime IDs
-// outright instead of waiting for launch.
-func validateCloudEnvironments(where string, environments map[string]string) error {
+// outright instead of waiting for launch. claude-cloud IDs must be
+// Anthropic-hosted env_ IDs; codex-cloud IDs keep the saved-environment shape.
+func validateCloudEnvironments(where, harness string, environments map[string]string) error {
 	if len(environments) > maxCloudEnvironments {
 		return fmt.Errorf("%s: environments allows at most %d entries", where, maxCloudEnvironments)
 	}
@@ -40,6 +41,12 @@ func validateCloudEnvironments(where string, environments map[string]string) err
 			return fmt.Errorf("%s: environments keys %q and %q differ only in case", where, earlier, key)
 		}
 		seen[folded] = key
+		if harness == "claude-cloud" {
+			if code, diagnostic := launchrecipe.HarnessCloudEnvironmentProblem(harness, id); code != "" {
+				return fmt.Errorf("%s: environments[%q]: %s", where, key, diagnostic)
+			}
+			continue
+		}
 		if !launchrecipe.ValidCloudEnvironment(id) || launchrecipe.RuntimeEnvironmentID(id) {
 			return fmt.Errorf("%s: environments[%q] must be a saved environment ID such as <owner>~asenvcfg_<hex>", where, key)
 		}
