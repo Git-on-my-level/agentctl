@@ -10,8 +10,8 @@ func TestCloudLaunchRecipes(t *testing.T) {
 		input Input
 		argv  []string
 	}{
-		{Input{Harness: "Codex-Cloud", Model: "gpt-x", Environment: "env-1"}, []string{"codex", "exec", "--cloud", "--env", "env-1", "--json", "-m", "gpt-x", "--"}},
-		{Input{Harness: "codex-cloud", Model: "gpt-x", Environment: "99318b05-b98c-4630-a63b-6e867378034e~asenvcfg_46b98b2b79ac8191b4a13417feca7801"}, []string{"codex", "exec", "--cloud", "--env", "99318b05-b98c-4630-a63b-6e867378034e~asenvcfg_46b98b2b79ac8191b4a13417feca7801", "--json", "-m", "gpt-x", "--"}},
+		{Input{Harness: "Codex-Cloud", Model: "gpt-x", Environment: "env-1"}, []string{"codex", "exec", "--cloud", "--env", "env-1", "--skip-git-repo-check", "--json", "-m", "gpt-x", "--"}},
+		{Input{Harness: "codex-cloud", Model: "gpt-x", Environment: "99318b05-b98c-4630-a63b-6e867378034e~asenvcfg_46b98b2b79ac8191b4a13417feca7801"}, []string{"codex", "exec", "--cloud", "--env", "99318b05-b98c-4630-a63b-6e867378034e~asenvcfg_46b98b2b79ac8191b4a13417feca7801", "--skip-git-repo-check", "--json", "-m", "gpt-x", "--"}},
 		{Input{Harness: "cursor-cloud", Model: "composer", Branch: "review/one"}, nil},
 	} {
 		got, err := Build(tc.input)

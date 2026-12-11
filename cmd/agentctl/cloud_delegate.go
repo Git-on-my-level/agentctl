@@ -155,6 +155,6 @@ func cloudActions(binding *model.DelegationBinding, receipt *model.CloudReceipt)
 	exe := binding.NativePlan.Argv[0]
 	return []output.NextAction{
 		{Label: "Open the Codex Cloud thread in the interactive client", Argv: []string{exe, "resume", "--cloud", id}, SideEffectClass: output.ReadOnly, Preconditions: []string{"interactive terminal"}},
-		{Label: "Send a follow-up turn to the Codex Cloud thread", Argv: []string{exe, "exec", "resume", "--cloud", "--json", id, "-"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"Codex Cloud turn completed", "follow-up prompt on stdin"}},
+		{Label: "Send a follow-up turn to the Codex Cloud thread", Argv: []string{exe, "exec", "resume", "--cloud", "--skip-git-repo-check", "--json", id, "-"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"Codex Cloud turn completed", "follow-up prompt on stdin"}},
 	}
 }

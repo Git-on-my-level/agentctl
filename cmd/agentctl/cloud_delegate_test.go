@@ -55,10 +55,10 @@ const codexCloudThread = "6b1b323c-e9dc-83ec-afaf-28589cd60159"
 const codexCloudJSONL = `printf '%s\n' '{"type":"thread.started","thread_id":"` + codexCloudThread + `"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"PRIVATE ANSWER"}}' '{"type":"turn.completed","usage":{}}'`
 
 func TestCodexCloudDelegation(t *testing.T) {
-	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", `[ "$1/$2/$3/$4/$5/$6/$7/$8/$9" = 'exec/--cloud/--env/override-env/--json/-m/fixture-model/--/PRIVATE PROMPT' ] || exit 3
+	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", `[ "$1/$2/$3/$4/$5/$6/$7/$8/$9" = 'exec/--cloud/--env/override-env/--skip-git-repo-check/--json/-m/fixture-model/--' ] && [ "${10}" = 'PRIVATE PROMPT' ] || exit 3
 `+codexCloudJSONL, false)
 	code, plan := f.invoke("PRIVATE PROMPT", "--plan")
-	if code != 0 || !strings.Contains(plan, `"exec","--cloud","--env","default-env","--json","-m","fixture-model","--"`) || strings.Contains(plan, `"repo":`) || !strings.Contains(plan, codexCloudCollection) {
+	if code != 0 || !strings.Contains(plan, `"exec","--cloud","--env","default-env","--skip-git-repo-check","--json","-m","fixture-model","--"`) || strings.Contains(plan, `"repo":`) || !strings.Contains(plan, codexCloudCollection) {
 		t.Fatalf("default plan %d %s", code, plan)
 	}
 	f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"environment":"override-env","branch":"review/one"}}`)
@@ -67,7 +67,7 @@ func TestCodexCloudDelegation(t *testing.T) {
 	}
 	f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"environment":"override-env"}}`)
 	code, plan = f.invoke("PRIVATE PROMPT", "--plan", "--detach")
-	if code != 0 || !strings.Contains(plan, `"--env","override-env","--json"`) || !strings.Contains(plan, "after the cloud turn ends") || strings.Contains(plan, "PRIVATE PROMPT") {
+	if code != 0 || !strings.Contains(plan, `"--env","override-env","--skip-git-repo-check","--json"`) || !strings.Contains(plan, "after the cloud turn ends") || strings.Contains(plan, "PRIVATE PROMPT") {
 		t.Fatalf("plan %d %s", code, plan)
 	}
 	for _, path := range []string{f.journal, f.count, f.probe} {
@@ -118,9 +118,26 @@ func TestCodexCloudDelegation(t *testing.T) {
 }
 
 func TestCodexCloudFailedTurnKeepsReceipt(t *testing.T) {
-	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", `printf '%s\n' '{"type":"thread.started","thread_id":"`+codexCloudThread+`"}' '{"type":"turn.failed","error":{"message":"cloud said no"}}'`, false)
-	code, out := f.invoke("PRIVATE PROMPT", "--wait")
-	if code == 0 || !strings.Contains(out, `"state":"failed"`) {
+	started := `printf '%s\n' '{"type":"thread.started","thread_id":"` + codexCloudThread + `"}'`
+	for _, tc := range []struct {
+		name, body string
+		flags      []string
+	}{
+		{"turn failed", started + `
+printf '%s\n' '{"type":"turn.failed","error":{"message":"cloud said no"}}'`, []string{"--wait"}},
+		{"deadline", started + "\nsleep 30", []string{"--wait", "--timeout", "2s"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", tc.body, false)
+			assertFailedCloudReceipt(t, f, tc.flags)
+		})
+	}
+}
+
+func assertFailedCloudReceipt(t *testing.T, f delegateFixture, flags []string) {
+	t.Helper()
+	code, out := f.invoke("PRIVATE PROMPT", flags...)
+	if code == 0 || !strings.Contains(out, `"execution_id"`) {
 		t.Fatalf("failed turn %d %s", code, out)
 	}
 	var failure struct {
@@ -253,8 +270,8 @@ func assertCloudActions(t *testing.T, raw, id string) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"resume --cloud " + id:                    {"interactive terminal"},
-		"exec resume --cloud --json " + id + " -": {"Codex Cloud turn completed", "follow-up prompt on stdin"},
+		"resume --cloud " + id: {"interactive terminal"},
+		"exec resume --cloud --skip-git-repo-check --json " + id + " -": {"Codex Cloud turn completed", "follow-up prompt on stdin"},
 	}
 	for _, action := range doc.NextActions {
 		if len(action.Argv) < 2 || !slices.Contains(action.Argv, "--cloud") {

@@ -12,10 +12,15 @@ func SupportsCloudEnvironment(harness string) bool {
 	return harness == "codex-cloud"
 }
 
-// ValidCloudEnvironment rejects ccarenv_ IDs: they name a task's runtime
-// instance, and thread/start refuses them with gRPC INVALID_ARGUMENT.
 func ValidCloudEnvironment(environment string) bool {
-	return cloudEnvironmentPattern.MatchString(environment) && !strings.HasPrefix(environment, "ccarenv_")
+	return cloudEnvironmentPattern.MatchString(environment)
+}
+
+// runtimeEnvironmentID reports a ccarenv_ ID: it names a task's runtime
+// instance, and thread/start refuses it with gRPC INVALID_ARGUMENT. Stored
+// configs keep loading so set-profile --replace can migrate them.
+func runtimeEnvironmentID(environment string) bool {
+	return strings.HasPrefix(environment, "ccarenv_")
 }
 
 // ValidCloudBranch accepts Git branch names that can be passed as option values.
@@ -49,11 +54,15 @@ func buildCloud(in Input, harness, model, speed, effort string) (Recipe, error) 
 		}
 		return Recipe{}, nil
 	}
+	if runtimeEnvironmentID(in.Environment) {
+		return Recipe{}, fail("cloud_runtime_environment", "ccarenv_ IDs name a cloud task's runtime; use the saved environment ID <owner>~asenvcfg_<hex>")
+	}
 	exe, err := resolveExecutable(harness, in.Executable)
 	if err != nil {
 		return Recipe{}, err
 	}
 	// Codex 0.175 removed `codex cloud`; `exec --cloud` streams JSONL until the cloud turn ends.
-	argv := []string{exe, "exec", "--cloud", "--env", in.Environment, "--json", "-m", model, "--"}
+	// The saved environment picks the repository, so the local cwd need not be a Git checkout.
+	argv := []string{exe, "exec", "--cloud", "--env", in.Environment, "--skip-git-repo-check", "--json", "-m", model, "--"}
 	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryArgv}, nil
 }

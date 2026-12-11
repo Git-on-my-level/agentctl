@@ -819,7 +819,7 @@ provider. Structured Multica delegation remains unavailable.
 
 | Harness | Native authority | How to collect |
 | --- | --- | --- |
-| `codex-cloud` | `codex exec --cloud --env ID --json -m MODEL -- PROMPT` (Codex 0.175 or later) | `--wait` returns the cloud thread ID after the cloud turn ends. Open the thread with `codex resume --cloud ID`, or send a follow-up turn with `codex exec resume --cloud ID -`. |
+| `codex-cloud` | `codex exec --cloud --env ID --skip-git-repo-check --json -m MODEL -- PROMPT` (Codex 0.175 or later) | `--wait` returns the cloud thread ID after the cloud turn ends. Open the thread with `codex resume --cloud ID`, or send a follow-up turn with `codex exec resume --cloud --skip-git-repo-check ID -`. |
 | `cursor-cloud` | Host-native `CloudAgent` tool | Both plan and execution requests return `launch_status: "handoff"` with the model, GitHub `owner/repo`, branch and prompt source. Invoke `CloudAgent` from the calling host using the original prompt. |
 
 Codex 0.175 removed `codex cloud exec`, `status`, `diff` and `apply`.
@@ -830,7 +830,7 @@ task prints are runtime IDs, and `thread/start` rejects them with gRPC
 code 3 (`INVALID_ARGUMENT`). The saved environment pins its repository
 and ref, and the CLI has no branch option. `codex-cloud` therefore reads
 no local Git metadata and refuses `selector.settings.branch` with
-`delegate_cloud_branch_unavailable`.
+`delegate_cloud_branch_unavailable`. A `ccarenv_` ID fails at launch with `cloud_runtime_environment`; a stored one still loads, so `config set-profile --replace` can fix it.
 
 Codex Cloud plans show prompt-free argv and launch environment. A plan
 runs no provider CLI. With `--detach`, use `agentctl await <id>` or

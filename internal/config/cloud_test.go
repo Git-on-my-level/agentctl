@@ -12,7 +12,8 @@ func TestCloudAdapterConfiguration(t *testing.T) {
 		{"codex-cloud", "/bin/codex-private", "", false},
 		{"codex-cloud", "/bin/codex-private", "env", true},
 		{"codex-cloud", "", "-option", false},
-		{"codex-cloud", "", "ccarenv_b64_Y2NhcmVudl8wMzI0ZmVhZWIyZWM4MTkxYjQxNjYzN2JiODhkNzJmZQ", false},
+		// A stored runtime ID stays loadable so set-profile --replace can migrate it; launch refuses it.
+		{"codex-cloud", "", "ccarenv_0324feaeb2ec8191b416637bb88d72fe", true},
 		{"codex", "/bin/codex", "env", false},
 		{"cursor-cloud", "/bin/cursor", "", false},
 	} {

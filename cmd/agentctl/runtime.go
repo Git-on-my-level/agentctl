@@ -771,7 +771,12 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 				if errors.Is(launchCtx.Err(), context.DeadlineExceeded) {
 					message = "agentctl run deadline elapsed"
 				}
-				last = adapter.Result{Success: false, State: adapter.StateCancelled, Error: message, SessionRef: launch.Session.Ref}
+				cancelled := adapter.Result{Success: false, State: adapter.StateCancelled, Error: message, SessionRef: launch.Session.Ref}
+				// An interrupted cloud turn keeps its thread ID: the thread can still hold work.
+				if id := stringData(last.Data, "session_id"); id != "" && launchrecipe.SupportsCloudEnvironment(execution.Adapter) {
+					cancelled.Data = map[string]any{"session_id": id}
+				}
+				last = cancelled
 			}
 			a.settleSteerInbox(c, execution.ID, inbox)
 			writeJournal, current, openProblem := a.openExecutionWriteOwned(c, execution.ID)
