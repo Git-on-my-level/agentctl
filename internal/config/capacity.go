@@ -67,6 +67,10 @@ type CapacityCandidate struct {
 	SwitchThreshold *float64 `json:"switch_threshold,omitempty"`
 	CutoffExempt    bool     `json:"cutoff_exempt,omitempty"`
 	Windows         []string `json:"windows,omitempty"`
+	// Environments maps a target repository to this account's saved cloud
+	// environment. Cloud environment IDs are account-scoped, so a cloud pool
+	// with more than one account needs one map per candidate.
+	Environments map[string]string `json:"environments,omitempty"`
 }
 
 // Threshold returns the candidate's override or the profile's value or the default.
@@ -194,6 +198,12 @@ func (p CapacityPool) validate(name string) error {
 				return fmt.Errorf("%s: window names must be nonempty", where)
 			}
 		}
+		if len(candidate.Environments) != 0 && !launchrecipe.SupportsCloudEnvironment(harness) {
+			return fmt.Errorf("%s: environments requires a cloud harness", where)
+		}
+		if err := validateCloudEnvironments(where, candidate.Environments); err != nil {
+			return err
+		}
 		key := strings.Join([]string{harness, candidate.Model, candidate.Effort, candidate.Account}, "\x00")
 		if _, ok := seen[key]; ok {
 			return fmt.Errorf("%s: repeats an earlier candidate", where)
@@ -231,6 +241,7 @@ func cloneCapacity(in *Capacity) *Capacity {
 			for i, candidate := range pool.Candidates {
 				candidate.SwitchThreshold = cloneFloat(candidate.SwitchThreshold)
 				candidate.Windows = append([]string(nil), candidate.Windows...)
+				candidate.Environments = cloneEnvironments(candidate.Environments)
 				candidates[i] = candidate
 			}
 			pool.Candidates = candidates
@@ -284,6 +295,21 @@ func addCapacityChecks(report *ProvenanceReport, profile Profile, opts Provenanc
 				detail = "no agent_preferences entry has this harness and model"
 			}
 			report.addCheck(ProvenanceCheck{Name: prefix + ".model", OK: allowed, Status: status(allowed), Value: candidate.Model, Detail: detail})
+			if harness, err := launchrecipe.CanonicalHarness(candidate.Harness); err == nil && launchrecipe.SupportsCloudEnvironment(harness) {
+				environments, fallback, err := CandidateCloudEnvironments(profile, profile.Capacity.Pools[name], candidate)
+				keys := CloudEnvironmentKeys(environments, fallback)
+				ok := err == nil && len(keys) != 0
+				detail := ""
+				switch {
+				case err != nil:
+					detail = err.Error()
+				case !ok && len(CloudPoolAccounts(profile.Capacity.Pools[name])) > 1:
+					detail = "a pool with several cloud accounts needs environments on each candidate; saved environment IDs are account-scoped"
+				case !ok:
+					detail = "no cloud environment is configured for this candidate or its adapter"
+				}
+				report.addCheck(ProvenanceCheck{Name: prefix + ".environments", OK: ok, Status: status(ok), Value: strings.Join(keys, ","), Detail: detail})
+			}
 		}
 	}
 }

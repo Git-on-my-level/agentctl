@@ -81,14 +81,21 @@ steering remains unavailable until a real cancel plus reprompt route is verified
 Devin ACP verifies the configured model id against the session's `model` option
 before the prompt; a fuzzy native match fails with `acp_config_value_unavailable`.
 Name `codex-cloud` or `cursor-cloud` explicitly, or use a configured
-cloud pool. Push the GitHub branch first. Codex Cloud requires `--env`.
-Supply the ID through `selector.settings.environment` or the configured
-`adapters.codex-cloud.environment` default. Use `selector.settings.branch`
-for a Codex or Cursor branch override. Codex Cloud `delegate --wait` returns
-the submission receipt. After `--detach`, read it using `status` or `await`
-without `--content`. Content flags and result assertions are unavailable for
-these cloud routes, including on replay. Follow the Codex Cloud status and diff
-actions and check the apply action’s `preconditions`. Cursor Cloud handoff runs
+cloud pool. Codex Cloud requires a saved environment ID
+(`<owner>~asenvcfg_<hex>`), scoped to one account and repository. It
+resolves from `selector.settings.environment`, else the configured
+`environments` map for the target repository (`selector.settings.repo`,
+else the checkout's GitHub origin; `owner/repo`, bare name, or `default`),
+else `adapters.codex-cloud.environment`. A multi-account pool skips accounts
+without an environment for the repository before capacity chooses, and
+refuses an explicit environment that is not one account's. The environment
+pins repository and ref, so Codex Cloud refuses `selector.settings.branch`.
+For Cursor, push the GitHub branch first and use `selector.settings.branch`
+to override it. Codex Cloud `delegate --wait` returns the cloud thread ID and
+the turn's final answer after the cloud turn ends; `--content` and
+`result --content` return the answer. Continue the thread with
+`agentctl continue <id>`, which keeps the account. Content flags are
+unavailable for Cursor Cloud. Cursor Cloud handoff runs
 on the calling host, including when selected by a pool. When
 `launch_status=handoff`, call the host native CloudAgent tool with the
 handoff model, repo, branch and original prompt only when launching.

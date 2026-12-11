@@ -13,6 +13,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
+	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
 )
@@ -334,8 +335,12 @@ func writeDetachedPlan(renderer output.Renderer, binding model.DelegationBinding
 	}
 	document.Result["lifecycle"] = map[string]any{"owner": "detached_process", "parent_independent": true, "restart_durable": false,
 		"reboot_recovery": false, "collection": "await <id> --content; stops on terminal state or attention", "authority": "native"}
-	if binding.NativePlan.Cloud != nil {
-		document.Result["lifecycle"].(map[string]any)["collection"] = "status <id> or await <id> returns the cloud submission receipt"
+	if launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
+		if codexCloudExecPlan(binding, nil) {
+			document.Result["lifecycle"].(map[string]any)["collection"] = "status <id> or await <id> returns the cloud receipt after the cloud turn ends"
+		} else {
+			document.Result["lifecycle"].(map[string]any)["collection"] = legacyCodexCloudCollection
+		}
 	}
 	if err := renderer.Success(output.Success{Result: document.Result, NextActions: document.NextActions, Lines: []output.Line{{Lead: "delegate.plan", Fields: []output.Field{{Name: "owner", Value: "detached_process"}}}}}); err != nil {
 		return output.Wrap(output.CodeInternal, "write detached plan", false, err)

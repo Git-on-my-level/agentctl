@@ -771,7 +771,12 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 				if errors.Is(launchCtx.Err(), context.DeadlineExceeded) {
 					message = "agentctl run deadline elapsed"
 				}
-				last = adapter.Result{Success: false, State: adapter.StateCancelled, Error: message, SessionRef: launch.Session.Ref}
+				cancelled := adapter.Result{Success: false, State: adapter.StateCancelled, Error: message, SessionRef: launch.Session.Ref}
+				// An interrupted cloud turn keeps its thread ID: the thread can still hold work.
+				if id := stringData(last.Data, "session_id"); id != "" && launchrecipe.SupportsCloudEnvironment(execution.Adapter) {
+					cancelled.Data = map[string]any{"session_id": id}
+				}
+				last = cancelled
 			}
 			a.settleSteerInbox(c, execution.ID, inbox)
 			writeJournal, current, openProblem := a.openExecutionWriteOwned(c, execution.ID)
@@ -2365,6 +2370,10 @@ func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journ
 	if launchrecipe.SupportsCloudEnvironment(execution.Adapter) {
 		if id := stringData(result.Data, "session_id"); id != "" {
 			execution.CloudReceipt = &model.CloudReceipt{SessionID: id, SessionURL: stringData(result.Data, "session_url")}
+			if execution.Delegation != nil && execution.Delegation.NativePlan != nil && execution.Delegation.NativePlan.Cloud != nil {
+				target := execution.Delegation.NativePlan.Cloud
+				execution.CloudReceipt.EnvironmentID, execution.CloudReceipt.Repo, execution.CloudReceipt.Account = target.EnvironmentID, target.Repo, target.Account
+			}
 		}
 	}
 	if result.TokenUsage != nil {

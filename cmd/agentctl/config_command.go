@@ -478,6 +478,13 @@ func (a *app) configSetProfile(renderer output.Renderer, path string, args []str
 					}
 				}
 			}
+			// set-profile cannot author per-repository maps; keep reviewed ones.
+			if adapter.Environments == nil {
+				adapter.Environments, _, err = config.CloudAdapterEnvironments(existing, harness)
+				if err != nil {
+					return output.Wrap(output.CodeUsage, "resolve cloud environments", false, err)
+				}
+			}
 			adapters[adapterName] = adapter
 		}
 		if environment != "" && !cloudConfigured {

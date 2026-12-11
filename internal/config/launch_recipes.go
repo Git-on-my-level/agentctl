@@ -88,7 +88,10 @@ func CheckLaunchRecipes(profile Profile) LaunchRecipeReport {
 			}
 		}
 		if err == nil && launchrecipe.SupportsCloudEnvironment(harness) {
-			input.Environment, err = CloudAdapterEnvironment(profile, harness)
+			var environments map[string]string
+			var fallback string
+			environments, fallback, err = CloudAdapterEnvironments(profile, harness)
+			input.Environment = anyCloudEnvironment(environments, fallback)
 		}
 		if err == nil {
 			var recipe launchrecipe.Recipe

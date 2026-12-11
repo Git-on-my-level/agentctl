@@ -72,6 +72,7 @@ var steerRoutes = map[string]steerRoute{
 	"zcode":       {resume: zcodeResumeArgv, unavailable: "ZCode has no verified steering route; only exited-turn continuation is supported"},
 	"opencode":    {resume: opencodeResumeArgv, unavailable: "OpenCode background turns can outlive the client; only exited-turn continuation is supported"},
 	"devin":       {resume: acpResumeArgv, unavailable: "devin ACP cancel plus reprompt steering has not been verified against the real CLI; print mode does not report its session id"},
+	"codex-cloud": {resume: codexCloudResumeArgv, unavailable: "codex exec --cloud blocks until the cloud turn ends; interrupting the local client is not verified to stop or keep the remote turn, so only completed-turn continuation is supported"},
 	"devin-cloud": {resume: acpResumeArgv, unavailable: "devin cloud ACP cancel plus reprompt steering has not been verified against the real service"},
 	"multica":     {unavailable: "Multica owns run input; no verified steering route exists for the current CLI", unresumable: "Multica owns issue and run continuation"},
 }

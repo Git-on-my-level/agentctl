@@ -631,13 +631,24 @@ adapter does not establish a Multica runtime or change Multica dispatch policy.
 
 Name the cloud harness or a configured pool. The
 [cloud adapters](adapters.md#codex-cloud-and-cursor-cloud)
-document the native submission receipts and host handoff. For
-`codex-cloud`, `--wait` returns the receipt after the local CLI exits.
-Task content remains with the provider. Content flags and result assertions
-return `delegate_cloud_content_unavailable` before submission or replay
-collection. Check the apply action's `preconditions` before applying a diff.
-If neither the request nor the profile supplies an environment ID, preflight
-exits 2 with `delegate_cloud_environment_required` before launch. Use
+document the native cloud receipts and host handoff. For
+`codex-cloud`, `--wait` returns the receipt and the turn's final answer after
+the cloud turn ends and the local CLI exits. `--content` and result
+assertions read that answer, the last `agent_message` of the turn. Send a
+follow-up turn with `agentctl continue`; it resumes the same cloud thread
+with the frozen launcher, so a pooled turn keeps its account. Only
+`cursor-cloud` returns `delegate_cloud_content_unavailable`.
+
+`selector.settings.repo` (`owner/repo` or a bare repository name) names the
+target repository that picks a saved environment; without it the GitHub
+`origin` of `--cwd` is used when present. `selector.settings.environment`
+names the environment directly. Both are launch settings: they are part of
+the request digest and the frozen launch plan but not of the journaled
+selector. Other harnesses refuse `selector.settings.repo`. A pool chooses among the cloud accounts with an environment for the
+target repository, as described in
+[cloud delegation settings](configuration.md#cloud-delegation-settings).
+If nothing supplies an environment ID, preflight exits 2 with
+`delegate_cloud_environment_required` before launch. Use
 `config set-profile --name NAME --environment ENV_ID` to configure a profile
 default, adding `--replace` when replacing an existing profile.
 

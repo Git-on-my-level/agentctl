@@ -813,25 +813,49 @@ provider resources or mutate session caches.
 ### Codex Cloud and Cursor Cloud
 
 Name the cloud harness in `selector.harness`, or choose a configured
-`selector.pool` that contains it. Both use a pushed GitHub branch and
-stay out of local workspace ownership. Cloud access, model availability,
-and branch availability are resolved by the provider. Structured Multica
-delegation remains unavailable.
+`selector.pool` that contains it. Both stay out of local workspace
+ownership. Cloud access and model availability are resolved by the
+provider. Structured Multica delegation remains unavailable.
 
 | Harness | Native authority | How to collect |
 | --- | --- | --- |
-| `codex-cloud` | `codex cloud exec --env ID --branch BRANCH -c 'model="MODEL"' -- PROMPT` | `--wait` returns the cloud task ID after submission. Use the returned status and diff commands to follow progress and review changes. Apply is explicit. |
+| `codex-cloud` | `codex exec --cloud --env ID --skip-git-repo-check --json -m MODEL -` with the prompt on stdin (Codex 0.175 or later) | `--wait` returns the cloud thread ID and the turn's final answer after the cloud turn ends; `result --content` and `delegate --content` return the answer. Send a follow-up turn with `agentctl continue`, which runs `codex exec resume --cloud --skip-git-repo-check --json ID -` with the same account's launcher. Open the thread with `codex resume --cloud ID`. |
 | `cursor-cloud` | Host-native `CloudAgent` tool | Both plan and execution requests return `launch_status: "handoff"` with the model, GitHub `owner/repo`, branch and prompt source. Invoke `CloudAgent` from the calling host using the original prompt. |
 
-Codex Cloud plans show prompt-free argv, launch environment, and
-`cloud.repo` and `cloud.branch` derived from local Git metadata. A plan
-runs no provider CLI. With `--detach`, use `agentctl await <id>` or
-`agentctl status <id>` for the local launcher's `cloud_receipt`. A
-completed local execution means the launch CLI returned a recognized
-receipt and exited successfully. The cloud task continues under provider
-authority. A failed or interrupted submission can leave remote work
-behind. Inspect any returned receipt and check the provider before using
-a new request key. Replaying the original key recovers the journaled launch.
+Codex 0.175 removed `codex cloud exec`, `status`, `diff` and `apply`.
+`codex exec --cloud` starts a thread in a saved environment and streams
+JSONL until the cloud turn ends. A saved environment ID has the form
+`<owner>~asenvcfg_<hex>`. The legacy `ccarenv_` IDs that a running cloud
+task prints are runtime IDs, and `thread/start` rejects them with gRPC
+code 3 (`INVALID_ARGUMENT`). The saved environment pins its repository
+and ref, and the CLI has no branch option. `codex-cloud` therefore reads
+no local Git metadata and refuses `selector.settings.branch` with
+`delegate_cloud_branch_unavailable`. A `ccarenv_` ID fails at launch with `cloud_runtime_environment`; a stored one still loads, so `config set-profile --replace` can fix it.
+
+Codex Cloud plans show prompt-free argv, launch environment and the
+resolved `cloud` target (`repo`, `environment_id`, `environment_key`,
+and the pool `account`). A plan runs no provider CLI. With `--detach`, use
+`agentctl await <id>` or `agentctl status <id>` for the local launcher's
+`cloud_receipt`, which repeats the resolved environment, repository and
+account. The adapter keeps the JSONL lifecycle lines (`thread.started`,
+`turn.*`, `error`) and the text of the last `agent_message` of the last
+turn, cut to 1 MiB; it drains everything else. A long turn's command
+output never reaches the journal or the output limit, and one JSONL line
+longer than 4 MiB is skipped unread. The answer is stored only for a
+completed turn.
+
+`agentctl continue <id>` resumes a completed Codex Cloud turn on the same
+thread with `codex exec resume --cloud --skip-git-repo-check --json
+THREAD -`. It reuses the frozen launcher, so a pooled turn stays on its
+account, and omits `--env` and `-m`, which Codex 0.176 and later refuse
+on resume: the thread keeps its environment and model. Steering and
+failed-turn recovery are unavailable, because interrupting the local
+client is not verified to stop or keep the remote turn. A completed local execution
+means the launcher reported `turn.completed` and exited successfully.
+A failed, cancelled or interrupted launch still records the cloud
+thread ID when `thread.started` arrived. The thread can hold work, so
+open it before using a new request key. Replaying the original key
+recovers the journaled launch.
 
 Cursor handoff reads the checkout's repository-local origin, including linked
 worktrees, and starts no process or journal record. The caller owns

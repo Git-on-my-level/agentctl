@@ -114,8 +114,12 @@ func Build(in Input) (Recipe, error) {
 	if in.Environment != "" && (!SupportsCloudEnvironment(harness) || !ValidCloudEnvironment(in.Environment)) {
 		return Recipe{}, fail("invalid_cloud_environment", "environment requires codex-cloud and a valid environment ID")
 	}
-	if in.Branch != "" && ((harness != "codex-cloud" && harness != "cursor-cloud") || !ValidCloudBranch(in.Branch)) {
-		return Recipe{}, fail("invalid_cloud_branch", "branch requires codex-cloud or cursor-cloud and a valid git branch name")
+	if in.Branch != "" && harness == "codex-cloud" {
+		// Codex 0.175 removed `codex cloud exec --branch`; the saved environment pins repository and ref.
+		return Recipe{}, fail("cloud_branch_unavailable", "codex-cloud starts from the saved environment's repository and ref and accepts no branch")
+	}
+	if in.Branch != "" && (harness != "cursor-cloud" || !ValidCloudBranch(in.Branch)) {
+		return Recipe{}, fail("invalid_cloud_branch", "branch requires cursor-cloud and a valid git branch name")
 	}
 	var recipe Recipe
 	switch harness {

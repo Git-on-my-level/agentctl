@@ -1,74 +1,265 @@
 package adapter
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"regexp"
 	"strings"
 )
 
-var (
-	codexCloudURL = regexp.MustCompile(`https://chatgpt\.com/(?:codex/(?:cloud/)?tasks/|remote/)(task_[A-Za-z0-9_-]{1,200})(?:$|[[:space:]?#)"'])`)
-	codexCloudID  = regexp.MustCompile(`^task_[A-Za-z0-9_-]{1,200}$`)
+// Codex 0.175 removed `codex cloud exec`. `codex exec --cloud --json` streams
+// JSONL until the cloud turn ends: thread.started names the cloud thread and
+// turn.completed or turn.failed ends it.
+var codexCloudThreadID = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
+
+// cloudLifecycleLineLimit bounds one retained JSONL line. Lifecycle events are
+// small; longer lines carry item output and are skipped.
+const cloudLifecycleLineLimit = 64 << 10
+
+// cloudAnswerLineLimit bounds the one JSONL line buffered to read the final
+// agent_message; longer lines are skipped without being held. The answer
+// itself is cut to cloudAnswerLimit, the result-content bound.
+const (
+	cloudAnswerLineLimit = 4 << 20
+	cloudAnswerLimit     = 1 << 20
 )
 
 func NewCodexCloud() Adapter {
-	return newCloudAdapter("codex-cloud", "codex", codexCloudURL, codexCloudID)
+	return newCloudAdapter("codex-cloud", "codex")
 }
 
-func newCloudAdapter(name, binary string, link, id *regexp.Regexp) Adapter {
-	m := baseManifest(name, "0.1.0", name+"_session", "cloud-receipt", []CapabilityDeclaration{
+func newCloudAdapter(name, binary string) Adapter {
+	// The final agent_message of the turn is the answer, as for local codex.
+	resultContent := resultContentDecl(CapabilitySupported, "agent_message")
+	resultContent.Constraints["required_output_mode"] = "json"
+	resultContent.Constraints["required_argv"] = map[string]any{"flag": "--json", "kind": "presence"}
+	m := baseManifest(name, "0.3.0", name+"_session", "cloud-receipt", []CapabilityDeclaration{
 		capDecl(CapabilityLaunch, CapabilitySupported), sameProcessDecl(CapabilitySnapshot, CapabilityDegraded),
-		sameProcessDecl(CapabilityEvents, CapabilitySupported), sameProcessDecl(CapabilityResult, CapabilitySupported),
+		sameProcessDecl(CapabilityEvents, CapabilitySupported), sameProcessDecl(CapabilityResult, CapabilitySupported), resultContent,
 	})
 	m.Placement = PlacementCloud
 	m.ExecutableDiscovery[0].Value = binary
 	m.ProbeActions = []ProbeAction{} // Executable discovery suffices. Plans never start the cloud CLI.
-	m.StructuredOutput.DiscoveryKeys = []string{"session_id", "session_url"}
-	m.StructuredOutput.TerminalKeys = []string{"cloud_submission"}
+	m.StructuredOutput.DiscoveryKeys = []string{"session_id"}
+	m.StructuredOutput.TerminalKeys = []string{"cloud_turn"}
 	return &cloudAdapter{NativeAdapter: newNativeAdapter(nativeConfig{
 		Manifest: m, Binary: binary, LaunchKind: name + "_session",
-		Parser: cloudReceiptParser{link: link, id: id}, WholeStdout: true,
+		Parser: cloudReceiptParser{id: codexCloudThreadID}, WholeStdout: true,
 	})}
 }
 
 type cloudAdapter struct{ *NativeAdapter }
 
 func (a *cloudAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, error) {
-	if a.Name() == "codex-cloud" && (len(req.Argv) < 3 || req.Argv[1] != "cloud" || req.Argv[2] != "exec") {
-		return LaunchResult{}, invalidRequest("codex-cloud requires cloud exec")
+	if a.Name() == "codex-cloud" && !codexCloudArgv(req.Argv) {
+		return LaunchResult{}, invalidRequest("codex-cloud requires exec --cloud or exec resume --cloud")
 	}
 	return a.NativeAdapter.Launch(ctx, req)
 }
 
-type cloudReceiptParser struct{ link, id *regexp.Regexp }
+// codexCloudArgv accepts a first turn (`exec --cloud`) or a follow-up turn on
+// the same cloud thread (`exec resume --cloud`).
+func codexCloudArgv(argv []string) bool {
+	switch {
+	case len(argv) >= 3 && argv[1] == "exec" && argv[2] == "--cloud":
+		return true
+	case len(argv) >= 4 && argv[1] == "exec" && argv[2] == "resume" && argv[3] == "--cloud":
+		return true
+	}
+	return false
+}
+
+// codexCloudResumeArgv continues a completed cloud thread with
+// `codex exec resume --cloud`. Codex 0.176+ refuses --env and -m on resume:
+// the thread keeps its saved environment and model. The prompt arrives on
+// stdin, as for the first turn.
+func codexCloudResumeArgv(base []string, sessionID, delivery string) ([]string, error) {
+	if delivery != PromptDeliveryStdin {
+		return nil, fmt.Errorf("codex-cloud resume requires stdin prompt delivery")
+	}
+	if !codexCloudArgv(base) || !argvHasFlag(base, "--json") {
+		return nil, fmt.Errorf("codex-cloud resume requires exec --cloud --json")
+	}
+	return []string{base[0], "exec", "resume", "--cloud", "--skip-git-repo-check", "--json", sessionID, "-"}, nil
+}
+
+type cloudReceiptParser struct{ id *regexp.Regexp }
 
 func (p cloudReceiptParser) Name() string { return "cloud-receipt" }
 
-func (p cloudReceiptParser) Parse(line []byte, stderr bool) parsedObservation {
+// IsCodexCloudThreadID reports whether id is a Codex Cloud thread ID from
+// `codex exec --cloud`, as opposed to a legacy `codex cloud exec` task ID.
+func IsCodexCloudThreadID(id string) bool { return codexCloudThreadID.MatchString(id) }
+
+type cloudEvent struct {
+	Type     string `json:"type"`
+	ThreadID string `json:"thread_id"`
+	Message  string `json:"message"`
+	Error    any    `json:"error"`
+}
+
+// Parse reads the retained lifecycle lines of one `codex exec --cloud --json`
+// run. The receipt keeps the cloud thread ID even when the turn failed, so the
+// caller can find work the cloud may still hold.
+func (p cloudReceiptParser) Parse(document []byte, stderr bool) parsedObservation {
 	if stderr {
 		return parsedObservation{}
 	}
-	text := string(line)
-	data := map[string]any{"terminal_source_state": "cloud_submission"}
-	id := ""
-	for line := range strings.SplitSeq(text, "\n") {
-		field := strings.TrimSpace(line)
-		for _, prefix := range []string{"Task ID:", "Session ID:", "Submitted as ", "Created task "} {
-			field = strings.TrimSpace(strings.TrimPrefix(field, prefix))
+	return p.parseStream(cloudStream{lifecycle: document})
+}
+
+// parseStream reads the retained lifecycle lines and attaches the turn's last
+// agent_message as the answer of a completed turn only.
+func (p cloudReceiptParser) parseStream(stream cloudStream) parsedObservation {
+	document := stream.lifecycle
+	data := map[string]any{"terminal_source_state": "cloud_turn"}
+	id, completed, failure := "", false, ""
+	for line := range bytes.SplitSeq(document, []byte("\n")) {
+		var event cloudEvent
+		if json.Unmarshal(bytes.TrimSpace(line), &event) != nil {
+			continue
 		}
-		if value := p.id.FindString(field); value != "" && value == field {
-			id = value
-			break
+		switch event.Type {
+		case "thread.started":
+			if id == "" && p.id.MatchString(event.ThreadID) {
+				id = event.ThreadID
+			}
+		// The last lifecycle outcome wins: a retried error can precede turn.completed.
+		case "turn.completed":
+			completed, failure = true, ""
+		case "turn.failed", "error":
+			message, _ := codexErrorParts(event.Error)
+			completed, failure = false, firstNonEmpty(message, strings.TrimSpace(event.Message), "cloud turn failed")
 		}
-	}
-	if match := p.link.FindStringSubmatch(text); match != nil {
-		data["session_url"] = strings.TrimRight(match[0], " \t\r\n?#)\"'")
-		id = match[1]
 	}
 	if id == "" {
 		data["diagnostic_code"] = "cloud_receipt_missing"
-		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: "cloud launcher returned no recognized submission receipt", Data: data}
+		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: "cloud launcher returned no recognized cloud thread", Data: data}
 	}
 	data["session_id"] = id
-	return parsedObservation{Kind: "result", Terminal: true, Success: true, State: StateCompleted, Data: data}
+	switch {
+	case failure != "":
+		data["diagnostic_code"] = "cloud_turn_failed"
+		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: boundedString(strings.TrimSpace(failure), 1024), Data: data}
+	case !completed:
+		data["diagnostic_code"] = "cloud_turn_incomplete"
+		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: "cloud launcher exited before the cloud turn completed", Data: data}
+	}
+	obs := parsedObservation{Kind: "result", Terminal: true, Success: true, State: StateCompleted, Data: data}
+	if stream.answer != "" {
+		obs.Content, obs.ContentType, obs.ContentSource, obs.ContentTruncated = stream.answer, "text/plain", "assistant", stream.answerTruncated
+	}
+	return obs
+}
+
+// cloudStream is what one `codex exec --cloud --json` run leaves behind: its
+// lifecycle lines and the last agent_message of the last turn.
+type cloudStream struct {
+	lifecycle       []byte
+	answer          string
+	answerTruncated bool
+}
+
+// readCloudStream drains the whole stream so the CLI never blocks on a full
+// pipe. It keeps lifecycle lines up to limit bytes and the text of the latest
+// agent_message, replacing any earlier one. Other item lines can carry command
+// output of any size and are dropped as they are read, so memory stays bounded
+// by one line of at most cloudAnswerLineLimit bytes.
+func readCloudStream(r io.Reader, limit int) cloudStream {
+	reader := bufio.NewReaderSize(r, cloudLifecycleLineLimit)
+	var stream cloudStream
+	var kept bytes.Buffer
+	var line []byte
+	var tail []byte
+	oversized := false
+	sawItemCompleted := false
+	sawAgentMessage := false
+	for {
+		chunk, partial, err := reader.ReadLine()
+		if !oversized && len(line)+len(chunk) <= cloudAnswerLineLimit {
+			line = append(line, chunk...)
+		} else {
+			if !oversized {
+				oversized = true
+				sawItemCompleted = bytes.Contains(line, []byte(`"item.completed"`))
+				sawAgentMessage = bytes.Contains(line, []byte(`"agent_message"`))
+				tail = append(tail[:0], line[max(0, len(line)-64):]...)
+				line = line[:0]
+			}
+			// Scan a small rolling window across chunks so JSON key order never hides
+			// "item.completed" or "agent_message" at the tail of an oversized line.
+			if !sawItemCompleted || !sawAgentMessage {
+				window := append(tail, chunk...)
+				if !sawItemCompleted && bytes.Contains(window, []byte(`"item.completed"`)) {
+					sawItemCompleted = true
+				}
+				if !sawAgentMessage && bytes.Contains(window, []byte(`"agent_message"`)) {
+					sawAgentMessage = true
+				}
+				tail = append(tail[:0], window[max(0, len(window)-64):]...)
+			}
+		}
+		if !partial {
+			if !oversized && len(line) > 0 {
+				stream.observe(line, &kept, limit)
+			} else if oversized && sawItemCompleted && sawAgentMessage {
+				// An oversized final agent_message must invalidate any earlier
+				// intermediate answer rather than presenting stale text as final.
+				stream.answer, stream.answerTruncated = "", false
+			}
+			line, tail, oversized, sawItemCompleted, sawAgentMessage = line[:0], tail[:0], false, false, false
+		}
+		if err != nil {
+			stream.lifecycle = kept.Bytes()
+			return stream
+		}
+	}
+}
+
+func (s *cloudStream) observe(line []byte, kept *bytes.Buffer, limit int) {
+	var event struct {
+		Type string `json:"type"`
+		Item struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"item"`
+	}
+	if json.Unmarshal(line, &event) != nil {
+		return
+	}
+	switch event.Type {
+	case "turn.started":
+		// An answer belongs to the turn that produced it.
+		s.answer, s.answerTruncated = "", false
+	case "item.completed":
+		if event.Item.Type == "agent_message" {
+			s.answer, s.answerTruncated = boundedCloudAnswer(event.Item.Text, cloudAnswerLimit)
+		}
+		return
+	}
+	switch event.Type {
+	case "thread.started", "turn.started", "turn.completed", "turn.failed", "error":
+		if len(line) <= cloudLifecycleLineLimit && kept.Len()+len(line)+1 <= limit {
+			kept.Write(line)
+			kept.WriteByte('\n')
+		}
+	}
+}
+
+// boundedCloudAnswer preserves exact text (including surrounding whitespace and
+// trailing newlines) up to limit bytes on a UTF-8 rune boundary, reporting
+// truncated only when bytes were actually dropped.
+func boundedCloudAnswer(text string, limit int) (string, bool) {
+	if limit <= 0 || len(text) <= limit {
+		return text, false
+	}
+	cut := limit
+	for cut > 0 && (text[cut]&0xc0) == 0x80 {
+		cut--
+	}
+	return text[:cut], true
 }

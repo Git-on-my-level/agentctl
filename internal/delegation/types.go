@@ -14,6 +14,9 @@ type Settings struct {
 	// AutoCompactWindow is a launch setting, not a catalog attribute: it never
 	// selects an entry. Claude Code only; other harnesses refuse it.
 	AutoCompactWindow string `json:"auto_compact_window,omitempty"`
+	// Repo names the target GitHub repository ("owner/repo" or a bare name)
+	// that picks a cloud harness's saved environment. Launch setting only.
+	Repo string `json:"repo,omitempty"`
 }
 
 // Selector is the parent-supplied constraint set. Omitted fields stay empty

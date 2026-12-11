@@ -20,7 +20,7 @@ const (
 var allowedKeys = map[string]map[string]struct{}{
 	"$":                   {"schema_version": {}, "request_key": {}, "selector": {}},
 	"$.selector":          {"harness": {}, "family": {}, "version": {}, "model": {}, "host": {}, "pool": {}, "settings": {}},
-	"$.selector.settings": {"speed": {}, "effort": {}, "access": {}, "auto_compact_window": {}, "environment": {}, "branch": {}},
+	"$.selector.settings": {"speed": {}, "effort": {}, "access": {}, "auto_compact_window": {}, "environment": {}, "branch": {}, "repo": {}},
 }
 
 // DecodeRequest accepts exactly one bounded UTF-8 JSON object. Unknown,
