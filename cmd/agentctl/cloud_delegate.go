@@ -141,6 +141,24 @@ func cloudPromptValid(prompt []byte) bool {
 // and the turn's last agent_message is the answer.
 const codexCloudCollection = "cloud receipt and final answer after the cloud turn ends; continue the thread with agentctl continue"
 
+const legacyCodexCloudCollection = "submission receipt only; use provider task status for remote completion"
+
+// codexCloudExecPlan reports whether a codex-cloud plan or receipt belongs to
+// the Codex 0.175+ `exec --cloud` flow (which yields a thread ID, stores a
+// final answer, and supports `agentctl continue`), as opposed to a pre-upgrade
+// `codex cloud exec` task submission.
+func codexCloudExecPlan(binding model.DelegationBinding, receipt *model.CloudReceipt) bool {
+	if receipt != nil {
+		return adapter.IsCodexCloudThreadID(receipt.SessionID)
+	}
+	if binding.NativePlan == nil {
+		return false
+	}
+	argv := binding.NativePlan.Argv
+	return (len(argv) >= 3 && argv[1] == "exec" && argv[2] == "--cloud") ||
+		(len(argv) >= 4 && argv[1] == "exec" && argv[2] == "resume" && argv[3] == "--cloud")
+}
+
 // cloudActions points at the Codex 0.175+ interactive thread command. Codex
 // removed the `codex cloud status|diff|apply` task commands and has no
 // read-only thread command. Follow-up turns go through agentctl continue,
@@ -216,6 +234,14 @@ func (r cloudEnvironmentRequest) detail() map[string]any {
 // of them, so a run never lands on an account that cannot open it.
 func filterCloudPoolCandidates(profile config.Profile, name string, pool config.CapacityPool, viable []viablePoolCandidate, request cloudEnvironmentRequest) ([]viablePoolCandidate, []output.Warning, *output.Error) {
 	accounts := config.CloudPoolAccounts(pool)
+	explicitCloudSetting := request.environment != "" || request.repoSource == "selector.settings.repo"
+	hasCloudCandidate := false
+	for _, item := range viable {
+		if launchrecipe.SupportsCloudEnvironment(item.resolution.Resolved.Harness) {
+			hasCloudCandidate = true
+			break
+		}
+	}
 	kept := make([]viablePoolCandidate, 0, len(viable))
 	var warnings []output.Warning
 	configured := map[string][]string{}
@@ -223,6 +249,12 @@ func filterCloudPoolCandidates(profile config.Profile, name string, pool config.
 	cloudSeen := false
 	for _, item := range viable {
 		if !launchrecipe.SupportsCloudEnvironment(item.resolution.Resolved.Harness) {
+			// When the caller explicitly supplied cloud-only repo/environment settings
+			// against a mixed pool, drop non-cloud candidates before capacity ranking so
+			// selection cannot pick a local candidate that launch will immediately reject.
+			if hasCloudCandidate && explicitCloudSetting {
+				continue
+			}
 			kept = append(kept, item)
 			continue
 		}

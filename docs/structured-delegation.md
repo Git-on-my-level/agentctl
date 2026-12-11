@@ -644,10 +644,7 @@ target repository that picks a saved environment; without it the GitHub
 `origin` of `--cwd` is used when present. `selector.settings.environment`
 names the environment directly. Both are launch settings: they are part of
 the request digest and the frozen launch plan but not of the journaled
-selector. Other harnesses refuse `selector.settings.repo`.
-`selector.settings.handoff_contract` (`default` or `none`) is reserved for the
-claude-cloud handoff footer and is refused by every harness this release
-ships. A pool chooses among the cloud accounts with an environment for the
+selector. Other harnesses refuse `selector.settings.repo`. A pool chooses among the cloud accounts with an environment for the
 target repository, as described in
 [cloud delegation settings](configuration.md#cloud-delegation-settings).
 If nothing supplies an environment ID, preflight exits 2 with

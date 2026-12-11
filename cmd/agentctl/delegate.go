@@ -536,9 +536,6 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		if request.Selector.Settings.Repo != "" && !launchrecipe.SupportsCloudEnvironment(selected.Harness) {
 			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_repo_unavailable", "selector.settings.repo picks a codex-cloud saved environment; other harnesses refuse it").WithDetail("resolved_harness", selected.Harness))
 		}
-		if request.Selector.Settings.HandoffContract != "" {
-			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_handoff_contract_unavailable", "selector.settings.handoff_contract is reserved for the claude-cloud handoff footer, which this agentctl does not ship").WithDetail("resolved_harness", selected.Harness))
-		}
 	}
 	executable, problem := delegateExecutable(profile, selected.Harness)
 	if problem != nil {
@@ -713,7 +710,6 @@ func canonicalDelegateSelector(in delegation.Selector) delegation.Selector {
 		settings.Access = strings.ToLower(strings.TrimSpace(settings.Access))
 		settings.AutoCompactWindow = strings.TrimSpace(settings.AutoCompactWindow)
 		settings.Repo = strings.TrimSpace(settings.Repo)
-		settings.HandoffContract = strings.ToLower(strings.TrimSpace(settings.HandoffContract))
 		if settings == (delegation.Settings{}) {
 			in.Settings = nil
 		} else {
@@ -730,14 +726,13 @@ func journalSelector(selector delegation.Selector) delegation.Selector {
 		return selector
 	}
 	settings := *selector.Settings
-	if settings.AutoCompactWindow == "" && settings.Environment == "" && settings.Branch == "" && settings.Repo == "" && settings.HandoffContract == "" {
+	if settings.AutoCompactWindow == "" && settings.Environment == "" && settings.Branch == "" && settings.Repo == "" {
 		return selector
 	}
 	settings.AutoCompactWindow = ""
 	settings.Environment = ""
 	settings.Branch = ""
 	settings.Repo = ""
-	settings.HandoffContract = ""
 	selector.Settings = &settings
 	if settings == (delegation.Settings{}) {
 		selector.Settings = nil
@@ -830,7 +825,11 @@ func writeDelegatePlan(renderer output.Renderer, binding model.DelegationBinding
 		result["cloud"] = binding.NativePlan.Cloud
 	}
 	if launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
-		result["lifecycle"].(map[string]any)["collection"] = codexCloudCollection
+		if codexCloudExecPlan(binding, receipt) {
+			result["lifecycle"].(map[string]any)["collection"] = codexCloudCollection
+		} else {
+			result["lifecycle"].(map[string]any)["collection"] = legacyCodexCloudCollection
+		}
 	}
 	if len(replay) != 0 && replay[0].Admission != nil {
 		result["admission"] = replay[0].Admission
@@ -1085,7 +1084,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 				result["cloud_receipt"] = execution.CloudReceipt
 			}
 			actions = cloudActions(binding, execution.CloudReceipt)
-			if execution.State == model.StateCompleted {
+			if execution.State == model.StateCompleted && execution.CloudReceipt != nil && adapter.IsCodexCloudThreadID(execution.CloudReceipt.SessionID) {
 				actions = append([]output.NextAction{{Label: "Retrieve the cloud turn's final answer", Argv: []string{"agentctl", "result", execution.ID.String(), "--content"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}}}, actions...)
 			}
 			if !execution.State.Terminal() {

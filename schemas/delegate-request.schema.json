@@ -84,7 +84,6 @@
             "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$", "description": "Saved Codex Cloud environment ID for codex-cloud (required at launch)."},
             "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for cursor-cloud; codex-cloud refuses it because the saved environment owns the ref."},
             "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$", "description": "codex-cloud target repository (owner/repo or bare name) that selects the saved environment; defaults to the GitHub origin of --cwd. Other harnesses refuse it."},
-            "handoff_contract": {"enum": ["default", "none"], "description": "Reserved for the claude-cloud handoff footer; refused by every harness this release ships."},
             "auto_compact_window": {
               "description": "Claude Code compaction window in tokens; other harnesses refuse it.",
               "type": "string",

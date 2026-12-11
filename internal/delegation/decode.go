@@ -20,7 +20,7 @@ const (
 var allowedKeys = map[string]map[string]struct{}{
 	"$":                   {"schema_version": {}, "request_key": {}, "selector": {}},
 	"$.selector":          {"harness": {}, "family": {}, "version": {}, "model": {}, "host": {}, "pool": {}, "settings": {}},
-	"$.selector.settings": {"speed": {}, "effort": {}, "access": {}, "auto_compact_window": {}, "environment": {}, "branch": {}, "repo": {}, "handoff_contract": {}},
+	"$.selector.settings": {"speed": {}, "effort": {}, "access": {}, "auto_compact_window": {}, "environment": {}, "branch": {}, "repo": {}},
 }
 
 // DecodeRequest accepts exactly one bounded UTF-8 JSON object. Unknown,
@@ -273,11 +273,6 @@ func validateRequest(req Request) error {
 		case "", "coding", "read_only":
 		default:
 			return requestError("invalid_access", "settings.access must be coding or read_only", "$.selector.settings.access", "$.selector.settings")
-		}
-		switch strings.ToLower(strings.TrimSpace(req.Selector.Settings.HandoffContract)) {
-		case "", "default", "none":
-		default:
-			return requestError("invalid_handoff_contract", "settings.handoff_contract must be default or none", "$.selector.settings.handoff_contract", "$.selector.settings")
 		}
 	}
 	return nil

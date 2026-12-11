@@ -366,7 +366,6 @@ func TestCodexCloudAdapterEnvironmentsByRepository(t *testing.T) {
 		{`{"harness":"codex-cloud","model":"fixture-model","settings":{"repo":"dup"}}`, "delegate_cloud_repo_ambiguous"},
 		{`{"harness":"codex-cloud","model":"fixture-model","settings":{"repo":"someone/else"}}`, "delegate_cloud_environment_required"},
 		{`{"harness":"codex-cloud","model":"fixture-model","settings":{"repo":"../x"}}`, "delegate_invalid_cloud_repo"},
-		{`{"harness":"codex-cloud","model":"fixture-model","settings":{"handoff_contract":"none"}}`, "delegate_handoff_contract_unavailable"},
 	} {
 		f.selectRequest(t, tc.selector)
 		if _, out := f.invoke("PRIVATE PROMPT", "--plan"); !strings.Contains(out, tc.want) {
@@ -390,5 +389,75 @@ func TestCodexCloudAdapterEnvironmentsByRepository(t *testing.T) {
 	g.selectRequest(t, `{"family":"grok","settings":{"repo":"owner/project"}}`)
 	if code, out := g.invoke("task", "--plan"); code == 0 || !strings.Contains(out, "delegate_cloud_repo_unavailable") {
 		t.Fatalf("local harness accepted repo: %d %s", code, out)
+	}
+}
+
+func TestCodexCloudMixedPoolFiltersNonCloudOnExplicitCloudSettings(t *testing.T) {
+	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", codexCloudJSONL, false)
+	localBin := filepath.Join(f.root, "codex-local")
+	if err := os.WriteFile(localBin, []byte("#!/bin/sh\necho local\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	body, err := os.ReadFile(f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(body, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	prof := cfg["profiles"].(map[string]any)["test"].(map[string]any)
+	prefs := prof["agent_preferences"].(map[string]any)["preferred"].([]any)
+	prefs = append(prefs, map[string]any{"agent": "codex", "model": "fixture-model"})
+	prof["agent_preferences"].(map[string]any)["preferred"] = prefs
+	cloudBin := prof["adapters"].(map[string]any)["codex-cloud"].(map[string]any)["executable"].(string)
+	prof["capacity"] = map[string]any{
+		"pools": map[string]any{
+			"mixed": map[string]any{
+				"candidates": []any{
+					map[string]any{"harness": "codex", "model": "fixture-model", "account": "codex-local", "executable": localBin},
+					map[string]any{"harness": "codex-cloud", "model": "fixture-model", "account": "codex-1", "executable": cloudBin, "environments": map[string]string{"owner/project": "env-project"}},
+				},
+			},
+		},
+	}
+	if body, err = json.Marshal(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.config, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, selector := range []string{
+		`{"pool":"mixed","settings":{"repo":"owner/project"}}`,
+		`{"pool":"mixed","settings":{"environment":"env-explicit"}}`,
+	} {
+		f.selectRequest(t, selector)
+		code, out := f.invoke("PRIVATE PROMPT", "--plan")
+		if code != 0 || !strings.Contains(out, `"harness":"codex-cloud"`) {
+			t.Fatalf("%s did not select codex-cloud: %d %s", selector, code, out)
+		}
+	}
+}
+
+func TestCodexCloudLegacyPlanDetection(t *testing.T) {
+	legacyBinding := model.DelegationBinding{
+		Resolved:   model.DelegationTarget{Harness: "codex-cloud"},
+		NativePlan: &model.DelegationNativePlan{Argv: []string{"codex", "cloud", "exec", "--env", "env-1", "--"}},
+	}
+	if codexCloudExecPlan(legacyBinding, nil) {
+		t.Fatalf("legacy codex cloud exec plan reported as exec --cloud")
+	}
+	if codexCloudExecPlan(legacyBinding, &model.CloudReceipt{SessionID: "task_e_legacy"}) {
+		t.Fatalf("legacy task_e receipt reported as exec --cloud")
+	}
+	modernBinding := model.DelegationBinding{
+		Resolved:   model.DelegationTarget{Harness: "codex-cloud"},
+		NativePlan: &model.DelegationNativePlan{Argv: []string{"codex", "exec", "--cloud", "--env", "env-1", "--json", "-"}},
+	}
+	if !codexCloudExecPlan(modernBinding, nil) {
+		t.Fatalf("modern exec --cloud plan not detected")
+	}
+	if !codexCloudExecPlan(modernBinding, &model.CloudReceipt{SessionID: codexCloudThread}) {
+		t.Fatalf("modern thread receipt not detected")
 	}
 }

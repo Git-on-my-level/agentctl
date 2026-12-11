@@ -17,9 +17,6 @@ type Settings struct {
 	// Repo names the target GitHub repository ("owner/repo" or a bare name)
 	// that picks a cloud harness's saved environment. Launch setting only.
 	Repo string `json:"repo,omitempty"`
-	// HandoffContract is "default" or "none". It is reserved for the
-	// claude-cloud handoff footer; other harnesses refuse it.
-	HandoffContract string `json:"handoff_contract,omitempty"`
 }
 
 // Selector is the parent-supplied constraint set. Omitted fields stay empty

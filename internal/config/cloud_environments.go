@@ -125,12 +125,24 @@ func CloudAdapterEnvironments(profile Profile, harness string) (map[string]strin
 	}
 	var merged map[string]string
 	folded := map[string]string{}
-	for name, adapter := range profile.Adapters {
+	names := make([]string, 0, len(profile.Adapters))
+	for name := range profile.Adapters {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		adapter := profile.Adapters[name]
 		canonical, err := launchrecipe.CanonicalHarness(name)
 		if err != nil || canonical != harness {
 			continue
 		}
-		for key, id := range adapter.Environments {
+		keys := make([]string, 0, len(adapter.Environments))
+		for key := range adapter.Environments {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			id := adapter.Environments[key]
 			lower := strings.ToLower(key)
 			if earlier, ok := folded[lower]; ok {
 				if merged[earlier] != id {
