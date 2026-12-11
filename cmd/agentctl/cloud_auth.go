@@ -38,12 +38,12 @@ func cloudAuthTargetFor(harness string, binding *model.DelegationBinding) (cloud
 // with no journaled run and no failover to another pool account. An expiring
 // or unverifiable login launches with a warning: runtime classification
 // still catches a real auth failure.
-func (a *app) cloudAuthPreflight(ctx context.Context, harness string, binding *model.DelegationBinding) ([]output.Warning, *output.Error) {
+func (a *app) cloudAuthPreflight(ctx context.Context, harness, cwd string, binding *model.DelegationBinding) ([]output.Warning, *output.Error) {
 	target, ok := cloudAuthTargetFor(harness, binding)
 	if !ok {
 		return nil, nil
 	}
-	check := cloudauth.Probe(ctx, target.harness, target.executable, a.now().UTC())
+	check := cloudauth.ProbeInDir(ctx, target.harness, target.executable, cwd, a.now().UTC())
 	guidance := cloudauth.RefreshGuidance(target.harness, target.executable)
 	switch check.Status {
 	case cloudauth.StatusAuthRequired:

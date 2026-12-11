@@ -1013,9 +1013,11 @@ Unauthorized`, ...) fails with `codex_cloud_auth_required`, even before
 `thread.started`; so does a `cloud_receipt_missing` or `cloud_turn_failed`
 run whose stderr names a sign-in problem or that exits 78. Claude Cloud's
 PTY and follow-up failures do the same with `claude_cloud_auth_required`.
-The result carries the same refresh fields, and `delegate --wait` and
+The result carries the same refresh fields, and local `delegate --wait` and
 `continue --wait` attach them and the next action to the
-`execution_failed` error (`failure.code` keeps the auth code).
+`execution_failed` error (`failure.code` keeps the auth code; remote SSH
+preflight auth errors wrap their next action in `ssh -t -- <destination>`,
+while remote `--wait` preserves `failure.code` without local launcher argv).
 
 **Refresh guidance** is scoped to the launcher's own account; agentctl
 never runs it:
@@ -1043,8 +1045,9 @@ or named by `agent_preferences`) and per cloud pool candidate, with
 `scope`, `pool`, `account`, `executable`, `status`, `reason`,
 `auth_method`, `expires_at` and the refresh fields; each distinct
 launcher is probed once. `status` is `ok` when every entry is `ok`.
-It is `unavailable` when a cloud pool's candidates are all
-`auth_required`, or a standalone cloud adapter is `auth_required` and no
+It is `unavailable` when a cloud-only pool's candidates are all
+`auth_required` (mixed pools that also have non-cloud candidates stay
+`degraded`), or a standalone cloud adapter is `auth_required` and no
 pool of its harness has an `ok` or `expiring_soon` candidate; the command
 then exits 6 (`dependency_unavailable`, `diagnostic_code:
 "cloud_auth_unavailable"`) with the report at `error.details.report` and

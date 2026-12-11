@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Git-on-my-level/agentctl/internal/cloudauth"
 	"github.com/Git-on-my-level/agentctl/internal/store"
 )
 
@@ -238,5 +239,27 @@ func TestConfigDoctorLiveCloudAuth(t *testing.T) {
 	doc = decodeCloudAuth(t, out)
 	if code != 6 || doc.Error.Code != "dependency_unavailable" || doc.Error.Details["diagnostic_code"] != "cloud_auth_unavailable" || len(doc.Error.NextActions) != 2 || !strings.Contains(out, `"unavailable_pools":["cloud-claude"]`) {
 		t.Fatalf("unavailable %d %s", code, out)
+	}
+}
+
+func TestScopeRemoteCloudAuthError(t *testing.T) {
+	problem := cloudAuthRequiredError(
+		cloudAuthTarget{harness: "claude-cloud", executable: "/remote/bin/claude-2-cloud", account: "2"},
+		cloudauth.Check{Status: cloudauth.StatusAuthRequired, Reason: cloudauth.ReasonLoggedOut},
+		cloudauth.RefreshGuidance("claude-cloud", "/remote/bin/claude-2-cloud"),
+	)
+	scopeRemoteCloudAuthError(problem, "m1-mac-studio")
+	if problem.Details["remote_host"] != "m1-mac-studio" {
+		t.Fatalf("remote_host = %v", problem.Details["remote_host"])
+	}
+	if len(problem.NextActions) != 1 {
+		t.Fatalf("next actions = %+v", problem.NextActions)
+	}
+	argv := problem.NextActions[0].Argv
+	if len(argv) != 5 || argv[0] != "ssh" || argv[1] != "-t" || argv[2] != "--" || argv[3] != "m1-mac-studio" || !strings.Contains(argv[4], "/remote/bin/claude-2-cloud") {
+		t.Fatalf("scoped argv = %v", argv)
+	}
+	if !strings.Contains(problem.NextActions[0].Label, "m1-mac-studio") {
+		t.Fatalf("scoped label = %q", problem.NextActions[0].Label)
 	}
 }

@@ -37,14 +37,14 @@ const (
 
 // Check reasons.
 const (
-	ReasonLoggedOut                 = "logged_out"
-	ReasonWrongAuthMethod           = "wrong_auth_method"
-	ReasonWrongAuthMethodOAuthToken = "wrong_auth_method_oauth_token"
-	ReasonWrongAuthMethodAPIKey     = "wrong_auth_method_api_key"
-	ReasonExpired                   = "expired"
-	ReasonExpiringSoon              = "expiring_soon"
-	ReasonExecutableNotFound        = "executable_not_found"
-	ReasonProbeFailed               = "probe_failed"
+	ReasonLoggedOut              = "logged_out"
+	ReasonWrongAuthMethod        = "wrong_auth_method"
+	ReasonUnsupportedOAuthMethod = "wrong_auth_method_oauth_token"
+	ReasonUnsupportedAPIMethod   = "wrong_auth_method_api_key"
+	ReasonExpired                = "expired"
+	ReasonExpiringSoon           = "expiring_soon"
+	ReasonExecutableNotFound     = "executable_not_found"
+	ReasonProbeFailed            = "probe_failed"
 )
 
 const (
@@ -74,6 +74,12 @@ func Supported(harness string) bool { return harness == ClaudeCloud || harness =
 // Probe asks executable for its login state. An unsupported harness or a
 // probe that cannot decide returns StatusUnverified, never StatusOK.
 func Probe(ctx context.Context, harness, executable string, now time.Time) Check {
+	return ProbeInDir(ctx, harness, executable, "", now)
+}
+
+// ProbeInDir runs Probe in dir when non-empty, matching the working directory
+// of a real launch so directory-aware launchers observe the same login.
+func ProbeInDir(ctx context.Context, harness, executable, dir string, now time.Time) Check {
 	check := Check{Harness: harness, Executable: executable, Status: StatusUnverified, Reason: ReasonProbeFailed}
 	var args []string
 	switch harness {
@@ -88,7 +94,7 @@ func Probe(ctx context.Context, harness, executable string, now time.Time) Check
 		check.Reason = ReasonExecutableNotFound
 		return check
 	}
-	stdout, stderr, exitCode, notFound := run(ctx, executable, args)
+	stdout, stderr, exitCode, notFound := run(ctx, executable, dir, args)
 	if notFound {
 		check.Reason = ReasonExecutableNotFound
 		return check
@@ -101,13 +107,16 @@ func Probe(ctx context.Context, harness, executable string, now time.Time) Check
 
 // run starts executable with no stdin and bounded output. exitCode is -1
 // when the process did not exit normally (start failure, timeout, signal).
-func run(ctx context.Context, executable string, args []string) (stdout, stderr []byte, exitCode int, notFound bool) {
+func run(ctx context.Context, executable, dir string, args []string) (stdout, stderr []byte, exitCode int, notFound bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, executable, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
 	cmd.Stdin = nil
 	// A launcher whose child keeps the pipes open must not hold the probe.
 	cmd.WaitDelay = time.Second
@@ -147,7 +156,11 @@ func classifyClaude(check Check, stdout []byte, exitCode int, now time.Time) Che
 	}
 	method, _ := status.AuthMethod.(string)
 	check.AuthMethod = safeWord(method)
-	if status.LoggedIn == nil || !*status.LoggedIn {
+	if status.LoggedIn == nil {
+		check.Status, check.Reason = StatusUnverified, ReasonProbeFailed
+		return check
+	}
+	if !*status.LoggedIn {
 		check.Status, check.Reason = StatusAuthRequired, ReasonLoggedOut
 		return check
 	}
@@ -155,7 +168,7 @@ func classifyClaude(check Check, stdout []byte, exitCode int, now time.Time) Che
 	if method != "claude.ai" && !stored {
 		check.Status, check.Reason = StatusAuthRequired, ReasonWrongAuthMethod
 		if method == "oauth_token" {
-			check.Reason = ReasonWrongAuthMethodOAuthToken
+			check.Reason = ReasonUnsupportedOAuthMethod
 		}
 		return check
 	}
@@ -204,7 +217,7 @@ func classifyCodex(check Check, combined []byte, exitCode int) Check {
 	case exitCode == 0 && strings.Contains(lower, "chatgpt"):
 		check.Status, check.Reason, check.AuthMethod = StatusOK, "", "chatgpt"
 	case exitCode == 0 && strings.Contains(lower, "api key"):
-		check.Status, check.Reason, check.AuthMethod = StatusAuthRequired, ReasonWrongAuthMethodAPIKey, "api_key"
+		check.Status, check.Reason, check.AuthMethod = StatusAuthRequired, ReasonUnsupportedAPIMethod, "api_key"
 	case exitCode == exitConfigError || strings.Contains(lower, "not logged in") || strings.Contains(lower, "no login") || diagnostic.AuthenticationRequired(lower):
 		check.Status, check.Reason = StatusAuthRequired, ReasonLoggedOut
 	case exitCode == 0 && strings.Contains(lower, "logged in"):

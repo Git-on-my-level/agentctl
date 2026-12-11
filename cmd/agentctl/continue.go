@@ -482,7 +482,7 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 	if !opts.plan {
 		// A follow-up turn runs the same launcher: check its cloud login
 		// before journaling the turn; plans stay offline.
-		warnings, problem := a.cloudAuthPreflight(ctx, source.Adapter, binding)
+		warnings, problem := a.cloudAuthPreflight(ctx, source.Adapter, *source.CWD, binding)
 		if problem != nil {
 			return problem.WithDetail("continues", id.String()).WithDetail("continuation", continuation)
 		}

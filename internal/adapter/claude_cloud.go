@@ -146,7 +146,7 @@ func (claudeCloudParser) Parse(document []byte, stderr bool) parsedObservation {
 		Message   string `json:"message"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(document), &reply); err != nil {
-		if claudeCloudAuthFailure(string(document)) {
+		if claudeCloudTerminalAuthFailure(string(document)) {
 			data["diagnostic_code"] = ClaudeCloudAuthRequired
 			return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: claudeCloudAuthMessage, Data: data}
 		}
@@ -268,10 +268,11 @@ func claudeCloudSession(window []byte, ended bool) (string, string) {
 }
 
 // classifyClaudeCloudFailure names the startup failure from fixed phrases.
-// Only the fixed message is kept: terminal text can echo the prompt.
+// Only the fixed message is kept: terminal text can echo the prompt, so this
+// uses the narrow launcher-specific phrase set rather than broad stderr patterns.
 func classifyClaudeCloudFailure(window []byte, fail func(string, string) parsedObservation, code, message string) parsedObservation {
 	lower := strings.ToLower(string(window))
-	if claudeCloudAuthFailure(lower) {
+	if claudeCloudTerminalAuthFailure(lower) {
 		return fail(ClaudeCloudAuthRequired, claudeCloudAuthMessage)
 	}
 	if strings.Contains(lower, "environment") {
@@ -288,15 +289,23 @@ func classifyClaudeCloudFailure(window []byte, fail func(string, string) parsedO
 // scoped sign-in command joins it when the process finishes.
 const claudeCloudAuthMessage = "claude-cloud needs a stored claude.ai login for this launcher's account"
 
-// claudeCloudAuthFailure matches fixed sign-in phrases only.
-func claudeCloudAuthFailure(text string) bool {
+// claudeCloudTerminalAuthFailure matches only narrow launcher-specific sign-in
+// phrases safe against task prompts echoed in PTY output or unstructured stdout.
+func claudeCloudTerminalAuthFailure(text string) bool {
 	lower := strings.ToLower(text)
-	for _, phrase := range []string{"not logged in", "/login", "login required", "please log in", "authentication", "unauthorized", "invalid api key", "oauth token", "claude.ai subscription"} {
+	for _, phrase := range []string{"not logged in", "/login", "login required", "please log in", "authentication failed", "authentication required", "unauthorized", "invalid api key", "oauth token", "claude.ai subscription", "no stored claude.ai login"} {
 		if strings.Contains(lower, phrase) {
 			return true
 		}
 	}
-	return diagnostic.AuthenticationRequired(lower)
+	return false
+}
+
+// claudeCloudAuthFailure matches fixed sign-in phrases in structured JSON
+// error fields from a rejected follow-up turn.
+func claudeCloudAuthFailure(text string) bool {
+	lower := strings.ToLower(text)
+	return claudeCloudTerminalAuthFailure(lower) || diagnostic.AuthenticationRequired(lower)
 }
 
 // ansiStripper removes terminal escape sequences across read boundaries.

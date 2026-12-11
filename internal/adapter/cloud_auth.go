@@ -51,7 +51,7 @@ func (p *processRecord) applyCloudAuthLocked() {
 	}
 	code, _ := p.result.Data["diagnostic_code"].(string)
 	if code != authCode {
-		evidence := (p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "authentication_required") || (p.exitCode != nil && *p.exitCode == exitConfigError)
+		evidence := p.stderrAuthRequired || (p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "authentication_required") || (p.exitCode != nil && *p.exitCode == exitConfigError)
 		if !cloudAuthUpgradable[code] || !evidence {
 			return
 		}

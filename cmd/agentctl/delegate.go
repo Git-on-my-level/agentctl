@@ -661,7 +661,7 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	if !opts.plan {
 		// Plans stay offline; a real launch checks the chosen launcher's
 		// cloud login first and never fails over to another account.
-		warnings, problem := a.cloudAuthPreflight(ctx, selected.Harness, binding)
+		warnings, problem := a.cloudAuthPreflight(ctx, selected.Harness, cwd, binding)
 		if problem != nil {
 			return recoverAdmission(problem)
 		}

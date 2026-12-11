@@ -41,7 +41,9 @@ func TestProbeClaude(t *testing.T) {
 		{"expiring_soon", `echo '{"loggedIn":true,"authMethod":"claude.ai","loginExpiresAt":"` + soon + `"}'`, StatusExpiringSoon, ReasonExpiringSoon, "claude.ai", true},
 		{"expired", `echo '{"loggedIn":true,"authMethod":"claude.ai","loginExpiresAt":"` + past + `"}'`, StatusAuthRequired, ReasonExpired, "claude.ai", true},
 		{"logged_out", `echo '{"loggedIn":false}'; exit 1`, StatusAuthRequired, ReasonLoggedOut, "", false},
-		{"oauth_token", `echo '{"loggedIn":true,"authMethod":"oauth_token"}'`, StatusAuthRequired, ReasonWrongAuthMethodOAuthToken, "oauth_token", false},
+		{"missing_logged_in_field", `echo '{"authenticated":true}'`, StatusUnverified, ReasonProbeFailed, "", false},
+		{"empty_json_object", `echo '{}'`, StatusUnverified, ReasonProbeFailed, "", false},
+		{"oauth_token", `echo '{"loggedIn":true,"authMethod":"oauth_token"}'`, StatusAuthRequired, ReasonUnsupportedOAuthMethod, "oauth_token", false},
 		{"api_key", `echo '{"loggedIn":true,"authMethod":"api_key"}'`, StatusAuthRequired, ReasonWrongAuthMethod, "api_key", false},
 		{"banner_then_json", `echo 'notice'; echo '{"loggedIn":true,"authMethod":"claude.ai"}'`, StatusOK, "", "claude.ai", false},
 		{"exit_78", `echo 'Not logged in' >&2; exit 78`, StatusAuthRequired, ReasonLoggedOut, "", false},
@@ -69,7 +71,7 @@ func TestProbeCodex(t *testing.T) {
 		name, body, status, reason, method string
 	}{
 		{"chatgpt", `echo 'Logged in using ChatGPT' >&2`, StatusOK, "", "chatgpt"},
-		{"api_key", `echo 'Logged in using an API key - sk-***' >&2`, StatusAuthRequired, ReasonWrongAuthMethodAPIKey, "api_key"},
+		{"api_key", `echo 'Logged in using an API key - sk-***' >&2`, StatusAuthRequired, ReasonUnsupportedAPIMethod, "api_key"},
 		{"not_logged_in", `echo 'Not logged in'; exit 1`, StatusAuthRequired, ReasonLoggedOut, ""},
 		{"exit_78", `exit 78`, StatusAuthRequired, ReasonLoggedOut, ""},
 		{"refresh_reused", `echo 'refresh_token_reused'; exit 1`, StatusAuthRequired, ReasonLoggedOut, ""},
@@ -113,6 +115,25 @@ func TestProbeBoundsOutput(t *testing.T) {
 	exe := script(t, t.TempDir(), "claude-big", `head -c 1048576 /dev/zero | tr '\0' 'x'; echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	if check := Probe(context.Background(), ClaudeCloud, exe, fixedNow); check.Status != StatusUnverified {
 		t.Fatalf("oversized output must not parse: %+v", check)
+	}
+}
+
+func TestProbeInDirUsesTargetWorkingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	wantDir := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(wantDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wantReal, err := filepath.EvalSymlinks(wantDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := script(t, dir, "codex-cwd", `if [ "$(pwd -P)" = "`+wantReal+`" ]; then echo 'Logged in using ChatGPT'; exit 0; fi; echo 'Not logged in'; exit 1`)
+	if check := ProbeInDir(context.Background(), CodexCloud, exe, wantDir, fixedNow); check.Status != StatusOK {
+		t.Fatalf("ProbeInDir in target cwd = %+v", check)
+	}
+	if check := ProbeInDir(context.Background(), CodexCloud, exe, dir, fixedNow); check.Status != StatusAuthRequired {
+		t.Fatalf("ProbeInDir in other cwd = %+v", check)
 	}
 }
 
@@ -252,5 +273,13 @@ func TestEvaluate(t *testing.T) {
 	Evaluate(context.Background(), []Target{pool("claude-1-cloud", "a"), {Harness: ClaudeCloud, Scope: ScopeAdapter, Executable: "claude-1-cloud"}, {Harness: ClaudeCloud, Scope: ScopePool, Pool: "other", Executable: "claude-1-cloud"}}, fixedNow, probe)
 	if calls[ClaudeCloud+" claude-1-cloud"] != 1 {
 		t.Fatalf("probes were not deduplicated: %v", calls)
+	}
+
+	// Mixed pool (cloud + non-cloud candidate): even if all cloud candidates need
+	// sign-in, the pool stays degraded rather than unavailable.
+	statuses["codex-cloud-only"] = StatusAuthRequired
+	mixed := Evaluate(context.Background(), []Target{{Harness: CodexCloud, Scope: ScopePool, Pool: "mixed", Account: "codex", Executable: "codex-cloud-only", PoolHasNonCloud: true}}, fixedNow, probe)
+	if mixed.Status != ReportDegraded || len(mixed.UnavailablePools) != 0 {
+		t.Fatalf("mixed pool = %+v", mixed)
 	}
 }

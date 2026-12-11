@@ -92,45 +92,46 @@ type outputParser interface {
 }
 
 type processRecord struct {
-	mu               sync.Mutex
-	cmd              *exec.Cmd
-	parser           outputParser
-	ref              SourceRef
-	binding          SourceBinding
-	startedAt        time.Time
-	updatedAt        time.Time
-	done             chan struct{}
-	waitErr          error
-	exitCode         *int
-	observations     []parsedObservation
-	events           []Event
-	result           *Result
-	cloudSubmission  *Result
-	finalContent     string
-	acp              *acpSession
-	sawDevinPrint    bool
-	devinPrintAnswer string
-	contentType      string
-	contentSource    string
-	contentTruncated bool
-	lastError        string
-	stderrDiagnostic *diagnostic.Stderr
-	zcodeFailure     *zcodeFailureDiagnostic
-	parseWarnings    []string
-	metadataSeen     map[string]bool
-	metadataState    State
-	stdoutBytes      int
-	stderrBytes      int
-	maxOutput        int
-	cancelled        bool
-	pipes            sync.WaitGroup
-	resultPath       string
-	outputDir        string
-	executionID      string
-	outputPrefix     []byte
-	outputTruncated  bool
-	page             *parsedPage
-	wholeStdout      bool
+	mu                 sync.Mutex
+	cmd                *exec.Cmd
+	parser             outputParser
+	ref                SourceRef
+	binding            SourceBinding
+	startedAt          time.Time
+	updatedAt          time.Time
+	done               chan struct{}
+	waitErr            error
+	exitCode           *int
+	observations       []parsedObservation
+	events             []Event
+	result             *Result
+	cloudSubmission    *Result
+	finalContent       string
+	acp                *acpSession
+	sawDevinPrint      bool
+	devinPrintAnswer   string
+	contentType        string
+	contentSource      string
+	contentTruncated   bool
+	lastError          string
+	stderrDiagnostic   *diagnostic.Stderr
+	stderrAuthRequired bool
+	zcodeFailure       *zcodeFailureDiagnostic
+	parseWarnings      []string
+	metadataSeen       map[string]bool
+	metadataState      State
+	stdoutBytes        int
+	stderrBytes        int
+	maxOutput          int
+	cancelled          bool
+	pipes              sync.WaitGroup
+	resultPath         string
+	outputDir          string
+	executionID        string
+	outputPrefix       []byte
+	outputTruncated    bool
+	page               *parsedPage
+	wholeStdout        bool
 	// terminal marks a PTY launch whose driver owns the outcome.
 	terminal bool
 
@@ -226,6 +227,15 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 				if parsed := zcodeStderrFailure(string(line)); parsed != nil && parsed.Category == "capacity" {
 					p.stderrDiagnostic.Code = "provider_capacity"
 				}
+			}
+		}
+		if !p.stderrAuthRequired {
+			prefix := line
+			if len(prefix) > 4096 {
+				prefix = prefix[:4096]
+			}
+			if diagnostic.AuthenticationRequired(string(prefix)) {
+				p.stderrAuthRequired = true
 			}
 		}
 		if p.parser != nil && p.parser.Name() == "zcode-json" {

@@ -14,6 +14,7 @@ func TestCloudAuthTargets(t *testing.T) {
 		Capacity: &Capacity{Pools: map[string]CapacityPool{
 			"cloud-codex":  {Candidates: []CapacityCandidate{{Harness: "codex-cloud", Account: "codex", Executable: "/bin/codex"}, {Harness: "codex-cloud", Account: "codex-2", Executable: "/bin/codex-2"}}},
 			"cloud-claude": {Candidates: []CapacityCandidate{{Harness: "claude-cloud", Account: "claude-1"}, {Harness: "claude-cloud", Account: "claude-2", Executable: "/bin/claude-2-cloud"}}},
+			"mixed":        {Candidates: []CapacityCandidate{{Harness: "codex-cloud", Account: "codex", Executable: "/bin/codex"}, {Harness: "codex", Account: "codex", Executable: "/bin/codex"}}},
 			"local":        {Candidates: []CapacityCandidate{{Harness: "codex", Account: "codex", Executable: "/bin/codex"}}},
 		}},
 	}
@@ -24,6 +25,7 @@ func TestCloudAuthTargets(t *testing.T) {
 		{Harness: "claude-cloud", Scope: "pool", Pool: "cloud-claude", Account: "claude-2", Executable: "/bin/claude-2-cloud"},
 		{Harness: "codex-cloud", Scope: "pool", Pool: "cloud-codex", Account: "codex", Executable: "/bin/codex"},
 		{Harness: "codex-cloud", Scope: "pool", Pool: "cloud-codex", Account: "codex-2", Executable: "/bin/codex-2"},
+		{Harness: "codex-cloud", Scope: "pool", Pool: "mixed", Account: "codex", Executable: "/bin/codex", PoolHasNonCloud: true},
 	}
 	if got := CloudAuthTargets(profile); !reflect.DeepEqual(got, want) {
 		t.Fatalf("targets =\n%+v\nwant\n%+v", got, want)

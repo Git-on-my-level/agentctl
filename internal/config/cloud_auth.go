@@ -48,7 +48,15 @@ func CloudAuthTargets(profile Profile) []cloudauth.Target {
 	}
 	sort.Strings(pools)
 	for _, name := range pools {
-		for _, candidate := range profile.Capacity.Pools[name].Candidates {
+		candidates := profile.Capacity.Pools[name].Candidates
+		hasNonCloud := false
+		for _, candidate := range candidates {
+			if harness, err := launchrecipe.CanonicalHarness(candidate.Harness); err == nil && !cloudauth.Supported(harness) {
+				hasNonCloud = true
+				break
+			}
+		}
+		for _, candidate := range candidates {
 			harness, err := launchrecipe.CanonicalHarness(candidate.Harness)
 			if err != nil || !cloudauth.Supported(harness) {
 				continue
@@ -61,7 +69,7 @@ func CloudAuthTargets(profile Profile) []cloudauth.Target {
 					executable = launchrecipe.DefaultExecutable(harness)
 				}
 			}
-			targets = append(targets, cloudauth.Target{Harness: harness, Scope: cloudauth.ScopePool, Pool: name, Account: candidate.Account, Executable: executable})
+			targets = append(targets, cloudauth.Target{Harness: harness, Scope: cloudauth.ScopePool, Pool: name, Account: candidate.Account, Executable: executable, PoolHasNonCloud: hasNonCloud})
 		}
 	}
 	return targets

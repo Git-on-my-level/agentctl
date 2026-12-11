@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/admission"
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
@@ -95,6 +96,29 @@ func (r sshResponse) receipt() (remoteReceipt, *output.Error) {
 	return receipt, r.problem(problem)
 }
 
+// scopeRemoteCloudAuthError rewrites forwarded remote cloud sign-in actions so
+// running them on the caller's host connects to destination instead of mutating
+// a local account's credentials.
+func scopeRemoteCloudAuthError(problem *output.Error, destination string) {
+	if problem == nil || destination == "" {
+		return
+	}
+	code, _ := problem.Details["diagnostic_code"].(string)
+	if code != adapter.ClaudeCloudAuthRequired && code != adapter.CodexCloudAuthRequired {
+		return
+	}
+	problem.WithDetail("remote_host", destination)
+	for i := range problem.NextActions {
+		action := &problem.NextActions[i]
+		if len(action.Argv) == 0 {
+			continue
+		}
+		action.Argv = []string{"ssh", "-t", "--", destination, remoteCommand(action.Argv...)}
+		action.Label = "Sign the launcher's own account in again on " + destination + " (interactive; never copy credentials)"
+		action.Preconditions = append(append([]string(nil), action.Preconditions...), "run on destination host "+destination)
+	}
+}
+
 func sshStep(ctx context.Context, destination, command string, stdin []byte) (sshResponse, *output.Error) {
 	binary := os.Getenv("AGENTCTL_SSH")
 	if binary == "" {
@@ -138,6 +162,7 @@ func sshStep(ctx context.Context, destination, command string, stdin []byte) (ss
 					if document.Error.Details == nil {
 						document.Error.Details = map[string]any{}
 					}
+					scopeRemoteCloudAuthError(document.Error, destination)
 					return sshResponse{}, annotate(document.Error)
 				}
 				return sshResponse{}, annotate(delegateError(output.CodeRemoteFailure, "delegate_remote_receipt_invalid", "remote command returned an invalid error receipt").WithDetail("remote_exit_code", exit.ExitCode()))

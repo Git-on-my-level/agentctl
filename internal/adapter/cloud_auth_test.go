@@ -42,6 +42,7 @@ func TestCodexCloudAuthFailures(t *testing.T) {
 		{"json error without thread", `printf '%s\n' '{"type":"error","message":"Your access token could not be refreshed because your refresh token was already used (refresh_token_reused). Please log out and sign in again."}'; exit 1`},
 		{"turn failed after thread", `printf '%s\n' '{"type":"thread.started","thread_id":"` + cloudThreadFixture + `"}' '{"type":"turn.failed","error":{"message":"401 Unauthorized"}}'; exit 1`},
 		{"stderr only", `echo 'Error: Not logged in. Run codex login.' >&2; exit 1`},
+		{"warning before auth stderr", `echo 'Warning: deprecated flag' >&2; echo 'Error: Not logged in.' >&2; exit 1`},
 		{"exit 78", `exit 78`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,6 +72,13 @@ func TestClaudeCloudAuthFailuresNameTheLauncher(t *testing.T) {
 		assertCloudAuthGuidance(t, &result, ClaudeCloudAuthRequired, bin+" auth login --claudeai", "~/.claude-2")
 		if !strings.Contains(result.Error, "claude-2-oauth-token") {
 			t.Fatalf("guardrail lacks the OAuth token note: %q", result.Error)
+		}
+	})
+	t.Run("pty prompt echo is not auth failure", func(t *testing.T) {
+		bin := writeNamedLauncher(t, "claude-2-cloud", `printf 'Task: fix the sign in redirect and session expired banner\r\n'; exit 1`)
+		result := launchClaudeCloud(t, bin)
+		if result.Data["diagnostic_code"] != "cloud_receipt_missing" || result.Data["refresh_command"] != nil {
+			t.Fatalf("echoed task prose must not classify as auth failure: %+v", result)
 		}
 	})
 	for _, tc := range []struct{ name, body string }{

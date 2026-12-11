@@ -22,11 +22,12 @@ const (
 // Target is one configured cloud launcher: a standalone adapter or a pool
 // candidate.
 type Target struct {
-	Harness    string
-	Scope      string
-	Pool       string
-	Account    string
-	Executable string
+	Harness         string
+	Scope           string
+	Pool            string
+	Account         string
+	Executable      string
+	PoolHasNonCloud bool
 }
 
 // Entry is one target's probe outcome and its scoped refresh guidance.
@@ -93,16 +94,23 @@ func Evaluate(ctx context.Context, targets []Target, now time.Time, probe ProbeF
 			RefreshCommand: guidance.Command, RefreshArgv: guidance.Argv, Guardrail: guidance.Guardrail, IsolatedTarget: guidance.IsolatedTarget})
 	}
 	pools := map[string][]Entry{}
+	poolHasNonCloud := map[string]bool{}
 	healthyHarness := map[string]bool{}
-	for _, entry := range report.Targets {
+	for i, entry := range report.Targets {
 		if entry.Scope == ScopePool {
 			pools[entry.Pool] = append(pools[entry.Pool], entry)
+			if targets[i].PoolHasNonCloud {
+				poolHasNonCloud[entry.Pool] = true
+			}
 			if Healthy(entry.Status) {
 				healthyHarness[entry.Harness] = true
 			}
 		}
 	}
 	for name, entries := range pools {
+		if poolHasNonCloud[name] {
+			continue
+		}
 		required := 0
 		for _, entry := range entries {
 			if entry.Status == StatusAuthRequired {
