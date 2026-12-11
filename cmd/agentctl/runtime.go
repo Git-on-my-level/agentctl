@@ -2370,6 +2370,10 @@ func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journ
 	if launchrecipe.SupportsCloudEnvironment(execution.Adapter) {
 		if id := stringData(result.Data, "session_id"); id != "" {
 			execution.CloudReceipt = &model.CloudReceipt{SessionID: id, SessionURL: stringData(result.Data, "session_url")}
+			if execution.Delegation != nil && execution.Delegation.NativePlan != nil && execution.Delegation.NativePlan.Cloud != nil {
+				target := execution.Delegation.NativePlan.Cloud
+				execution.CloudReceipt.EnvironmentID, execution.CloudReceipt.Repo, execution.CloudReceipt.Account = target.EnvironmentID, target.Repo, target.Account
+			}
 		}
 	}
 	if result.TokenUsage != nil {

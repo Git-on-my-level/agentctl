@@ -38,17 +38,17 @@ func writeCloudLauncher(t *testing.T, dir, stdout, exit string) string {
 func TestCloudLaunchReceiptUsesExitStatus(t *testing.T) {
 	big := `{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"` + strings.Repeat("x", 3<<20) + `"}}`
 	for _, tc := range []struct {
-		name, stdout, exit, id, diagnostic string
+		name, stdout, exit, id, diagnostic, content string
 	}{
-		{"completed", cloudJSONL(cloudStarted, cloudTurn, cloudAnswer, cloudCompleted), "0", cloudThreadFixture, ""},
-		{"output beyond the record limit", cloudJSONL(cloudStarted, cloudTurn, big, big, cloudCompleted), "0", cloudThreadFixture, ""},
-		{"nonzero exit", cloudJSONL(cloudStarted, cloudTurn, cloudCompleted), "4", cloudThreadFixture, ""},
-		{"turn failed", cloudJSONL(cloudStarted, cloudTurn, `{"type":"turn.failed","error":{"message":"cloud said no"}}`), "0", cloudThreadFixture, "cloud_turn_failed"},
-		{"turn incomplete", cloudJSONL(cloudStarted, cloudTurn), "0", cloudThreadFixture, "cloud_turn_incomplete"},
-		{"retried error then completed", cloudJSONL(cloudStarted, cloudTurn, `{"type":"error","message":"reconnecting"}`, cloudCompleted), "0", cloudThreadFixture, ""},
-		{"string error payload", cloudJSONL(cloudStarted, cloudTurn, `{"type":"turn.failed","error":"quota exhausted"}`), "0", cloudThreadFixture, "cloud_turn_failed"},
-		{"no thread", "Error: thread/start failed: gRPC failed", "1", "", "cloud_receipt_missing"},
-		{"malformed thread", `{"type":"thread.started","thread_id":"--option"}` + "\n" + cloudCompleted, "0", "", "cloud_receipt_missing"},
+		{"completed", cloudJSONL(cloudStarted, cloudTurn, cloudAnswer, cloudCompleted), "0", cloudThreadFixture, "", "PRIVATE ANSWER"},
+		{"output beyond the record limit", cloudJSONL(cloudStarted, cloudTurn, big, big, cloudCompleted), "0", cloudThreadFixture, "", ""},
+		{"nonzero exit", cloudJSONL(cloudStarted, cloudTurn, cloudAnswer, cloudCompleted), "4", cloudThreadFixture, "", ""},
+		{"turn failed", cloudJSONL(cloudStarted, cloudTurn, cloudAnswer, `{"type":"turn.failed","error":{"message":"cloud said no"}}`), "0", cloudThreadFixture, "cloud_turn_failed", ""},
+		{"turn incomplete", cloudJSONL(cloudStarted, cloudTurn, cloudAnswer), "0", cloudThreadFixture, "cloud_turn_incomplete", ""},
+		{"retried error then completed", cloudJSONL(cloudStarted, cloudTurn, `{"type":"error","message":"reconnecting"}`, cloudCompleted), "0", cloudThreadFixture, "", ""},
+		{"string error payload", cloudJSONL(cloudStarted, cloudTurn, `{"type":"turn.failed","error":"quota exhausted"}`), "0", cloudThreadFixture, "cloud_turn_failed", ""},
+		{"no thread", "Error: thread/start failed: gRPC failed", "1", "", "cloud_receipt_missing", ""},
+		{"malformed thread", `{"type":"thread.started","thread_id":"--option"}` + "\n" + cloudCompleted, "0", "", "cloud_receipt_missing", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := writeCloudLauncher(t, t.TempDir(), tc.stdout, tc.exit)
@@ -60,14 +60,18 @@ func TestCloudLaunchReceiptUsesExitStatus(t *testing.T) {
 			id, _ := got.Result.Data["session_id"].(string)
 			diagnostic, _ := got.Result.Data["diagnostic_code"].(string)
 			wantSuccess := tc.diagnostic == "" && tc.exit == "0"
-			if id != tc.id || got.Result.Success != wantSuccess || got.Result.Content != "" || (tc.diagnostic != "" && diagnostic != tc.diagnostic) {
+			if id != tc.id || got.Result.Success != wantSuccess || got.Result.Content != tc.content || (tc.diagnostic != "" && diagnostic != tc.diagnostic) {
 				t.Fatalf("result: %+v", got.Result)
 			}
 			if _, ok := got.Result.Data["session_url"]; ok {
 				t.Fatalf("receipt invented a session URL: %+v", got.Result.Data)
 			}
-			if strings.Contains(got.Result.Summary+got.Result.Error, "PRIVATE ANSWER") {
-				t.Fatalf("receipt kept transcript content: %+v", got.Result)
+			// A failed turn is a diagnostic, never an answer.
+			if !wantSuccess && strings.Contains(got.Result.Summary+got.Result.Error+got.Result.Content, "PRIVATE ANSWER") {
+				t.Fatalf("failed receipt kept transcript content: %+v", got.Result)
+			}
+			if tc.id != "" && got.Result.SessionRef.OpaqueID != tc.id {
+				t.Fatalf("session ref does not name the cloud thread: %+v", got.Result.SessionRef)
 			}
 		})
 	}
@@ -151,5 +155,91 @@ func TestCloudReceiptSchemaAcceptsThreadIDs(t *testing.T) {
 	}
 	if !IsCodexCloudThreadID(cloudThreadFixture) || IsCodexCloudThreadID("task_e_fixture") {
 		t.Fatal("thread ID classification changed")
+	}
+}
+
+func cloudAgentMessage(text string) string {
+	body, _ := json.Marshal(map[string]any{"type": "item.completed", "item": map[string]any{"id": "item_9", "type": "agent_message", "text": text}})
+	return string(body)
+}
+
+// The answer is the last agent_message of the last turn; earlier messages,
+// earlier turns and oversized lines never become it, and it is cut to the
+// result-content bound.
+func TestReadCloudStreamKeepsBoundedFinalAnswer(t *testing.T) {
+	huge := `{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"` + strings.Repeat("y", cloudAnswerLineLimit+10) + `"}}`
+	long := strings.Repeat("é", cloudAnswerLimit) // two bytes a rune: twice the bound
+	for _, tc := range []struct {
+		name, stdout, answer string
+		truncated            bool
+	}{
+		{"last message wins", cloudJSONL(cloudStarted, cloudTurn, cloudAgentMessage("draft"), cloudAgentMessage("final"), cloudCompleted), "final", false},
+		{"new turn resets the answer", cloudJSONL(cloudStarted, cloudTurn, cloudAgentMessage("first turn"), cloudCompleted, cloudTurn, cloudCompleted), "", false},
+		{"oversized item skipped", cloudJSONL(cloudStarted, cloudTurn, cloudAgentMessage("kept"), huge, cloudCompleted), "kept", false},
+		{"long answer truncated", cloudJSONL(cloudStarted, cloudTurn, cloudAgentMessage(long), cloudCompleted), long[:cloudAnswerLimit], true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := readCloudStream(strings.NewReader(tc.stdout+"\n"), 1<<20)
+			if stream.answer != tc.answer || stream.answerTruncated != tc.truncated {
+				t.Fatalf("answer %d bytes truncated=%v, want %d bytes truncated=%v", len(stream.answer), stream.answerTruncated, len(tc.answer), tc.truncated)
+			}
+			if strings.Contains(string(stream.lifecycle), "agent_message") || strings.Contains(string(stream.lifecycle), "yyyy") {
+				t.Fatal("lifecycle kept item lines")
+			}
+			obs := (cloudReceiptParser{id: codexCloudThreadID}).parseStream(stream)
+			if !obs.Success || obs.Content != tc.answer || obs.ContentTruncated != tc.truncated {
+				t.Fatalf("observation: success=%v content=%d bytes", obs.Success, len(obs.Content))
+			}
+		})
+	}
+}
+
+func TestCodexCloudResumeArgv(t *testing.T) {
+	base := []string{"/opt/codex-2", "exec", "--cloud", "--env", "owner~asenvcfg_ab", "--skip-git-repo-check", "--json", "-m", "gpt-x", "-"}
+	got, err := ContinuationArgv("codex-cloud", base, PromptDeliveryStdin, cloudThreadFixture)
+	want := []string{"/opt/codex-2", "exec", "resume", "--cloud", "--skip-git-repo-check", "--json", cloudThreadFixture, "-"}
+	if err != nil || strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("resume argv = %v, %v; want %v", got, err, want)
+	}
+	// A follow-up turn continues from the argv that already resumes.
+	again, err := ContinuationArgv("codex-cloud", got, PromptDeliveryStdin, cloudThreadFixture)
+	if err != nil || strings.Join(again, " ") != strings.Join(want, " ") {
+		t.Fatalf("second resume argv = %v, %v", again, err)
+	}
+	for _, tc := range []struct {
+		name     string
+		base     []string
+		delivery string
+	}{
+		{"argv delivery", base, PromptDeliveryArgv},
+		{"not cloud", []string{"/opt/codex", "exec", "--json", "-"}, PromptDeliveryStdin},
+		{"no json", []string{"/opt/codex", "exec", "--cloud", "--env", "e", "-"}, PromptDeliveryStdin},
+	} {
+		if _, err := ContinuationArgv("codex-cloud", tc.base, tc.delivery, cloudThreadFixture); err == nil {
+			t.Errorf("%s: resumed", tc.name)
+		}
+	}
+	// Completed-turn continuation only: neither steering nor failed-turn recovery.
+	if _, err := FailedContinuationArgv("codex-cloud", base, PromptDeliveryStdin, cloudThreadFixture); err == nil {
+		t.Fatal("failed-turn recovery allowed")
+	}
+	manifest := NewCodexCloud().Manifest()
+	if capability := NegotiateResume(manifest, base, PromptDeliveryStdin, 0); capability.Status != CapabilitySupported {
+		t.Fatalf("resume capability: %+v", capability)
+	}
+	if capability := NegotiateSteer(manifest, base, PromptDeliveryStdin, 0); capability.Status != CapabilityUnavailable {
+		t.Fatalf("steer capability: %+v", capability)
+	}
+	if capability := NegotiateInvocation(manifest, base, CapabilityResultContent); capability.Status != CapabilitySupported {
+		t.Fatalf("result content capability: %+v", capability)
+	}
+}
+
+func TestCodexCloudLaunchAcceptsResume(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeCloudLauncher(t, dir, cloudJSONL(cloudStarted, cloudTurn, cloudAgentMessage("second answer"), cloudCompleted), "0")
+	got, err := NewCodexCloud().Launch(context.Background(), LaunchRequest{Argv: []string{bin, "exec", "resume", "--cloud", "--skip-git-repo-check", "--json", cloudThreadFixture, "-"}, Cwd: dir})
+	if err != nil || got.Result == nil || !got.Result.Success || got.Result.Content != "second answer" {
+		t.Fatalf("resume launch: %+v %v", got.Result, err)
 	}
 }

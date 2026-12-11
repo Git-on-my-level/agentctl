@@ -10,12 +10,12 @@ func TestCloudLaunchRecipes(t *testing.T) {
 		input Input
 		argv  []string
 	}{
-		{Input{Harness: "Codex-Cloud", Model: "gpt-x", Environment: "env-1"}, []string{"codex", "exec", "--cloud", "--env", "env-1", "--skip-git-repo-check", "--json", "-m", "gpt-x", "--"}},
-		{Input{Harness: "codex-cloud", Model: "gpt-x", Environment: "99318b05-b98c-4630-a63b-6e867378034e~asenvcfg_46b98b2b79ac8191b4a13417feca7801"}, []string{"codex", "exec", "--cloud", "--env", "99318b05-b98c-4630-a63b-6e867378034e~asenvcfg_46b98b2b79ac8191b4a13417feca7801", "--skip-git-repo-check", "--json", "-m", "gpt-x", "--"}},
+		{Input{Harness: "Codex-Cloud", Model: "gpt-x", Environment: "env-1"}, []string{"codex", "exec", "--cloud", "--env", "env-1", "--skip-git-repo-check", "--json", "-m", "gpt-x", "-"}},
+		{Input{Harness: "codex-cloud", Model: "gpt-x", Environment: "99318b05-b98c-4630-a63b-6e867378034e~asenvcfg_46b98b2b79ac8191b4a13417feca7801"}, []string{"codex", "exec", "--cloud", "--env", "99318b05-b98c-4630-a63b-6e867378034e~asenvcfg_46b98b2b79ac8191b4a13417feca7801", "--skip-git-repo-check", "--json", "-m", "gpt-x", "-"}},
 		{Input{Harness: "cursor-cloud", Model: "composer", Branch: "review/one"}, nil},
 	} {
 		got, err := Build(tc.input)
-		if err != nil || !reflect.DeepEqual(got.Argv, tc.argv) || got.Permissions != PermissionsUnsupported || len(got.Env) != 0 {
+		if err != nil || !reflect.DeepEqual(got.Argv, tc.argv) || got.Permissions != PermissionsUnsupported || len(got.Env) != 0 || (tc.argv != nil && got.PromptDelivery != PromptDeliveryStdin) {
 			t.Errorf("recipe for %+v = %+v, %v", tc.input, got, err)
 		}
 	}
@@ -34,6 +34,19 @@ func TestCloudLaunchRecipes(t *testing.T) {
 	} {
 		if _, err := Build(in); err == nil {
 			t.Errorf("accepted invalid cloud input %+v", in)
+		}
+	}
+}
+
+func TestValidCloudRepo(t *testing.T) {
+	for _, repo := range []string{"anx-saas", "Git-on-my-level/agentctl", "o/r.js", "under_score"} {
+		if !ValidCloudRepo(repo) {
+			t.Errorf("refused %q", repo)
+		}
+	}
+	for _, repo := range []string{"", "a/b/c", "../x", "o/..", ".", "-x y", "o/", "/r", "https://github.com/o/r"} {
+		if ValidCloudRepo(repo) {
+			t.Errorf("accepted %q", repo)
 		}
 	}
 }

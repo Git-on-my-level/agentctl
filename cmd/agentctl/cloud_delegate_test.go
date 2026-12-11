@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -55,10 +56,11 @@ const codexCloudThread = "6b1b323c-e9dc-83ec-afaf-28589cd60159"
 const codexCloudJSONL = `printf '%s\n' '{"type":"thread.started","thread_id":"` + codexCloudThread + `"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"PRIVATE ANSWER"}}' '{"type":"turn.completed","usage":{}}'`
 
 func TestCodexCloudDelegation(t *testing.T) {
-	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", `[ "$1/$2/$3/$4/$5/$6/$7/$8/$9" = 'exec/--cloud/--env/override-env/--skip-git-repo-check/--json/-m/fixture-model/--' ] && [ "${10}" = 'PRIVATE PROMPT' ] || exit 3
+	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", `[ "$1/$2/$3/$4/$5/$6/$7/$8/$9/$#" = 'exec/--cloud/--env/override-env/--skip-git-repo-check/--json/-m/fixture-model/-/9' ] && [ "$(cat)" = 'PRIVATE PROMPT' ] || exit 3
 `+codexCloudJSONL, false)
 	code, plan := f.invoke("PRIVATE PROMPT", "--plan")
-	if code != 0 || !strings.Contains(plan, `"exec","--cloud","--env","default-env","--skip-git-repo-check","--json","-m","fixture-model","--"`) || strings.Contains(plan, `"repo":`) || !strings.Contains(plan, codexCloudCollection) {
+	if code != 0 || !strings.Contains(plan, `"exec","--cloud","--env","default-env","--skip-git-repo-check","--json","-m","fixture-model","-"`) || !strings.Contains(plan, `"prompt_delivery":"stdin"`) ||
+		!strings.Contains(plan, `"cloud":{"repo":"owner/project","environment_id":"default-env","environment_key":"environment"}`) || !strings.Contains(plan, codexCloudCollection) {
 		t.Fatalf("default plan %d %s", code, plan)
 	}
 	f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"environment":"override-env","branch":"review/one"}}`)
@@ -76,10 +78,14 @@ func TestCodexCloudDelegation(t *testing.T) {
 		}
 	}
 	code, out := f.invoke("PRIVATE PROMPT", "--wait")
-	if code != 0 || !strings.Contains(out, `"session_id":"`+codexCloudThread+`"`) || strings.Contains(out, "PRIVATE PROMPT") || strings.Contains(out, "PRIVATE ANSWER") {
+	if code != 0 || !strings.Contains(out, `"session_id":"`+codexCloudThread+`"`) || strings.Contains(out, "PRIVATE PROMPT") || !strings.Contains(out, "PRIVATE ANSWER") ||
+		!strings.Contains(out, `"environment_id":"override-env"`) || !strings.Contains(out, `"repo":"owner/project"`) {
 		t.Fatalf("wait %d %s", code, out)
 	}
 	assertCloudActions(t, out, codexCloudThread)
+	if !strings.Contains(out, `"agentctl","continue"`) || !strings.Contains(out, `"--content"`) {
+		t.Fatalf("completed cloud turn offers no continue or answer action: %s", out)
+	}
 	id, err := ids.ParseExecutionID(resultID(t, out))
 	if err != nil {
 		t.Fatal(err)
@@ -97,12 +103,19 @@ func TestCodexCloudDelegation(t *testing.T) {
 		t.Fatalf("rollback decoder would see new selector fields: %s", execution.Delegation.Requested)
 	}
 	frozen := execution.Delegation.NativePlan
-	if frozen.Cloud != nil || !slices.Contains(frozen.Argv, "override-env") {
+	if frozen.Cloud == nil || *frozen.Cloud != (model.CloudTarget{Repo: "owner/project", EnvironmentID: "override-env", EnvironmentKey: explicitEnvironmentKey}) || !slices.Contains(frozen.Argv, "override-env") {
 		t.Fatalf("launch overrides were not frozen: %+v", frozen)
 	}
-	for _, flags := range [][]string{{"--content"}, {"--require-result-source", "native_result"}, {"--min-result-bytes", "0"}} {
-		code, out := f.invoke("PRIVATE PROMPT", append([]string{"--wait"}, flags...)...)
-		if code == 0 || !strings.Contains(out, "delegate_cloud_content_unavailable") {
+	if receipt := execution.CloudReceipt; receipt.EnvironmentID != "override-env" || receipt.Repo != "owner/project" || receipt.Account != "" {
+		t.Fatalf("receipt provenance: %+v", receipt)
+	}
+	// The cloud turn's last agent_message is the answer.
+	code, answer := f.invoke("PRIVATE PROMPT", "--wait", "--content")
+	if code != 0 || answer != "PRIVATE ANSWER" {
+		t.Fatalf("content replay %d %q", code, answer)
+	}
+	for _, flags := range [][]string{{"--min-result-bytes", "1"}} {
+		if code, out := f.invoke("PRIVATE PROMPT", append([]string{"--wait"}, flags...)...); code != 0 || !strings.Contains(out, "PRIVATE ANSWER") {
 			t.Fatalf("replay with %v: %d %s", flags, code, out)
 		}
 	}
@@ -269,9 +282,9 @@ func assertCloudActions(t *testing.T, raw, id string) {
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		t.Fatal(err)
 	}
+	// Follow-up turns go through agentctl continue, which keeps the account.
 	want := map[string][]string{
 		"resume --cloud " + id: {"interactive terminal"},
-		"exec resume --cloud --skip-git-repo-check --json " + id + " -": {"Codex Cloud turn completed", "follow-up prompt on stdin"},
 	}
 	for _, action := range doc.NextActions {
 		if len(action.Argv) < 2 || !slices.Contains(action.Argv, "--cloud") {
@@ -337,7 +350,7 @@ func TestConfigSetProfileCodexCloudEnvironment(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := cfg.Profiles["cloud"].Adapters["codex-cloud"]; got != step.want {
+		if got := cfg.Profiles["cloud"].Adapters["codex-cloud"]; !reflect.DeepEqual(got, step.want) {
 			t.Fatalf("adapter=%+v want %+v", got, step.want)
 		}
 	}
@@ -390,10 +403,10 @@ func TestConfigSetProfileCodexCloudEnvironmentPreservesProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := cfg.Profiles["work"]
-	if got.Adapters["codex-cloud"] != (config.Adapter{Executable: "/usr/local/bin/codex", Environment: "env-2"}) {
+	if !reflect.DeepEqual(got.Adapters["codex-cloud"], config.Adapter{Executable: "/usr/local/bin/codex", Environment: "env-2"}) {
 		t.Fatalf("codex-cloud=%+v", got.Adapters["codex-cloud"])
 	}
-	if got.Adapters["cursor"] != (config.Adapter{Executable: "/usr/local/bin/cursor-agent"}) {
+	if !reflect.DeepEqual(got.Adapters["cursor"], config.Adapter{Executable: "/usr/local/bin/cursor-agent"}) {
 		t.Fatalf("cursor adapter lost: %+v", got.Adapters)
 	}
 	if got.Multica == nil || got.Multica.WorkspaceID != "ws-1" {
@@ -412,7 +425,7 @@ func TestCodexCloudActionsSkipLegacyTaskReceipts(t *testing.T) {
 	if actions := cloudActions(binding, &model.CloudReceipt{SessionID: "task_e_fixture"}); actions != nil {
 		t.Fatalf("legacy task receipt got thread actions: %+v", actions)
 	}
-	if actions := cloudActions(binding, &model.CloudReceipt{SessionID: codexCloudThread}); len(actions) != 2 {
+	if actions := cloudActions(binding, &model.CloudReceipt{SessionID: codexCloudThread}); len(actions) != 1 {
 		t.Fatalf("thread receipt actions: %+v", actions)
 	}
 }

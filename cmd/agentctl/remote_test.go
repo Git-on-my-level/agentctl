@@ -1496,13 +1496,12 @@ func TestSSHDelegateRejectsCloudRoutesBeforeSubmission(t *testing.T) {
 			if err := os.WriteFile(os.Getenv("AGENTCTL_SSH"), []byte(ssh), 0700); err != nil {
 				t.Fatal(err)
 			}
+			// codex-cloud returns the cloud turn's answer, so only the
+			// cursor-cloud handoff is refused before submission.
 			var flags [][]string
-			diagnostic := "delegate_cloud_content_unavailable"
+			diagnostic := "delegate_cloud_host_unavailable"
 			if harness == "cursor-cloud" {
-				diagnostic = "delegate_cloud_host_unavailable"
 				flags = [][]string{nil, {"--plan"}}
-			} else {
-				flags = [][]string{{"--wait", "--content"}, {"--wait", "--require-result-source", "native_result"}, {"--wait", "--min-result-bytes", "1"}}
 			}
 			for _, selector := range []string{`"harness":"` + harness + `","model":"fixture-model"`, `"pool":"cloud"`} {
 				sender.selectRequest(t, "{"+selector+`,"host":"remote"}`)
@@ -1513,13 +1512,15 @@ func TestSSHDelegateRejectsCloudRoutesBeforeSubmission(t *testing.T) {
 					}
 				}
 			}
-			prompts := string(mustRead(t, filepath.Join(sender.root, "received-prompts")))
-			if prompts == "" || strings.Contains(prompts, "private task text") {
-				t.Fatalf("unexpected forwarded prompts: %q", prompts)
-			}
-			for _, path := range []string{sender.journal, receiver.journal, receiver.count} {
-				if _, err := os.Stat(path); !os.IsNotExist(err) {
-					t.Fatalf("rejected route touched %s: %v", path, err)
+			if harness == "cursor-cloud" {
+				prompts := string(mustRead(t, filepath.Join(sender.root, "received-prompts")))
+				if prompts == "" || strings.Contains(prompts, "private task text") {
+					t.Fatalf("unexpected forwarded prompts: %q", prompts)
+				}
+				for _, path := range []string{sender.journal, receiver.journal, receiver.count} {
+					if _, err := os.Stat(path); !os.IsNotExist(err) {
+						t.Fatalf("rejected route touched %s: %v", path, err)
+					}
 				}
 			}
 			if harness == "codex-cloud" {

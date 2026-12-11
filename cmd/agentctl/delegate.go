@@ -461,11 +461,15 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		selector.Harness = canonical
 	}
 	selector.Pool = strings.ToLower(strings.TrimSpace(selector.Pool))
+	cloudRequest, problem := resolveCloudEnvironmentRequest(cwd, request.Selector.Settings)
+	if problem != nil {
+		return recoverAdmission(problem)
+	}
 	var resolution delegation.Resolution
 	var pool poolSelection
 	if selector.Pool != "" {
 		var poolProblem *output.Error
-		pool, poolProblem = a.selectDelegatePool(ctx, c, profile, selector)
+		pool, poolProblem = a.selectDelegatePool(ctx, c, profile, selector, cloudRequest)
 		if poolProblem != nil {
 			return recoverAdmission(poolProblem)
 		}
@@ -484,7 +488,12 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		if inferred.pool != "" {
 			poolSelector := selector
 			poolSelector.Pool = inferred.pool
-			chosen, poolProblem := a.selectDelegatePool(ctx, c, profile, poolSelector)
+			chosen, poolProblem := a.selectDelegatePool(ctx, c, profile, poolSelector, cloudRequest)
+			if poolProblem != nil && cloudEnvironmentProblem(poolProblem) {
+				// The default account may not own the environment the pool
+				// refused; never fall back across accounts.
+				return recoverAdmission(poolProblem)
+			}
 			if poolProblem != nil {
 				// Inference already checked the pool; keep the catalog
 				// resolution rather than refuse a launch that named a model.
@@ -524,6 +533,12 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		autoCompactWindow = request.Selector.Settings.AutoCompactWindow
 		environment = request.Selector.Settings.Environment
 		branch = request.Selector.Settings.Branch
+		if request.Selector.Settings.Repo != "" && !launchrecipe.SupportsCloudEnvironment(selected.Harness) {
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_repo_unavailable", "selector.settings.repo picks a codex-cloud saved environment; other harnesses refuse it").WithDetail("resolved_harness", selected.Harness))
+		}
+		if request.Selector.Settings.HandoffContract != "" {
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_handoff_contract_unavailable", "selector.settings.handoff_contract is reserved for the claude-cloud handoff footer, which this agentctl does not ship").WithDetail("resolved_harness", selected.Harness))
+		}
 	}
 	executable, problem := delegateExecutable(profile, selected.Harness)
 	if problem != nil {
@@ -542,13 +557,21 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		if !cloudPromptValid(prompt.Bytes) {
 			return recoverAdmission(delegateError(output.CodeUsage, "delegate_invalid_cloud_prompt", "cloud prompt must be valid UTF-8 without NUL bytes"))
 		}
-		if cloudCLI && environment == "" {
-			environment, err = config.CloudAdapterEnvironment(profile, selected.Harness)
-			if err != nil {
-				return recoverAdmission(delegateError(output.CodeAmbiguousReference, "delegate_ambiguous_environment", err.Error()))
+		if cloudCLI {
+			// A pool already resolved its chosen account's environment; a
+			// direct launch resolves the adapter's for the target repository.
+			match := pool.cloud
+			if match == nil {
+				resolved, problem := resolveDelegateCloudEnvironment(profile, selected.Harness, cloudRequest)
+				if problem != nil {
+					return recoverAdmission(problem)
+				}
+				match = &resolved
 			}
-			if environment == "" {
-				return recoverAdmission(delegateError(output.CodeUsage, "delegate_cloud_environment_required", "codex-cloud requires an environment ID for --env. Set selector.settings.environment or adapters.codex-cloud.environment."))
+			environment = match.EnvironmentID
+			cloud = &model.CloudTarget{Repo: cloudRequest.repo, EnvironmentID: match.EnvironmentID, EnvironmentKey: match.Key}
+			if pool.capacity != nil {
+				cloud.Account = pool.capacity.Account
 			}
 		}
 		if cloudCLI && branch != "" {
@@ -689,7 +712,9 @@ func canonicalDelegateSelector(in delegation.Selector) delegation.Selector {
 		settings.Effort = strings.ToLower(strings.TrimSpace(settings.Effort))
 		settings.Access = strings.ToLower(strings.TrimSpace(settings.Access))
 		settings.AutoCompactWindow = strings.TrimSpace(settings.AutoCompactWindow)
-		if settings.Speed == "" && settings.Effort == "" && settings.Access == "" && settings.AutoCompactWindow == "" && settings.Branch == "" && settings.Environment == "" {
+		settings.Repo = strings.TrimSpace(settings.Repo)
+		settings.HandoffContract = strings.ToLower(strings.TrimSpace(settings.HandoffContract))
+		if settings == (delegation.Settings{}) {
 			in.Settings = nil
 		} else {
 			in.Settings = &settings
@@ -705,12 +730,14 @@ func journalSelector(selector delegation.Selector) delegation.Selector {
 		return selector
 	}
 	settings := *selector.Settings
-	if settings.AutoCompactWindow == "" && settings.Environment == "" && settings.Branch == "" {
+	if settings.AutoCompactWindow == "" && settings.Environment == "" && settings.Branch == "" && settings.Repo == "" && settings.HandoffContract == "" {
 		return selector
 	}
 	settings.AutoCompactWindow = ""
 	settings.Environment = ""
 	settings.Branch = ""
+	settings.Repo = ""
+	settings.HandoffContract = ""
 	selector.Settings = &settings
 	if settings == (delegation.Settings{}) {
 		selector.Settings = nil
@@ -830,8 +857,8 @@ func validateDelegateRoute(harness string, opts delegateOptions) *output.Error {
 	if harness == "cursor-cloud" && opts.sshForwarded {
 		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_host_unavailable", "cursor-cloud handoff must run on the calling host")
 	}
-	if (launchrecipe.SupportsCloudEnvironment(harness) || harness == "cursor-cloud") && opts.needsResultContent() {
-		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_content_unavailable", "cloud delegation returns a submission receipt or handoff; collect task content from the provider")
+	if harness == "cursor-cloud" && opts.needsResultContent() {
+		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_content_unavailable", "cursor-cloud delegation returns a handoff; collect task content from the host CloudAgent tool")
 	}
 	return nil
 }
@@ -964,7 +991,17 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 			return delegateExecutionError(output.CodeExecutionUnknown, "cloud submission has no recognized receipt", execution)
 		}
 	}
-	if opts.wait && !cloudCLI {
+	if opts.wait && cloudCLI && !opts.needsResultContent() {
+		// The cloud receipt is the result; the answer joins it when the turn left one.
+		if journal, problem := a.openRead(c); problem == nil {
+			value, problem := executionResult(ctx, journal, execution, physical, resultOptions{}, renderer.Mode)
+			journal.Close()
+			if problem == nil && value.Content != nil {
+				outcome = &value
+			}
+		}
+	}
+	if opts.wait && (!cloudCLI || opts.needsResultContent()) {
 		journal, problem := a.openRead(c)
 		if problem != nil {
 			return problem.WithDetail("execution_id", execution.ID.String())
@@ -1048,6 +1085,9 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 				result["cloud_receipt"] = execution.CloudReceipt
 			}
 			actions = cloudActions(binding, execution.CloudReceipt)
+			if execution.State == model.StateCompleted {
+				actions = append([]output.NextAction{{Label: "Retrieve the cloud turn's final answer", Argv: []string{"agentctl", "result", execution.ID.String(), "--content"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}}}, actions...)
+			}
 			if !execution.State.Terminal() {
 				actions = append([]output.NextAction{{Label: "Inspect cloud submission receipt", Argv: []string{"agentctl", "status", execution.ID.String()}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}}, actions...)
 			}

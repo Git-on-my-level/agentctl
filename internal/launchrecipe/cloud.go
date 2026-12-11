@@ -16,11 +16,28 @@ func ValidCloudEnvironment(environment string) bool {
 	return cloudEnvironmentPattern.MatchString(environment)
 }
 
-// runtimeEnvironmentID reports a ccarenv_ ID: it names a task's runtime
+// RuntimeEnvironmentID reports a ccarenv_ ID: it names a task's runtime
 // instance, and thread/start refuses it with gRPC INVALID_ARGUMENT. Stored
-// configs keep loading so set-profile --replace can migrate them.
-func runtimeEnvironmentID(environment string) bool {
+// single environments keep loading so set-profile --replace can migrate them.
+func RuntimeEnvironmentID(environment string) bool {
 	return strings.HasPrefix(environment, "ccarenv_")
+}
+
+// cloudRepoPattern is a GitHub "owner/repo" or a bare repository name.
+var cloudRepoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}(?:/[A-Za-z0-9_.-]{1,100})?$`)
+
+// ValidCloudRepo accepts "owner/repo" or a bare "repo" GitHub name. It is the
+// shape of selector.settings.repo and of cloud environments map keys.
+func ValidCloudRepo(repo string) bool {
+	if !cloudRepoPattern.MatchString(repo) {
+		return false
+	}
+	for part := range strings.SplitSeq(repo, "/") {
+		if part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidCloudBranch accepts Git branch names that can be passed as option values.
@@ -54,7 +71,7 @@ func buildCloud(in Input, harness, model, speed, effort string) (Recipe, error) 
 		}
 		return Recipe{}, nil
 	}
-	if runtimeEnvironmentID(in.Environment) {
+	if RuntimeEnvironmentID(in.Environment) {
 		return Recipe{}, fail("cloud_runtime_environment", "ccarenv_ IDs name a cloud task's runtime; use the saved environment ID <owner>~asenvcfg_<hex>")
 	}
 	exe, err := resolveExecutable(harness, in.Executable)
@@ -63,6 +80,8 @@ func buildCloud(in Input, harness, model, speed, effort string) (Recipe, error) 
 	}
 	// Codex 0.175 removed `codex cloud`; `exec --cloud` streams JSONL until the cloud turn ends.
 	// The saved environment picks the repository, so the local cwd need not be a Git checkout.
-	argv := []string{exe, "exec", "--cloud", "--env", in.Environment, "--skip-git-repo-check", "--json", "-m", model, "--"}
-	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryArgv}, nil
+	// The prompt arrives on stdin ("-"), the same delivery `exec resume --cloud` uses
+	// for follow-up turns, and stays out of the process argv.
+	argv := []string{exe, "exec", "--cloud", "--env", in.Environment, "--skip-git-repo-check", "--json", "-m", model, "-"}
+	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryStdin}, nil
 }

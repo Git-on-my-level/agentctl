@@ -101,8 +101,13 @@ type DelegationPolicy struct {
 }
 
 type Adapter struct {
+	// Environment is the legacy single saved cloud environment. It is the
+	// fallback after Environments has no repository or default match.
 	Environment string `json:"environment,omitempty"`
-	Executable  string `json:"executable,omitempty"`
+	// Environments maps a target repository ("owner/repo", a bare repository
+	// name, or "default") to a saved cloud environment for this account.
+	Environments map[string]string `json:"environments,omitempty"`
+	Executable   string            `json:"executable,omitempty"`
 }
 
 // AgentPreferences records human- and agent-readable delegation guidance.
@@ -231,11 +236,17 @@ func (c Config) Validate() error {
 			if strings.TrimSpace(adapterName) == "" || (strings.TrimSpace(adapter.Executable) == "" && (!cloud || adapter.Executable != "")) || harness == "cursor-cloud" {
 				return fmt.Errorf("profile %q has invalid adapter entry", name)
 			}
-			if cloud && adapter.Environment == "" {
-				return fmt.Errorf("profile %q adapter %q requires environment for codex exec --cloud --env", name, adapterName)
+			if cloud && adapter.Environment == "" && len(adapter.Environments) == 0 {
+				return fmt.Errorf("profile %q adapter %q requires environment or environments for codex exec --cloud --env", name, adapterName)
 			}
 			if adapter.Environment != "" && (!cloud || !launchrecipe.ValidCloudEnvironment(adapter.Environment)) {
 				return fmt.Errorf("profile %q adapter %q has invalid environment", name, adapterName)
+			}
+			if len(adapter.Environments) != 0 && !cloud {
+				return fmt.Errorf("profile %q adapter %q has environments but is not a cloud harness", name, adapterName)
+			}
+			if err := validateCloudEnvironments(fmt.Sprintf("profile %q adapter %q", name, adapterName), adapter.Environments); err != nil {
+				return err
 			}
 		}
 		if profile.Multica != nil {

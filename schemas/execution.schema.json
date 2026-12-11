@@ -200,7 +200,10 @@
       "type": "object", "additionalProperties": false, "required": ["session_id"],
       "properties": {
         "session_id": {"type": "string", "pattern": "^(?:(?:task|session|cse)_[A-Za-z0-9_-]{1,200}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$", "description": "Legacy cloud task ID, or the Codex Cloud thread UUID from codex exec --cloud."},
-        "session_url": {"type": "string", "format": "uri"}
+        "session_url": {"type": "string", "format": "uri"},
+        "environment_id": {"type": "string", "description": "codex-cloud saved environment the thread was started in."},
+        "repo": {"type": "string", "description": "Target repository resolved at delegate preflight, when known."},
+        "account": {"type": "string", "description": "Capacity pool account whose launcher ran the turn."}
       },
       "description": "Receipt from the cloud launch CLI. For codex exec --cloud, execution completion describes the cloud turn's outcome; for legacy receipts, the local submission."
     },
@@ -285,6 +288,8 @@
                 },
                 "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$", "description": "Saved Codex Cloud environment ID for codex-cloud (required at launch)."},
                 "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for cursor-cloud; codex-cloud refuses it because the saved environment owns the ref."},
+                "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$", "description": "codex-cloud target repository that selects the saved environment."},
+                "handoff_contract": {"enum": ["default", "none"], "description": "Reserved for the claude-cloud handoff footer."},
                 "auto_compact_window": {
                   "description": "Claude Code compaction window in tokens; other harnesses refuse it.",
                   "type": "string",

@@ -819,7 +819,7 @@ provider. Structured Multica delegation remains unavailable.
 
 | Harness | Native authority | How to collect |
 | --- | --- | --- |
-| `codex-cloud` | `codex exec --cloud --env ID --skip-git-repo-check --json -m MODEL -- PROMPT` (Codex 0.175 or later) | `--wait` returns the cloud thread ID after the cloud turn ends. Open the thread with `codex resume --cloud ID`, or send a follow-up turn with `codex exec resume --cloud --skip-git-repo-check ID -`. |
+| `codex-cloud` | `codex exec --cloud --env ID --skip-git-repo-check --json -m MODEL -` with the prompt on stdin (Codex 0.175 or later) | `--wait` returns the cloud thread ID and the turn's final answer after the cloud turn ends; `result --content` and `delegate --content` return the answer. Send a follow-up turn with `agentctl continue`, which runs `codex exec resume --cloud --skip-git-repo-check --json ID -` with the same account's launcher. Open the thread with `codex resume --cloud ID`. |
 | `cursor-cloud` | Host-native `CloudAgent` tool | Both plan and execution requests return `launch_status: "handoff"` with the model, GitHub `owner/repo`, branch and prompt source. Invoke `CloudAgent` from the calling host using the original prompt. |
 
 Codex 0.175 removed `codex cloud exec`, `status`, `diff` and `apply`.
@@ -832,12 +832,25 @@ and ref, and the CLI has no branch option. `codex-cloud` therefore reads
 no local Git metadata and refuses `selector.settings.branch` with
 `delegate_cloud_branch_unavailable`. A `ccarenv_` ID fails at launch with `cloud_runtime_environment`; a stored one still loads, so `config set-profile --replace` can fix it.
 
-Codex Cloud plans show prompt-free argv and launch environment. A plan
-runs no provider CLI. With `--detach`, use `agentctl await <id>` or
-`agentctl status <id>` for the local launcher's `cloud_receipt`. The
-adapter keeps only the JSONL lifecycle lines (`thread.started`,
-`turn.*`, `error`) and drains the rest. A long turn's item output never
-reaches the journal or the output limit. A completed local execution
+Codex Cloud plans show prompt-free argv, launch environment and the
+resolved `cloud` target (`repo`, `environment_id`, `environment_key`,
+and the pool `account`). A plan runs no provider CLI. With `--detach`, use
+`agentctl await <id>` or `agentctl status <id>` for the local launcher's
+`cloud_receipt`, which repeats the resolved environment, repository and
+account. The adapter keeps the JSONL lifecycle lines (`thread.started`,
+`turn.*`, `error`) and the text of the last `agent_message` of the last
+turn, cut to 1 MiB; it drains everything else. A long turn's command
+output never reaches the journal or the output limit, and one JSONL line
+longer than 4 MiB is skipped unread. The answer is stored only for a
+completed turn.
+
+`agentctl continue <id>` resumes a completed Codex Cloud turn on the same
+thread with `codex exec resume --cloud --skip-git-repo-check --json
+THREAD -`. It reuses the frozen launcher, so a pooled turn stays on its
+account, and omits `--env` and `-m`, which Codex 0.176 and later refuse
+on resume: the thread keeps its environment and model. Steering and
+failed-turn recovery are unavailable, because interrupting the local
+client is not verified to stop or keep the remote turn. A completed local execution
 means the launcher reported `turn.completed` and exited successfully.
 A failed, cancelled or interrupted launch still records the cloud
 thread ID when `thread.started` arrived. The thread can hold work, so

@@ -473,7 +473,14 @@ pool explicitly.
 ```json
 {
   "adapters": {
-    "codex-cloud": {"environment": "<owner>~asenvcfg_<hex>"}
+    "codex-cloud": {
+      "environment": "<owner>~asenvcfg_<hex>",
+      "environments": {
+        "Git-on-my-level/anx-saas": "<owner>~asenvcfg_<hex>",
+        "zhc": "<owner>~asenvcfg_<hex>",
+        "default": "asenvcfg_base"
+      }
+    }
   }
 }
 ```
@@ -482,10 +489,49 @@ The Codex Cloud executable defaults to `codex`. A `codex-cloud` adapter entry
 requires a saved environment ID, which `codex exec --cloud --env` takes on
 every launch (Codex 0.175 or later). Saved IDs look like
 `<owner>~asenvcfg_<hex>`. The interactive `codex --cloud` environment picker lists
-them; a `ccarenv_` runtime ID is rejected. Set `selector.settings.environment`
-to override the adapter default or to supply the ID when there is no adapter
-entry. The saved environment pins repository and ref, so `codex-cloud` refuses
-`selector.settings.branch`. Cursor accepts `selector.settings.branch` and
+them; a `ccarenv_` runtime ID is rejected at launch, and refused outright in an
+`environments` map. The saved environment pins repository and ref, so
+`codex-cloud` refuses `selector.settings.branch`.
+
+Saved environments are scoped to one account and one repository, so
+`environments` maps a target repository to an environment. Keys are a GitHub
+`owner/repo` (matched case-insensitively), a bare repository name, or
+`default`. The target repository is `selector.settings.repo` when set, else the
+GitHub `origin` of `--cwd` when it is a checkout, else unknown. Resolution
+tries an exact `owner/repo` key, then a bare-name key equal to the repository
+name, then the one `owner/repo` key whose name equals a bare
+`selector.settings.repo` (two such keys refuse with
+`delegate_cloud_repo_ambiguous`), then `default`, then the single
+`environment`. With nothing matched, preflight exits 2 with
+`delegate_cloud_environment_required` and lists the configured keys. An
+explicit `selector.settings.environment` skips the map. A launch outside a Git
+checkout works when the repository is named or a default exists.
+
+A cloud pool with several accounts needs `environments` on each candidate,
+because an environment ID saved by one account fails on another:
+
+```json
+{
+  "capacity": {"pools": {"cloud-codex": {"candidates": [
+    {"harness": "codex-cloud", "model": "<model>", "account": "codex",
+     "environments": {"anx-saas": "<owner-1>~asenvcfg_<hex>", "default": "asenvcfg_base"}},
+    {"harness": "codex-cloud", "model": "<model>", "account": "codex-2", "executable": "/abs/codex-2",
+     "environments": {"anx-saas": "<owner-2>~asenvcfg_<hex>"}}
+  ]}}}
+}
+```
+
+Before capacity ranks a pool, delegate drops cloud candidates with no
+environment for the target repository (warning
+`cloud_candidate_missing_environment`), and exits 2 with
+`delegate_cloud_environment_required` when none remain. A candidate without
+its own map uses the adapter's only when the pool has one cloud account. An
+explicit `selector.settings.environment` in a multi-account pool must appear in
+exactly one account's configuration; otherwise delegate refuses with
+`delegate_cloud_environment_account_unmatched` or
+`delegate_cloud_environment_account_ambiguous`, and an inferred pool never
+falls back to the default account. `config doctor` reports each cloud
+candidate's configured keys as `capacity.pool.NAME.candidate.N.environments`. Cursor accepts `selector.settings.branch` and
 defaults to the current Git branch. Push the branch before launch and
 configure the native provider to access it. Cursor uses the host native
 CloudAgent tool for the resolved repository and branch.

@@ -1596,9 +1596,16 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 		}
 		if parser, cloud := record.parser.(cloudReceiptParser); cloud {
 			// Defer publishing the cloud outcome until the CLI has exited.
-			document := readCloudLifecycle(r, limit)
+			stream := readCloudStream(r, limit)
+			obs := parser.parseStream(stream)
 			record.mu.Lock()
-			record.cloudSubmission = record.resultFromObservation(parser.Parse(document, false))
+			if id, _ := obs.Data["session_id"].(string); id != "" {
+				// The cloud thread is the native session a follow-up turn resumes.
+				record.ref.OpaqueID = id
+				record.binding = record.ref.Binding()
+				record.sessionKnown = true
+			}
+			record.cloudSubmission = record.resultFromObservation(obs)
 			record.mu.Unlock()
 			return
 		}

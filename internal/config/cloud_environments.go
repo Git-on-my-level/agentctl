@@ -1,0 +1,210 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
+)
+
+// CloudEnvironmentDefaultKey names the environment used when no repository key
+// matches the target repository.
+const CloudEnvironmentDefaultKey = "default"
+
+// CloudEnvironmentFallbackKey is reported when the legacy single
+// adapters.<harness>.environment value was used.
+const CloudEnvironmentFallbackKey = "environment"
+
+const maxCloudEnvironments = 64
+
+// ErrAmbiguousCloudEnvironment reports a bare repository name that matches
+// more than one owner/repo key.
+var ErrAmbiguousCloudEnvironment = errors.New("repository name matches more than one owner/repo environment key")
+
+// validateCloudEnvironments checks keys and saved environment IDs. Unlike the
+// legacy single environment, a map is new, so it refuses ccarenv_ runtime IDs
+// outright instead of waiting for launch.
+func validateCloudEnvironments(where string, environments map[string]string) error {
+	if len(environments) > maxCloudEnvironments {
+		return fmt.Errorf("%s: environments allows at most %d entries", where, maxCloudEnvironments)
+	}
+	seen := make(map[string]string, len(environments))
+	for key, id := range environments {
+		if !launchrecipe.ValidCloudRepo(key) {
+			return fmt.Errorf("%s: environments key %q must be owner/repo, a repository name, or default", where, key)
+		}
+		folded := strings.ToLower(key)
+		if earlier, ok := seen[folded]; ok {
+			return fmt.Errorf("%s: environments keys %q and %q differ only in case", where, earlier, key)
+		}
+		seen[folded] = key
+		if !launchrecipe.ValidCloudEnvironment(id) || launchrecipe.RuntimeEnvironmentID(id) {
+			return fmt.Errorf("%s: environments[%q] must be a saved environment ID such as <owner>~asenvcfg_<hex>", where, key)
+		}
+	}
+	return nil
+}
+
+// CloudEnvironmentMatch is the environment one account uses for one target
+// repository, and which configured key chose it.
+type CloudEnvironmentMatch struct {
+	EnvironmentID string
+	Key           string
+}
+
+// ResolveCloudEnvironment picks the saved environment for repo. The order is:
+// an exact owner/repo key (case-insensitive); a bare repository-name key; the
+// one owner/repo key whose name part equals a bare repo; the "default" key;
+// and finally the legacy single fallback. repo may be empty when the target
+// is unknown, in which case only default and fallback apply. A zero match
+// with a nil error means nothing is configured for repo.
+func ResolveCloudEnvironment(environments map[string]string, fallback, repo string) (CloudEnvironmentMatch, error) {
+	repo = strings.ToLower(strings.TrimSpace(repo))
+	if repo != "" {
+		owner, name, qualified := strings.Cut(repo, "/")
+		if !qualified {
+			name, owner = owner, ""
+		}
+		var short, full []string
+		for key := range environments {
+			folded := strings.ToLower(key)
+			keyOwner, keyName, keyQualified := strings.Cut(folded, "/")
+			switch {
+			case keyQualified && qualified && keyOwner == owner && keyName == name:
+				return CloudEnvironmentMatch{EnvironmentID: environments[key], Key: key}, nil
+			case keyQualified && !qualified && keyName == name:
+				full = append(full, key)
+			case !keyQualified && folded == name && folded != CloudEnvironmentDefaultKey:
+				short = append(short, key)
+			}
+		}
+		if len(short) == 1 {
+			return CloudEnvironmentMatch{EnvironmentID: environments[short[0]], Key: short[0]}, nil
+		}
+		if len(full) > 1 {
+			sort.Strings(full)
+			return CloudEnvironmentMatch{}, fmt.Errorf("%w: %s", ErrAmbiguousCloudEnvironment, strings.Join(full, ", "))
+		}
+		if len(full) == 1 {
+			return CloudEnvironmentMatch{EnvironmentID: environments[full[0]], Key: full[0]}, nil
+		}
+	}
+	for key, id := range environments {
+		if strings.EqualFold(key, CloudEnvironmentDefaultKey) {
+			return CloudEnvironmentMatch{EnvironmentID: id, Key: key}, nil
+		}
+	}
+	if fallback != "" {
+		return CloudEnvironmentMatch{EnvironmentID: fallback, Key: CloudEnvironmentFallbackKey}, nil
+	}
+	return CloudEnvironmentMatch{}, nil
+}
+
+// CloudEnvironmentKeys lists configured keys in a stable order for diagnostics.
+func CloudEnvironmentKeys(environments map[string]string, fallback string) []string {
+	keys := make([]string, 0, len(environments)+1)
+	for key := range environments {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	if fallback != "" {
+		keys = append(keys, CloudEnvironmentFallbackKey)
+	}
+	return keys
+}
+
+// CloudAdapterEnvironments merges the per-repository maps and the legacy
+// single environment shared by a harness's aliases. Aliases that disagree on a
+// key are ambiguous, as for the single environment.
+func CloudAdapterEnvironments(profile Profile, harness string) (map[string]string, string, error) {
+	fallback, err := CloudAdapterEnvironment(profile, harness)
+	if err != nil {
+		return nil, "", err
+	}
+	var merged map[string]string
+	folded := map[string]string{}
+	for name, adapter := range profile.Adapters {
+		canonical, err := launchrecipe.CanonicalHarness(name)
+		if err != nil || canonical != harness {
+			continue
+		}
+		for key, id := range adapter.Environments {
+			lower := strings.ToLower(key)
+			if earlier, ok := folded[lower]; ok {
+				if merged[earlier] != id {
+					return nil, "", &launchrecipe.Error{Code: "ambiguous_environment", Diagnostic: "harness aliases configure different cloud environments for " + key}
+				}
+				continue
+			}
+			if merged == nil {
+				merged = map[string]string{}
+			}
+			merged[key] = id
+			folded[lower] = key
+		}
+	}
+	return merged, fallback, nil
+}
+
+// anyCloudEnvironment picks one configured environment for a static recipe
+// shape check: the legacy single value, else default, else the first key.
+func anyCloudEnvironment(environments map[string]string, fallback string) string {
+	if fallback != "" {
+		return fallback
+	}
+	if match, _ := ResolveCloudEnvironment(environments, "", ""); match.EnvironmentID != "" {
+		return match.EnvironmentID
+	}
+	keys := CloudEnvironmentKeys(environments, "")
+	if len(keys) == 0 {
+		return ""
+	}
+	return environments[keys[0]]
+}
+
+func cloneEnvironments(in map[string]string) map[string]string {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for key, value := range in {
+		out[key] = value
+	}
+	return out
+}
+
+// CandidateCloudEnvironments returns the environments one pool candidate can
+// launch with. The candidate's own map wins. Without one, the adapter-level
+// environments apply only when every cloud candidate in the pool runs on one
+// account, because saved environment IDs belong to the account that saved them.
+func CandidateCloudEnvironments(profile Profile, pool CapacityPool, candidate CapacityCandidate) (map[string]string, string, error) {
+	if len(candidate.Environments) != 0 {
+		return candidate.Environments, "", nil
+	}
+	if len(CloudPoolAccounts(pool)) > 1 {
+		return nil, "", nil
+	}
+	harness, err := launchrecipe.CanonicalHarness(candidate.Harness)
+	if err != nil {
+		return nil, "", err
+	}
+	return CloudAdapterEnvironments(profile, harness)
+}
+
+// CloudPoolAccounts lists, in order, the distinct accounts of a pool's cloud
+// environment candidates.
+func CloudPoolAccounts(pool CapacityPool) []string {
+	var accounts []string
+	seen := map[string]bool{}
+	for _, candidate := range pool.Candidates {
+		harness, err := launchrecipe.CanonicalHarness(candidate.Harness)
+		if err != nil || !launchrecipe.SupportsCloudEnvironment(harness) || seen[candidate.Account] {
+			continue
+		}
+		seen[candidate.Account] = true
+		accounts = append(accounts, candidate.Account)
+	}
+	return accounts
+}

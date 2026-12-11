@@ -115,15 +115,26 @@ type CarryForwardResult struct {
 	Bytes  int    `json:"bytes"`
 }
 
-// CloudTarget is the repository and branch observed at delegate preflight.
+// CloudTarget is the cloud target resolved at delegate preflight. cursor-cloud
+// records the repository and branch of the local checkout. codex-cloud records
+// the target repository when one was known, the saved environment that runs
+// it, the configured key that chose that environment, and the pool account.
 type CloudTarget struct {
-	Repo   string `json:"repo"`
-	Branch string `json:"branch"`
+	Repo           string `json:"repo,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	EnvironmentID  string `json:"environment_id,omitempty"`
+	EnvironmentKey string `json:"environment_key,omitempty"`
+	Account        string `json:"account,omitempty"`
 }
 
+// CloudReceipt names the cloud session a launch created and, for codex-cloud,
+// the environment, repository and account it was resolved against.
 type CloudReceipt struct {
-	SessionID  string `json:"session_id"`
-	SessionURL string `json:"session_url,omitempty"`
+	SessionID     string `json:"session_id"`
+	SessionURL    string `json:"session_url,omitempty"`
+	EnvironmentID string `json:"environment_id,omitempty"`
+	Repo          string `json:"repo,omitempty"`
+	Account       string `json:"account,omitempty"`
 }
 
 // DelegationNativePlan is private operational metadata retained with the admitted request.

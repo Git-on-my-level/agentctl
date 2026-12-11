@@ -264,7 +264,7 @@ func TestPoolUnreadJournalFallsBackToLegacyPolicy(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	a := testApp(&stdout, &stderr)
-	selection, problem := a.selectDelegatePool(context.Background(), common{journalPath: f.journal}, cfg.Profiles["test"], delegation.Selector{Pool: "work"})
+	selection, problem := a.selectDelegatePool(context.Background(), common{journalPath: f.journal}, cfg.Profiles["test"], delegation.Selector{Pool: "work"}, cloudEnvironmentRequest{})
 	if problem != nil {
 		t.Fatal(problem)
 	}
