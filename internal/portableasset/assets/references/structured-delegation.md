@@ -117,6 +117,18 @@ suggests `agentctl continue`), send follow-ups with `agentctl continue
 <id>` (same account), and teleport with `<launcher> --teleport
 <session_id>` from a clean checkout.
 
+Before a real `codex-cloud`/`claude-cloud` launch or `continue` (never
+`--plan`), agentctl asks the chosen launcher for its login state. Signed
+out, expired or wrong method: exit 7, `diagnostic_code`
+`codex_cloud_auth_required`/`claude_cloud_auth_required`, nothing
+journaled, no failover to another pool account. Do not retry or switch
+accounts; report `details.refresh_command` and `details.guardrail` to the
+account owner, who runs it interactively. Never run bare `claude auth
+login`, `claude-<N>-login`, `claude setup-token` or bare `codex login` for
+cloud auth, and never copy `auth.json`. `cloud_auth_expiring_soon` and
+`cloud_auth_unverified` warnings still launch. `config doctor --live`
+reports every cloud account in `cloud_auth`.
+
 `devin-cloud` is a separate harness, reached only by naming it: it runs a Devin
 cloud session through `devin acp --cloud`, verifies `devin_version` (the configured
 model) and `repos` (the GitHub `origin` of `--cwd`) before the prompt, works from

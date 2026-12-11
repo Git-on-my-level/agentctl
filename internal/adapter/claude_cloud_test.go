@@ -254,7 +254,9 @@ func TestClaudeCloudFollowUpParser(t *testing.T) {
 		{"no ok", `{"session_id":"` + claudeCloudSessionFixture + `"}`, "claude_cloud_follow_up_failed", false},
 		{"no session", `{"ok":true}`, "cloud_receipt_missing", false},
 		{"bad session", `{"ok":true,"session_id":"--flag"}`, "cloud_receipt_missing", false},
-		{"not json", `Error: not logged in`, "cloud_receipt_missing", false},
+		{"not json", `Error: something broke`, "cloud_receipt_missing", false},
+		{"not json auth", `Error: not logged in`, "claude_cloud_auth_required", false},
+		{"auth error", `{"ok":false,"error":{"message":"Please run /login"}}`, "claude_cloud_auth_required", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obs := claudeCloudParser{}.Parse([]byte(tc.document), false)

@@ -517,7 +517,8 @@ syntax/composition/provenance meaning. Doctor emits the selected profile report;
 bundle validation emits reports keyed by profile. A provenance failure retains
 the partial doctor report at `error.details.report` with its existing error exit.
 See [launch-recipe-report](../schemas/launch-recipe-report.schema.json).
-`config doctor --live` adds the explicit native catalog check described in
+`config doctor --live` adds the explicit native catalog check and the cloud
+login readiness report (`cloud_auth`) described in
 [configuration](configuration.md).
 
 Recipe compatibility tests exact configured harness/model/settings and aliases
@@ -638,6 +639,19 @@ assertions read that answer, the last `agent_message` of the turn. Send a
 follow-up turn with `agentctl continue`; it resumes the same cloud thread
 with the frozen launcher, so a pooled turn keeps its account.
 `cursor-cloud` and `claude-cloud` return `delegate_cloud_content_unavailable`.
+
+A real `codex-cloud` or `claude-cloud` launch (never `--plan`) first asks
+the chosen launcher whether its cloud login is signed in. A signed-out,
+expired or wrong-method login refuses the launch with exit 7
+(`authentication_required`, `diagnostic_code` `codex_cloud_auth_required`
+or `claude_cloud_auth_required`) before anything is journaled, without
+trying another pool account, and returns the launcher-scoped
+`refresh_command`, `refresh_argv`, `guardrail` and a next action for the
+account owner. A login expiring within 7 days launches with a
+`cloud_auth_expiring_soon` warning; an unreadable status launches with
+`cloud_auth_unverified`. Auth failures at runtime keep the same codes and
+refresh fields under `--wait`. See
+[Cloud login readiness](adapters.md#cloud-login-readiness).
 
 `claude-cloud` submits an asynchronous Claude Code cloud session from a
 checkout with a GitHub `origin` ([Claude Cloud](adapters.md#claude-cloud)).

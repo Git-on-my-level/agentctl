@@ -933,6 +933,7 @@ func (p *processRecord) finish(err error) {
 			}
 		}
 	}
+	p.applyCloudAuthLocked()
 	if p.result.State == StateFailed && p.stderrDiagnostic != nil {
 		if p.result.Data == nil {
 			p.result.Data = map[string]any{}

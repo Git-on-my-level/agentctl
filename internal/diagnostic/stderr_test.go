@@ -68,3 +68,25 @@ func TestStderrClassifierIsBoundedAndAllowlisted(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthenticationRequiredCloudPhrases(t *testing.T) {
+	for _, message := range []string{
+		"Error: Not logged in. Run codex login.",
+		"no login in this CODEX_HOME",
+		"access token expired",
+		"Your session expired; please re-authenticate",
+		"refresh_token_reused",
+		"HTTP 401 Unauthorized",
+		"OAuth token has expired",
+	} {
+		if !AuthenticationRequired(message) {
+			t.Fatalf("%q was not classified as authentication", message)
+		}
+		if got := FromStderrLine([]byte(message)); got.Code != "authentication_required" {
+			t.Fatalf("%q stderr code = %s", message, got.Code)
+		}
+	}
+	if AuthenticationRequired("Selected model is at capacity. Please try a different model.") {
+		t.Fatal("capacity text classified as authentication")
+	}
+}

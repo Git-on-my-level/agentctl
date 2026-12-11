@@ -120,6 +120,12 @@ A prompt that the caller embedded in native argv cannot be steered: agentctl
 can only re-deliver a message through a channel it attached itself. Use
 `--prompt-file` or `--prompt-stdin`.
 
+A `continue` turn on `codex-cloud` or `claude-cloud` reruns the frozen
+launcher, so it checks that launcher's cloud login first (never with
+`--plan`): a signed-out account refuses the turn with exit 7 and its
+launcher-scoped refresh command, without journaling it. See
+[Cloud login readiness](adapters.md#cloud-login-readiness).
+
 ## Guarantees and failure semantics
 
 - `delivered` is evidence from the native session, not from agentctl's own

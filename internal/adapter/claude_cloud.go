@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Git-on-my-level/agentctl/internal/diagnostic"
 )
 
 // Claude Code cloud sessions are submitted, not awaited. The first turn runs
@@ -144,6 +146,10 @@ func (claudeCloudParser) Parse(document []byte, stderr bool) parsedObservation {
 		Message   string `json:"message"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(document), &reply); err != nil {
+		if claudeCloudAuthFailure(string(document)) {
+			data["diagnostic_code"] = ClaudeCloudAuthRequired
+			return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: claudeCloudAuthMessage, Data: data}
+		}
 		data["diagnostic_code"] = "cloud_receipt_missing"
 		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: "claude-cloud follow-up returned no JSON receipt", Data: data}
 	}
@@ -155,6 +161,10 @@ func (claudeCloudParser) Parse(document []byte, stderr bool) parsedObservation {
 	}
 	if reply.OK == nil || !*reply.OK {
 		message, _ := codexErrorParts(reply.Error)
+		if claudeCloudAuthFailure(message + "\n" + reply.Message) {
+			data["diagnostic_code"] = ClaudeCloudAuthRequired
+			return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: claudeCloudAuthMessage, Data: data}
+		}
 		data["diagnostic_code"] = "claude_cloud_follow_up_failed"
 		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: safeFailureDiagnostic(firstNonEmpty(message, reply.Message, "claude-cloud follow-up was not accepted")), Data: data}
 	}
@@ -261,10 +271,8 @@ func claudeCloudSession(window []byte, ended bool) (string, string) {
 // Only the fixed message is kept: terminal text can echo the prompt.
 func classifyClaudeCloudFailure(window []byte, fail func(string, string) parsedObservation, code, message string) parsedObservation {
 	lower := strings.ToLower(string(window))
-	for _, phrase := range []string{"not logged in", "/login", "login required", "please log in", "authentication", "unauthorized", "invalid api key", "oauth token", "claude.ai subscription"} {
-		if strings.Contains(lower, phrase) {
-			return fail("claude_cloud_auth_required", "claude-cloud needs a stored claude.ai login for this account; sign in with the account's launcher (claude auth login) and retry")
-		}
+	if claudeCloudAuthFailure(lower) {
+		return fail(ClaudeCloudAuthRequired, claudeCloudAuthMessage)
 	}
 	if strings.Contains(lower, "environment") {
 		for _, phrase := range []string{"not found", "invalid", "does not exist", "no access", "unknown", "could not"} {
@@ -274,6 +282,21 @@ func classifyClaudeCloudFailure(window []byte, fail func(string, string) parsedO
 		}
 	}
 	return fail(code, message)
+}
+
+// claudeCloudAuthMessage is the fixed auth failure text; the launcher's
+// scoped sign-in command joins it when the process finishes.
+const claudeCloudAuthMessage = "claude-cloud needs a stored claude.ai login for this launcher's account"
+
+// claudeCloudAuthFailure matches fixed sign-in phrases only.
+func claudeCloudAuthFailure(text string) bool {
+	lower := strings.ToLower(text)
+	for _, phrase := range []string{"not logged in", "/login", "login required", "please log in", "authentication", "unauthorized", "invalid api key", "oauth token", "claude.ai subscription"} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return diagnostic.AuthenticationRequired(lower)
 }
 
 // ansiStripper removes terminal escape sequences across read boundaries.
