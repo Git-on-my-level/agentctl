@@ -388,7 +388,7 @@ func resolveDelegateCloudEnvironment(profile config.Profile, harness string, req
 func cloudEnvironmentProblem(problem *output.Error) bool {
 	code, _ := problem.Details["diagnostic_code"].(string)
 	switch code {
-	case "delegate_cloud_environment_required", "delegate_cloud_environment_account_unmatched", "delegate_cloud_environment_account_ambiguous", "delegate_ambiguous_environment":
+	case "delegate_cloud_environment_required", "delegate_cloud_environment_account_unmatched", "delegate_cloud_environment_account_ambiguous", "delegate_ambiguous_environment", "delegate_cloud_repo_ambiguous":
 		return true
 	}
 	return false

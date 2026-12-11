@@ -467,9 +467,14 @@ func TestCodexCloudPoolRejectsCrossAccountAmbiguousBareRepo(t *testing.T) {
 		"codex":   {"team-a/tool": "env-a"},
 		"codex-2": {"team-b/tool": "env-b"},
 	})
-	f.selectRequest(t, `{"pool":"cloud-codex","settings":{"repo":"tool"}}`)
-	code, out := f.invoke("PRIVATE PROMPT", "--plan")
-	if code == 0 || !strings.Contains(out, "delegate_cloud_repo_ambiguous") {
-		t.Fatalf("expected delegate_cloud_repo_ambiguous across conflicting owners, got %d: %s", code, out)
+	for _, selector := range []string{
+		`{"pool":"cloud-codex","settings":{"repo":"tool"}}`,
+		`{"harness":"codex-cloud","model":"fixture-model","settings":{"repo":"tool"}}`,
+	} {
+		f.selectRequest(t, selector)
+		code, out := f.invoke("PRIVATE PROMPT", "--plan")
+		if code == 0 || !strings.Contains(out, "delegate_cloud_repo_ambiguous") {
+			t.Fatalf("%s: expected delegate_cloud_repo_ambiguous across conflicting owners, got %d: %s", selector, code, out)
+		}
 	}
 }
