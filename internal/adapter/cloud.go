@@ -174,19 +174,44 @@ func readCloudStream(r io.Reader, limit int) cloudStream {
 	var stream cloudStream
 	var kept bytes.Buffer
 	var line []byte
+	var tail []byte
 	oversized := false
+	sawItemCompleted := false
+	sawAgentMessage := false
 	for {
 		chunk, partial, err := reader.ReadLine()
 		if !oversized && len(line)+len(chunk) <= cloudAnswerLineLimit {
 			line = append(line, chunk...)
 		} else {
-			oversized, line = true, line[:0]
+			if !oversized {
+				oversized = true
+				sawItemCompleted = bytes.Contains(line, []byte(`"item.completed"`))
+				sawAgentMessage = bytes.Contains(line, []byte(`"agent_message"`))
+				tail = append(tail[:0], line[max(0, len(line)-64):]...)
+				line = line[:0]
+			}
+			// Scan a small rolling window across chunks so JSON key order never hides
+			// "item.completed" or "agent_message" at the tail of an oversized line.
+			if !sawItemCompleted || !sawAgentMessage {
+				window := append(tail, chunk...)
+				if !sawItemCompleted && bytes.Contains(window, []byte(`"item.completed"`)) {
+					sawItemCompleted = true
+				}
+				if !sawAgentMessage && bytes.Contains(window, []byte(`"agent_message"`)) {
+					sawAgentMessage = true
+				}
+				tail = append(tail[:0], window[max(0, len(window)-64):]...)
+			}
 		}
 		if !partial {
 			if !oversized && len(line) > 0 {
 				stream.observe(line, &kept, limit)
+			} else if oversized && sawItemCompleted && sawAgentMessage {
+				// An oversized final agent_message must invalidate any earlier
+				// intermediate answer rather than presenting stale text as final.
+				stream.answer, stream.answerTruncated = "", false
 			}
-			line, oversized = line[:0], false
+			line, tail, oversized, sawItemCompleted, sawAgentMessage = line[:0], tail[:0], false, false, false
 		}
 		if err != nil {
 			stream.lifecycle = kept.Bytes()
@@ -212,8 +237,7 @@ func (s *cloudStream) observe(line []byte, kept *bytes.Buffer, limit int) {
 		s.answer, s.answerTruncated = "", false
 	case "item.completed":
 		if event.Item.Type == "agent_message" {
-			s.answer = boundedUTF8(event.Item.Text, cloudAnswerLimit)
-			s.answerTruncated = len(event.Item.Text) > len(s.answer)
+			s.answer, s.answerTruncated = boundedCloudAnswer(event.Item.Text, cloudAnswerLimit)
 		}
 		return
 	}
@@ -224,4 +248,18 @@ func (s *cloudStream) observe(line []byte, kept *bytes.Buffer, limit int) {
 			kept.WriteByte('\n')
 		}
 	}
+}
+
+// boundedCloudAnswer preserves exact text (including surrounding whitespace and
+// trailing newlines) up to limit bytes on a UTF-8 rune boundary, reporting
+// truncated only when bytes were actually dropped.
+func boundedCloudAnswer(text string, limit int) (string, bool) {
+	if limit <= 0 || len(text) <= limit {
+		return text, false
+	}
+	cut := limit
+	for cut > 0 && (text[cut]&0xc0) == 0x80 {
+		cut--
+	}
+	return text[:cut], true
 }

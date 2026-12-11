@@ -310,6 +310,34 @@ func filterCloudPoolCandidates(profile config.Profile, name string, pool config.
 		}
 		return nil, warnings, problem
 	}
+	// When a bare repository name matched owner-qualified keys across multiple
+	// accounts, reject conflicting owners so capacity never silently picks the
+	// repository as well as the account.
+	if request.environment == "" && request.repo != "" && !strings.Contains(request.repo, "/") {
+		owners := map[string]string{}
+		for _, item := range kept {
+			if item.cloud == nil || !strings.Contains(item.cloud.Key, "/") {
+				continue
+			}
+			folded := strings.ToLower(item.cloud.Key)
+			if _, exists := owners[folded]; !exists {
+				owners[folded] = item.cloud.Key
+			}
+		}
+		if len(owners) > 1 {
+			matches := make([]string, 0, len(owners))
+			for _, key := range owners {
+				matches = append(matches, key)
+			}
+			sort.Strings(matches)
+			problem := delegateError(output.CodeAmbiguousReference, "delegate_cloud_repo_ambiguous", "multiple repositories match bare name across pool accounts: "+strings.Join(matches, ", ")+"; set selector.settings.repo to owner/repo").
+				WithDetail("pool", name).WithDetail("matches", matches)
+			for key, value := range request.detail() {
+				problem.WithDetail(key, value)
+			}
+			return nil, warnings, problem
+		}
+	}
 	return kept, warnings, nil
 }
 

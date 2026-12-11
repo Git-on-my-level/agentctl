@@ -461,3 +461,15 @@ func TestCodexCloudLegacyPlanDetection(t *testing.T) {
 		t.Fatalf("modern thread receipt not detected")
 	}
 }
+
+func TestCodexCloudPoolRejectsCrossAccountAmbiguousBareRepo(t *testing.T) {
+	f := newCloudAccountsFixture(t, "", map[string]map[string]string{
+		"codex":   {"team-a/tool": "env-a"},
+		"codex-2": {"team-b/tool": "env-b"},
+	})
+	f.selectRequest(t, `{"pool":"cloud-codex","settings":{"repo":"tool"}}`)
+	code, out := f.invoke("PRIVATE PROMPT", "--plan")
+	if code == 0 || !strings.Contains(out, "delegate_cloud_repo_ambiguous") {
+		t.Fatalf("expected delegate_cloud_repo_ambiguous across conflicting owners, got %d: %s", code, out)
+	}
+}

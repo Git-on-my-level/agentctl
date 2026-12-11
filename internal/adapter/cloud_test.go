@@ -243,3 +243,20 @@ func TestCodexCloudLaunchAcceptsResume(t *testing.T) {
 		t.Fatalf("resume launch: %+v %v", got.Result, err)
 	}
 }
+
+func TestCloudStreamPreservesWhitespaceAndInvalidatesOversizedFinalAnswer(t *testing.T) {
+	// Trailing newline must stay intact and must not flip answerTruncated.
+	withNewline := cloudJSONL(cloudStarted, cloudTurn, cloudAgentMessage("answer with newline\n"), cloudCompleted)
+	stream := readCloudStream(strings.NewReader(withNewline), 64<<10)
+	if stream.answer != "answer with newline\n" || stream.answerTruncated {
+		t.Fatalf("whitespace answer altered or truncated: %q truncated=%v", stream.answer, stream.answerTruncated)
+	}
+
+	// An oversized (>4 MiB) final agent_message must clear an earlier intermediate answer.
+	huge := strings.Repeat("a", cloudAnswerLineLimit+128)
+	oversizedFinal := cloudJSONL(cloudStarted, cloudTurn, cloudAgentMessage("earlier draft"), cloudAgentMessage(huge), cloudCompleted)
+	stream = readCloudStream(strings.NewReader(oversizedFinal), 64<<10)
+	if stream.answer != "" {
+		t.Fatalf("stale intermediate answer survived oversized final agent_message: %q", stream.answer)
+	}
+}
