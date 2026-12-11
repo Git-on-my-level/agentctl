@@ -1594,6 +1594,14 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 		if limit <= 0 {
 			limit = defaultOutputLimit
 		}
+		if parser, cloud := record.parser.(cloudReceiptParser); cloud {
+			// Defer publishing the cloud outcome until the CLI has exited.
+			document := readCloudLifecycle(r, limit)
+			record.mu.Lock()
+			record.cloudSubmission = record.resultFromObservation(parser.Parse(document, false))
+			record.mu.Unlock()
+			return
+		}
 		document, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 		if err != nil {
 			record.addParseWarning(diagnosticRecordTooLarge)
@@ -1603,14 +1611,7 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 			record.addParseWarning(diagnosticStreamLimitExceeded)
 			return
 		}
-		if parser, cloud := record.parser.(cloudReceiptParser); cloud {
-			// Defer publishing the submission outcome until the CLI has exited.
-			record.mu.Lock()
-			record.cloudSubmission = record.resultFromObservation(parser.Parse(document, false))
-			record.mu.Unlock()
-		} else {
-			record.ingest(document, false)
-		}
+		record.ingest(document, false)
 		return
 	}
 	scanner := bufio.NewScanner(r)

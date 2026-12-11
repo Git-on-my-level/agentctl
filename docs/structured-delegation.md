@@ -631,11 +631,12 @@ adapter does not establish a Multica runtime or change Multica dispatch policy.
 
 Name the cloud harness or a configured pool. The
 [cloud adapters](adapters.md#codex-cloud-and-cursor-cloud)
-document the native submission receipts and host handoff. For
-`codex-cloud`, `--wait` returns the receipt after the local CLI exits.
-Task content remains with the provider. Content flags and result assertions
-return `delegate_cloud_content_unavailable` before submission or replay
-collection. Check the apply action's `preconditions` before applying a diff.
+document the native cloud receipts and host handoff. For
+`codex-cloud`, `--wait` returns the receipt after the cloud turn ends and
+the local CLI exits. Task content remains with the provider. Content flags
+and result assertions return `delegate_cloud_content_unavailable` before
+launch or replay collection. Check the follow-up action's `preconditions`
+before sending another turn.
 If neither the request nor the profile supplies an environment ID, preflight
 exits 2 with `delegate_cloud_environment_required` before launch. Use
 `config set-profile --name NAME --environment ENV_ID` to configure a profile

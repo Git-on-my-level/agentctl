@@ -551,11 +551,18 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 				return recoverAdmission(delegateError(output.CodeUsage, "delegate_cloud_environment_required", "codex-cloud requires an environment ID for --env. Set selector.settings.environment or adapters.codex-cloud.environment."))
 			}
 		}
-		cloud, problem = resolveCloudTarget(ctx, cwd, selected.Harness, branch)
-		if problem != nil {
-			return recoverAdmission(problem)
+		if cloudCLI && branch != "" {
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_branch_unavailable", "codex-cloud starts from the saved environment's repository and ref; omit selector.settings.branch or choose another environment"))
 		}
-		branch = cloud.Branch
+		// The saved Codex Cloud environment owns its repository and ref, so only
+		// cursor-cloud reads the local checkout's target.
+		if handoff {
+			cloud, problem = resolveCloudTarget(cwd, branch)
+			if problem != nil {
+				return recoverAdmission(problem)
+			}
+			branch = cloud.Branch
+		}
 	}
 	recipe, err := launchrecipe.Build(launchrecipe.Input{Harness: selected.Harness, Model: selected.Model, Speed: selected.Speed, Effort: selected.Effort, Executable: executable, CursorWorkspaceTrust: trust, Access: access, UnattendedCodingPermissions: codingGrant, AutoCompactWindow: autoCompactWindow, Environment: environment, Branch: branch})
 	if err != nil {
@@ -794,7 +801,9 @@ func writeDelegatePlan(renderer output.Renderer, binding model.DelegationBinding
 	actions := cloudActions(&binding, receipt)
 	if binding.NativePlan != nil && binding.NativePlan.Cloud != nil {
 		result["cloud"] = binding.NativePlan.Cloud
-		result["lifecycle"].(map[string]any)["collection"] = "submission receipt only; use provider task status for remote completion"
+	}
+	if launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
+		result["lifecycle"].(map[string]any)["collection"] = codexCloudCollection
 	}
 	if len(replay) != 0 && replay[0].Admission != nil {
 		result["admission"] = replay[0].Admission

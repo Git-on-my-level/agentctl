@@ -473,17 +473,21 @@ pool explicitly.
 ```json
 {
   "adapters": {
-    "codex-cloud": {"environment": "your-codex-environment-id"}
+    "codex-cloud": {"environment": "<owner>~asenvcfg_<hex>"}
   }
 }
 ```
 
 The Codex Cloud executable defaults to `codex`. A `codex-cloud` adapter entry
-requires an `environment` ID. `codex cloud exec` requires `--env` on every
-submission. Set `selector.settings.environment` to override the adapter default
-or to supply the ID when there is no adapter entry. Codex and Cursor accept
-`selector.settings.branch` and default to the current Git branch. Push the
-branch before launch and configure the native provider to access it. Cursor
-uses the host native CloudAgent tool for the resolved repository and branch.
+requires a saved environment ID, which `codex exec --cloud --env` takes on
+every launch (Codex 0.175 or later). Saved IDs look like
+`<owner>~asenvcfg_<hex>`. The interactive `codex --cloud` environment picker lists
+them; a `ccarenv_` runtime ID is rejected. Set `selector.settings.environment`
+to override the adapter default or to supply the ID when there is no adapter
+entry. The saved environment pins repository and ref, so `codex-cloud` refuses
+`selector.settings.branch`. Cursor accepts `selector.settings.branch` and
+defaults to the current Git branch. Push the branch before launch and
+configure the native provider to access it. Cursor uses the host native
+CloudAgent tool for the resolved repository and branch.
 A model flag records the requested model. Cloud model availability and
 effective model are unverified by agentctl.

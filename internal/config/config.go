@@ -232,7 +232,7 @@ func (c Config) Validate() error {
 				return fmt.Errorf("profile %q has invalid adapter entry", name)
 			}
 			if cloud && adapter.Environment == "" {
-				return fmt.Errorf("profile %q adapter %q requires environment for codex cloud exec --env", name, adapterName)
+				return fmt.Errorf("profile %q adapter %q requires environment for codex exec --cloud --env", name, adapterName)
 			}
 			if adapter.Environment != "" && (!cloud || !launchrecipe.ValidCloudEnvironment(adapter.Environment)) {
 				return fmt.Errorf("profile %q adapter %q has invalid environment", name, adapterName)

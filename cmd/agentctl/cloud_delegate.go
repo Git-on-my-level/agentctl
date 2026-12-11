@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,14 +13,10 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/output"
 )
 
-func resolveCloudTarget(ctx context.Context, cwd, harness, branch string) (*model.CloudTarget, *output.Error) {
-	var remote, head string
-	if harness == "cursor-cloud" {
-		remote, head = localCloudGit(cwd)
-	} else {
-		remote, _ = gitRead(ctx, cwd, "remote", "get-url", "origin")
-		head, _ = gitRead(ctx, cwd, "symbolic-ref", "--quiet", "HEAD")
-	}
+// resolveCloudTarget reads the cursor-cloud handoff target. Codex Cloud has no
+// local target: its saved environment pins repository and ref.
+func resolveCloudTarget(cwd, branch string) (*model.CloudTarget, *output.Error) {
+	remote, head := localCloudGit(cwd)
 	repo, ok := githubRepository(remote)
 	if !ok || strings.Contains("/"+repo+"/", "/../") || strings.Contains("/"+repo+"/", "/./") {
 		return nil, delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_repository_unavailable", "cloud delegation requires a GitHub origin with the target branch already pushed")
@@ -137,18 +132,24 @@ func cloudPromptValid(prompt []byte) bool {
 	return utf8.Valid(prompt) && bytes.IndexByte(prompt, 0) < 0
 }
 
+// codexCloudCollection describes the Codex Cloud receipt: `codex exec --cloud`
+// exits when the cloud turn ends, so the receipt arrives with the turn outcome.
+const codexCloudCollection = "cloud receipt after the cloud turn ends; read the answer in the Codex Cloud thread"
+
+// cloudActions points at the Codex 0.175+ thread commands. Codex removed the
+// `codex cloud status|diff|apply` task commands and has no read-only thread
+// command, so both actions open or continue the thread.
 func cloudActions(binding *model.DelegationBinding, receipt *model.CloudReceipt) []output.NextAction {
 	if binding.Resolved.Harness != "codex-cloud" || binding.NativePlan == nil {
 		return nil
 	}
-	id := "<task-id>"
+	id := "<thread-id>"
 	if receipt != nil {
 		id = receipt.SessionID
 	}
 	exe := binding.NativePlan.Argv[0]
 	return []output.NextAction{
-		{Label: "Check Codex Cloud task status", Argv: []string{exe, "cloud", "status", id}, SideEffectClass: output.ReadOnly, Preconditions: []string{}},
-		{Label: "Inspect Codex Cloud task diff", Argv: []string{exe, "cloud", "diff", id}, SideEffectClass: output.ReadOnly, Preconditions: []string{}},
-		{Label: "Apply the Codex Cloud diff in the target checkout", Argv: []string{exe, "cloud", "apply", id}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"Codex Cloud task completed", "task diff reviewed"}},
+		{Label: "Open the Codex Cloud thread in the interactive client", Argv: []string{exe, "resume", "--cloud", id}, SideEffectClass: output.ReadOnly, Preconditions: []string{"interactive terminal"}},
+		{Label: "Send a follow-up turn to the Codex Cloud thread", Argv: []string{exe, "exec", "resume", "--cloud", "--json", id, "-"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"Codex Cloud turn completed", "follow-up prompt on stdin"}},
 	}
 }

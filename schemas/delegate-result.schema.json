@@ -97,8 +97,8 @@
               "maxLength": 256,
               "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
             },
-            "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$", "description": "Cloud environment ID for codex-cloud (required at launch)."},
-            "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for codex-cloud or cursor-cloud."},
+            "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$", "description": "Saved Codex Cloud environment ID for codex-cloud (required at launch)."},
+            "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for cursor-cloud; codex-cloud refuses it because the saved environment owns the ref."},
             "auto_compact_window": {
               "description": "Claude Code compaction window in tokens; other harnesses refuse it.",
               "type": "string",

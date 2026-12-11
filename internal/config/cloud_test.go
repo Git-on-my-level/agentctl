@@ -8,6 +8,7 @@ func TestCloudAdapterConfiguration(t *testing.T) {
 		valid                            bool
 	}{
 		{"codex-cloud", "", "env-1", true},
+		{"codex-cloud", "", "99318b05-b98c-4630-a63b-6e867378034e~asenvcfg_46b98b2b79ac8191b4a13417feca7801", true},
 		{"codex-cloud", "/bin/codex-private", "", false},
 		{"codex-cloud", "/bin/codex-private", "env", true},
 		{"codex-cloud", "", "-option", false},

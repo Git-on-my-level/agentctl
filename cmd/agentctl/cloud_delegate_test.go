@@ -48,16 +48,25 @@ func cloudFixture(t *testing.T, harness, origin, body string, pool bool) delegat
 	return f
 }
 
+// codexCloudJSONL is what `codex exec --cloud --json` prints for one completed cloud turn.
+const codexCloudThread = "6b1b323c-e9dc-83ec-afaf-28589cd60159"
+
+const codexCloudJSONL = `printf '%s\n' '{"type":"thread.started","thread_id":"` + codexCloudThread + `"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"PRIVATE ANSWER"}}' '{"type":"turn.completed","usage":{}}'`
+
 func TestCodexCloudDelegation(t *testing.T) {
-	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", `[ "$1/$2/$3/$4/$5/$6/$7/$8/$9/${10}" = 'cloud/exec/--env/override-env/--branch/review/one/-c/model="fixture-model"/--/PRIVATE PROMPT' ] || exit 3
-printf '%s\n' 'Created task task_e_fixture: https://chatgpt.com/codex/cloud/tasks/task_e_fixture'`, false)
+	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", `[ "$1/$2/$3/$4/$5/$6/$7/$8/$9" = 'exec/--cloud/--env/override-env/--json/-m/fixture-model/--/PRIVATE PROMPT' ] || exit 3
+`+codexCloudJSONL, false)
 	code, plan := f.invoke("PRIVATE PROMPT", "--plan")
-	if code != 0 || !strings.Contains(plan, `"--env","default-env","--branch","fixture/main"`) {
+	if code != 0 || !strings.Contains(plan, `"exec","--cloud","--env","default-env","--json","-m","fixture-model","--"`) || strings.Contains(plan, `"repo":`) || !strings.Contains(plan, codexCloudCollection) {
 		t.Fatalf("default plan %d %s", code, plan)
 	}
 	f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"environment":"override-env","branch":"review/one"}}`)
+	if code, out := f.invoke("PRIVATE PROMPT", "--plan"); code == 0 || !strings.Contains(out, "delegate_cloud_branch_unavailable") {
+		t.Fatalf("branch override %d %s", code, out)
+	}
+	f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"environment":"override-env"}}`)
 	code, plan = f.invoke("PRIVATE PROMPT", "--plan", "--detach")
-	if code != 0 || !strings.Contains(plan, `"cloud","exec","--env","override-env","--branch","review/one","-c"`) || !strings.Contains(plan, `"branch":"review/one","repo":"owner/project"`) || strings.Contains(plan, "PRIVATE PROMPT") {
+	if code != 0 || !strings.Contains(plan, `"--env","override-env","--json"`) || !strings.Contains(plan, "after the cloud turn ends") || strings.Contains(plan, "PRIVATE PROMPT") {
 		t.Fatalf("plan %d %s", code, plan)
 	}
 	for _, path := range []string{f.journal, f.count, f.probe} {
@@ -66,10 +75,10 @@ printf '%s\n' 'Created task task_e_fixture: https://chatgpt.com/codex/cloud/task
 		}
 	}
 	code, out := f.invoke("PRIVATE PROMPT", "--wait")
-	if code != 0 || !strings.Contains(out, `"session_id":"task_e_fixture"`) || strings.Contains(out, "PRIVATE PROMPT") {
+	if code != 0 || !strings.Contains(out, `"session_id":"`+codexCloudThread+`"`) || strings.Contains(out, "PRIVATE PROMPT") || strings.Contains(out, "PRIVATE ANSWER") {
 		t.Fatalf("wait %d %s", code, out)
 	}
-	assertCloudActions(t, out, "task_e_fixture")
+	assertCloudActions(t, out, codexCloudThread)
 	id, err := ids.ParseExecutionID(resultID(t, out))
 	if err != nil {
 		t.Fatal(err)
@@ -80,14 +89,14 @@ printf '%s\n' 'Created task task_e_fixture: https://chatgpt.com/codex/cloud/task
 	}
 	execution, err := journal.GetExecution(context.Background(), id)
 	journal.Close()
-	if err != nil || execution.Workspace != nil || execution.CloudReceipt == nil || execution.CloudReceipt.SessionID != "task_e_fixture" {
+	if err != nil || execution.Workspace != nil || execution.CloudReceipt == nil || execution.CloudReceipt.SessionID != codexCloudThread || execution.CloudReceipt.SessionURL != "" {
 		t.Fatalf("cloud execution = %+v, error = %v", execution, err)
 	}
 	if string(execution.Delegation.Requested) != `{"harness":"codex-cloud","model":"fixture-model"}` {
 		t.Fatalf("rollback decoder would see new selector fields: %s", execution.Delegation.Requested)
 	}
 	frozen := execution.Delegation.NativePlan
-	if frozen.Cloud.Branch != "review/one" || !slices.Contains(frozen.Argv, "override-env") {
+	if frozen.Cloud != nil || !slices.Contains(frozen.Argv, "override-env") {
 		t.Fatalf("launch overrides were not frozen: %+v", frozen)
 	}
 	for _, flags := range [][]string{{"--content"}, {"--require-result-source", "native_result"}, {"--min-result-bytes", "0"}} {
@@ -101,16 +110,42 @@ printf '%s\n' 'Created task task_e_fixture: https://chatgpt.com/codex/cloud/task
 	if code != 0 || !strings.Contains(replay, `"reused":true`) || err != nil || string(launches) != "launch\n" {
 		t.Fatalf("replay %d %s, launches %q (%v)", code, replay, launches, err)
 	}
-	for _, settings := range []string{
-		`{"environment":"different","branch":"review/one"}`,
-		`{"environment":"override-env","branch":"review/two"}`,
-	} {
-		f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":`+settings+`}`)
-		if code, out := f.invoke("PRIVATE PROMPT", "--wait"); code == 0 || !strings.Contains(out, `"code":"conflict"`) {
-			t.Fatalf("changed overrides matched the old request: %d %s", code, out)
-		}
+	f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"environment":"different"}}`)
+	if code, out := f.invoke("PRIVATE PROMPT", "--wait"); code == 0 || !strings.Contains(out, `"code":"conflict"`) {
+		t.Fatalf("changed overrides matched the old request: %d %s", code, out)
 	}
+}
 
+func TestCodexCloudFailedTurnKeepsReceipt(t *testing.T) {
+	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", `printf '%s\n' '{"type":"thread.started","thread_id":"`+codexCloudThread+`"}' '{"type":"turn.failed","error":{"message":"cloud said no"}}'`, false)
+	code, out := f.invoke("PRIVATE PROMPT", "--wait")
+	if code == 0 || !strings.Contains(out, `"state":"failed"`) {
+		t.Fatalf("failed turn %d %s", code, out)
+	}
+	var failure struct {
+		Error struct {
+			Details struct {
+				ExecutionID string `json:"execution_id"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(out), &failure); err != nil {
+		t.Fatal(err)
+	}
+	id, err := ids.ParseExecutionID(failure.Error.Details.ExecutionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal, err := store.Open(f.journal, store.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution, err := journal.GetExecution(context.Background(), id)
+	journal.Close()
+	// The cloud thread may still hold work, so a failed turn keeps its receipt.
+	if err != nil || execution.CloudReceipt == nil || execution.CloudReceipt.SessionID != codexCloudThread {
+		t.Fatalf("failed cloud execution = %+v, error = %v", execution, err)
+	}
 }
 
 func TestCodexCloudPreflightRequiresEnvironment(t *testing.T) {
@@ -183,7 +218,12 @@ func TestCloudDelegationRejectsInvalidTargets(t *testing.T) {
 		t.Run(harness, func(t *testing.T) {
 			f := cloudFixture(t, harness, "https://gitlab.com/owner/project.git", "exit 5", false)
 			code, out := f.invoke("task", "--plan")
-			if code == 0 || !strings.Contains(out, "delegate_cloud_repository_unavailable") {
+			// The saved Codex Cloud environment owns its repository, so only
+			// cursor-cloud needs a GitHub origin.
+			if harness == "codex-cloud" && code != 0 {
+				t.Fatalf("codex-cloud read the local origin %d: %s", code, out)
+			}
+			if harness == "cursor-cloud" && (code == 0 || !strings.Contains(out, "delegate_cloud_repository_unavailable")) {
 				t.Fatalf("invalid repo %d: %s", code, out)
 			}
 			code, out = f.invoke("task", "--authority", "multica", "--plan")
@@ -212,17 +252,16 @@ func assertCloudActions(t *testing.T, raw, id string) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"status": {},
-		"diff":   {},
-		"apply":  {"Codex Cloud task completed", "task diff reviewed"},
+		"resume --cloud " + id:                    {"interactive terminal"},
+		"exec resume --cloud --json " + id + " -": {"Codex Cloud turn completed", "follow-up prompt on stdin"},
 	}
 	for _, action := range doc.NextActions {
-		if len(action.Argv) != 4 || action.Argv[1] != "cloud" {
+		if len(action.Argv) < 2 || !slices.Contains(action.Argv, "--cloud") {
 			continue
 		}
-		command := action.Argv[2]
+		command := strings.Join(action.Argv[1:], " ")
 		conditions, ok := want[command]
-		if !ok || action.Argv[3] != id || action.Preconditions == nil || !slices.Equal(action.Preconditions, conditions) || action.Mutates != (command == "apply") {
+		if !ok || !slices.Equal(action.Preconditions, conditions) || action.Mutates != (action.Argv[1] == "exec") {
 			t.Fatalf("unexpected cloud action: %+v", action)
 		}
 		delete(want, command)
@@ -242,7 +281,7 @@ func TestCloudDelegateMaintenanceOnlyRunsForLaunch(t *testing.T) {
 		{"codex-cloud", `{"harness":"codex-cloud","model":"fixture-model"}`, false, true},
 	} {
 		t.Run(tc.selector, func(t *testing.T) {
-			f := cloudFixture(t, tc.harness, "git@github.com:owner/project", "echo 'Created task task_fixture'", tc.pool)
+			f := cloudFixture(t, tc.harness, "git@github.com:owner/project", codexCloudJSONL, tc.pool)
 			f.selectRequest(t, tc.selector)
 			var stdout, stderr bytes.Buffer
 			a := testApp(&stdout, &stderr)

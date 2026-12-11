@@ -2,11 +2,11 @@ package launchrecipe
 
 import (
 	"regexp"
-	"strconv"
 	"strings"
 )
 
-var cloudEnvironmentPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$`)
+// Codex 0.175+ saved environment IDs look like "<owner-uuid>~asenvcfg_<hex>".
+var cloudEnvironmentPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$`)
 
 func SupportsCloudEnvironment(harness string) bool {
 	return harness == "codex-cloud"
@@ -51,10 +51,7 @@ func buildCloud(in Input, harness, model, speed, effort string) (Recipe, error) 
 	if err != nil {
 		return Recipe{}, err
 	}
-	argv := []string{exe, "cloud", "exec", "--env", in.Environment}
-	if in.Branch != "" {
-		argv = append(argv, "--branch", in.Branch)
-	}
-	argv = append(argv, "-c", "model="+strconv.Quote(model), "--")
+	// Codex 0.175 removed `codex cloud`; `exec --cloud` streams JSONL until the cloud turn ends.
+	argv := []string{exe, "exec", "--cloud", "--env", in.Environment, "--json", "-m", model, "--"}
 	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryArgv}, nil
 }

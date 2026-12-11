@@ -813,25 +813,36 @@ provider resources or mutate session caches.
 ### Codex Cloud and Cursor Cloud
 
 Name the cloud harness in `selector.harness`, or choose a configured
-`selector.pool` that contains it. Both use a pushed GitHub branch and
-stay out of local workspace ownership. Cloud access, model availability,
-and branch availability are resolved by the provider. Structured Multica
-delegation remains unavailable.
+`selector.pool` that contains it. Both stay out of local workspace
+ownership. Cloud access and model availability are resolved by the
+provider. Structured Multica delegation remains unavailable.
 
 | Harness | Native authority | How to collect |
 | --- | --- | --- |
-| `codex-cloud` | `codex cloud exec --env ID --branch BRANCH -c 'model="MODEL"' -- PROMPT` | `--wait` returns the cloud task ID after submission. Use the returned status and diff commands to follow progress and review changes. Apply is explicit. |
+| `codex-cloud` | `codex exec --cloud --env ID --json -m MODEL -- PROMPT` (Codex 0.175 or later) | `--wait` returns the cloud thread ID after the cloud turn ends. Open the thread with `codex resume --cloud ID`, or send a follow-up turn with `codex exec resume --cloud ID -`. |
 | `cursor-cloud` | Host-native `CloudAgent` tool | Both plan and execution requests return `launch_status: "handoff"` with the model, GitHub `owner/repo`, branch and prompt source. Invoke `CloudAgent` from the calling host using the original prompt. |
 
-Codex Cloud plans show prompt-free argv, launch environment, and
-`cloud.repo` and `cloud.branch` derived from local Git metadata. A plan
+Codex 0.175 removed `codex cloud exec`, `status`, `diff` and `apply`.
+`codex exec --cloud` starts a thread in a saved environment and streams
+JSONL until the cloud turn ends. A saved environment ID has the form
+`<owner>~asenvcfg_<hex>`. The legacy `ccarenv_` IDs that a running cloud
+task prints are runtime IDs, and `thread/start` rejects them with gRPC
+code 3 (`INVALID_ARGUMENT`). The saved environment pins its repository
+and ref, and the CLI has no branch option. `codex-cloud` therefore reads
+no local Git metadata and refuses `selector.settings.branch` with
+`delegate_cloud_branch_unavailable`.
+
+Codex Cloud plans show prompt-free argv and launch environment. A plan
 runs no provider CLI. With `--detach`, use `agentctl await <id>` or
-`agentctl status <id>` for the local launcher's `cloud_receipt`. A
-completed local execution means the launch CLI returned a recognized
-receipt and exited successfully. The cloud task continues under provider
-authority. A failed or interrupted submission can leave remote work
-behind. Inspect any returned receipt and check the provider before using
-a new request key. Replaying the original key recovers the journaled launch.
+`agentctl status <id>` for the local launcher's `cloud_receipt`. The
+adapter keeps only the JSONL lifecycle lines (`thread.started`,
+`turn.*`, `error`) and drains the rest. A long turn's item output never
+reaches the journal or the output limit. A completed local execution
+means the launcher reported `turn.completed` and exited successfully.
+A failed, cancelled or interrupted launch still records the cloud
+thread ID when `thread.started` arrived. The thread can hold work, so
+open it before using a new request key. Replaying the original key
+recovers the journaled launch.
 
 Cursor handoff reads the checkout's repository-local origin, including linked
 worktrees, and starts no process or journal record. The caller owns
