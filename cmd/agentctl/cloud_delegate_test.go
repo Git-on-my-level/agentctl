@@ -55,12 +55,46 @@ const codexCloudThread = "6b1b323c-e9dc-83ec-afaf-28589cd60159"
 
 const codexCloudJSONL = `printf '%s\n' '{"type":"thread.started","thread_id":"` + codexCloudThread + `"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"PRIVATE ANSWER"}}' '{"type":"turn.completed","usage":{}}'`
 
+func TestCodexCloudHandoffOptOut(t *testing.T) {
+	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", "cat > prompt-stdin\n"+codexCloudJSONL, false)
+	f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"handoff_contract":"none"}}`)
+	if code, plan := f.invoke("exact prompt", "--plan"); code != 0 || !strings.Contains(plan, `"handoff_contract":"none"`) || strings.Contains(plan, "handoff_footer") {
+		t.Fatalf("plan %d %s", code, plan)
+	}
+	code, out := f.invoke("exact prompt", "--wait")
+	if code != 0 || string(mustRead(t, filepath.Join(f.root, "prompt-stdin"))) != "exact prompt" || !strings.Contains(out, `"requested":{"harness":"codex-cloud","model":"fixture-model"}`) || !strings.Contains(out, `"handoff_contract":"none"`) {
+		t.Fatalf("opt-out %d %s", code, out)
+	}
+}
+
+func TestCodexCloudHandoffChecksComposedSizeBeforeAdmission(t *testing.T) {
+	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", "exit 3", false)
+	prompt := strings.Repeat("x", maxPromptBytes-len(codexCloudHandoffFooter)+1)
+	if code, out := f.invoke(prompt, "--detach"); code != 2 || !strings.Contains(out, "delegate_cloud_prompt_too_large") {
+		t.Fatalf("oversized launch %d %.400s", code, out)
+	}
+	assertDelegateNoExecutionSideEffects(t, f)
+}
+
+func TestCloudOverridesExplainOmissionBeforeCatalogMatching(t *testing.T) {
+	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", "exit 3", false)
+	for _, field := range []string{"effort", "speed", "branch"} {
+		f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"`+field+`":"high"}}`)
+		code, out := f.invoke("task", "--plan")
+		if code != 5 || !strings.Contains(out, "codex exec --cloud") || !strings.Contains(out, "selector.settings."+field) {
+			t.Errorf("%s: %d %s", field, code, out)
+		}
+	}
+	assertDelegateNoExecutionSideEffects(t, f)
+}
+
 func TestCodexCloudDelegation(t *testing.T) {
-	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", `[ "$1/$2/$3/$4/$5/$6/$7/$8/$9/$#" = 'exec/--cloud/--env/override-env/--skip-git-repo-check/--json/-m/fixture-model/-/9' ] && [ "$(cat)" = 'PRIVATE PROMPT' ] || exit 3
+	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", `[ "$1/$2/$3/$4/$5/$6/$7/$8/$9/$#" = 'exec/--cloud/--env/override-env/--skip-git-repo-check/--json/-m/fixture-model/-/9' ] || exit 3
+cat > prompt-stdin
 `+codexCloudJSONL, false)
 	code, plan := f.invoke("PRIVATE PROMPT", "--plan")
 	if code != 0 || !strings.Contains(plan, `"exec","--cloud","--env","default-env","--skip-git-repo-check","--json","-m","fixture-model","-"`) || !strings.Contains(plan, `"prompt_delivery":"stdin"`) ||
-		!strings.Contains(plan, `"cloud":{"repo":"owner/project","environment_id":"default-env","environment_key":"environment"}`) || !strings.Contains(plan, codexCloudCollection) {
+		!strings.Contains(plan, `"cloud":{"repo":"owner/project","environment_id":"default-env","environment_key":"environment","handoff_contract":"default"}`) || !strings.Contains(plan, codexCloudCollection) {
 		t.Fatalf("default plan %d %s", code, plan)
 	}
 	f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"environment":"override-env","branch":"review/one"}}`)
@@ -81,6 +115,19 @@ func TestCodexCloudDelegation(t *testing.T) {
 	if code != 0 || !strings.Contains(out, `"session_id":"`+codexCloudThread+`"`) || strings.Contains(out, "PRIVATE PROMPT") || !strings.Contains(out, "PRIVATE ANSWER") ||
 		!strings.Contains(out, `"environment_id":"override-env"`) || !strings.Contains(out, `"repo":"owner/project"`) {
 		t.Fatalf("wait %d %s", code, out)
+	}
+	assertResultMatchesSchemaShape(t, plan, "delegate-result.schema.json", "cloud")
+	var preview struct {
+		Result struct {
+			Contract string `json:"handoff_contract"`
+			Footer   string `json:"handoff_footer"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(plan), &preview); err != nil || preview.Result.Contract != "default" || !strings.Contains(preview.Result.Footer, ".git read-only") || !strings.Contains(preview.Result.Footer, "git push or gh pr create") {
+		t.Fatalf("handoff preview: %v %s", err, plan)
+	}
+	if got := string(mustRead(t, filepath.Join(f.root, "prompt-stdin"))); got != "PRIVATE PROMPT"+preview.Result.Footer {
+		t.Fatalf("stdin differs from plan: %q", got)
 	}
 	assertCloudActions(t, out, codexCloudThread)
 	if !strings.Contains(out, `"agentctl","continue"`) || !strings.Contains(out, `"--content"`) {
@@ -103,8 +150,11 @@ func TestCodexCloudDelegation(t *testing.T) {
 		t.Fatalf("rollback decoder would see new selector fields: %s", execution.Delegation.Requested)
 	}
 	frozen := execution.Delegation.NativePlan
-	if frozen.Cloud == nil || *frozen.Cloud != (model.CloudTarget{Repo: "owner/project", EnvironmentID: "override-env", EnvironmentKey: explicitEnvironmentKey}) || !slices.Contains(frozen.Argv, "override-env") {
+	if frozen.Cloud == nil || *frozen.Cloud != (model.CloudTarget{Repo: "owner/project", EnvironmentID: "override-env", EnvironmentKey: explicitEnvironmentKey, HandoffContract: "default"}) || !slices.Contains(frozen.Argv, "override-env") {
 		t.Fatalf("launch overrides were not frozen: %+v", frozen)
+	}
+	if code, replay := f.invoke("PRIVATE PROMPT", "--plan"); code != 0 || !strings.Contains(replay, `"reused":true`) || !strings.Contains(replay, `"handoff_contract":"default"`) || !strings.Contains(replay, ".git read-only") {
+		t.Fatalf("replayed contract %d %s", code, replay)
 	}
 	if receipt := execution.CloudReceipt; receipt.EnvironmentID != "override-env" || receipt.Repo != "owner/project" || receipt.Account != "" {
 		t.Fatalf("receipt provenance: %+v", receipt)

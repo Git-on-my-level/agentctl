@@ -3,6 +3,7 @@ package launchrecipe
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -89,5 +90,19 @@ func TestClaudeCloudLaunchRecipe(t *testing.T) {
 	}
 	if code, _ := HarnessCloudEnvironmentProblem("codex-cloud", "~env"); code == "" {
 		t.Fatal("codex-cloud accepted ~env")
+	}
+}
+
+func TestCloudOverrideGuidance(t *testing.T) {
+	for _, tc := range []struct{ harness, env, reason string }{
+		{"codex-cloud", "env", "codex exec --cloud"},
+		{"claude-cloud", "env_0123456789", "claude-cloud"},
+		{"cursor-cloud", "", "cursor-cloud"},
+	} {
+		_, err := Build(Input{Harness: tc.harness, Model: "m", Environment: tc.env, Speed: "fast", Effort: "high"})
+		var issue *Error
+		if !errors.As(err, &issue) || issue.Code != "cloud_settings_unavailable" || !strings.Contains(issue.Diagnostic, tc.reason) || !strings.Contains(issue.Diagnostic, "selector.settings.speed") || !strings.Contains(issue.Diagnostic, "selector.settings.effort") {
+			t.Errorf("%s: %v", tc.harness, err)
+		}
 	}
 }

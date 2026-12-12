@@ -197,6 +197,7 @@ var delegateFlagFields = map[string]struct{ flag, value string }{
 	"prompt_file":           {"--prompt-file", "<path>"},
 	"prompt_stdin":          {"--prompt-stdin", ""},
 	"request_file":          {"--request-file", "<path>"},
+	"request_json":          {"--request-json", "<json>"},
 	"anx_card":              {"--anx-card", "card:<slug>"},
 	"require_result_source": {"--require-result-source", "<source>"},
 	"min_result_bytes":      {"--min-result-bytes", "<n>"},
@@ -288,6 +289,9 @@ func validateRequest(req Request) error {
 func validatePoolSelector(sel Selector) error {
 	for _, field := range []struct{ name, value string }{{"harness", sel.Harness}, {"family", sel.Family}, {"version", sel.Version}, {"model", sel.Model}} {
 		if strings.TrimSpace(field.value) != "" {
+			if field.name == "model" {
+				return requestError("pool_conflict", "selector.pool chooses the model. Omit selector.model or choose a pool configured for the desired model and name only that pool", "$.selector.model", "$.selector")
+			}
 			return requestError("pool_conflict", "pool cannot be combined with "+field.name, "$.selector."+field.name, "$.selector")
 		}
 	}

@@ -35,6 +35,7 @@ if [ "$1" = '--version' ]; then echo 0.177.1; exit 0; fi
 [ -n "$prompt" ] || exit 9
 echo "` + account + ` $*" >> '` + ran + `'
 if [ "$2" = resume ]; then
+  case "$prompt" in *"agentctl handoff contract"*) exit 8 ;; esac
   [ "$3/$4/$5/$6/$7/$8/$#" = '--cloud/--skip-git-repo-check/--json/` + codexCloudThread + `/-//7' ] || exit 7
   answer="resumed by ` + account + `"
 else

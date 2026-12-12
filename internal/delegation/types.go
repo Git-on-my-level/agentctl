@@ -17,8 +17,8 @@ type Settings struct {
 	// Repo names the target GitHub repository ("owner/repo" or a bare name)
 	// that picks a cloud harness's saved environment. Launch setting only.
 	Repo string `json:"repo,omitempty"`
-	// HandoffContract is "default" or "none" (claude-cloud only). The default
-	// appends agentctl's git handoff footer to the prompt; "none" omits it.
+	// HandoffContract is "default" or "none" for codex-cloud or claude-cloud. The default
+	// appends the harness-specific handoff footer to the prompt; "none" omits it.
 	HandoffContract string `json:"handoff_contract,omitempty"`
 }
 

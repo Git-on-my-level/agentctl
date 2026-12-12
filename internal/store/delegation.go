@@ -75,6 +75,10 @@ func projectionAgreesWithSnapshot(projection, snapshot *model.DelegationBinding)
 	comparable := *snapshot
 	if projection.RemotePlan == nil {
 		comparable.RemotePlan = nil
+	} else if comparable.RemotePlan != nil && projection.RemotePlan.HandoffContract == "" {
+		remote := *comparable.RemotePlan
+		remote.HandoffContract = ""
+		comparable.RemotePlan = &remote
 	}
 	if projection.Continuation == nil {
 		comparable.Continuation = nil

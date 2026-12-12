@@ -435,16 +435,19 @@ func TestDetachedLifecycleThroughBuiltBinary(t *testing.T) {
 	})
 
 	t.Run("codex-cloud", func(t *testing.T) {
-		f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project", "sleep 1; "+codexCloudJSONL, false)
+		f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project", "cat > cloud-stdin\nsleep 1\n"+codexCloudJSONL, false)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		launch := exec.CommandContext(ctx, binary, "--config", f.config, "--journal", f.journal, "delegate", "--cwd", f.root,
-			"--request-file", f.request, "--prompt-stdin", "--detach", "--timeout", "10s")
+			"--request-json", string(mustRead(t, f.request)), "--prompt-stdin", "--detach", "--timeout", "10s")
 		launch.Env = append(os.Environ(), "AGENTCTL_UPDATE_MODE=off")
 		launch.Stdin = strings.NewReader("private cloud task")
 		out, err := launch.CombinedOutput()
 		if err != nil {
 			t.Fatalf("cloud admission: %v %s", err, out)
+		}
+		if !bytes.Contains(out, []byte(`"handoff_contract":"default"`)) {
+			t.Fatalf("detached admission omitted the contract needed for SSH replay: %s", out)
 		}
 		assertCloudActions(t, string(out), "<thread-id>")
 		id := resultID(t, string(out))
@@ -455,6 +458,12 @@ func TestDetachedLifecycleThroughBuiltBinary(t *testing.T) {
 		code, receipt := f.command(t, "", "await", id, "--timeout", "10s")
 		if code != 0 || !strings.Contains(receipt, `"session_id":"`+codexCloudThread+`"`) || strings.Contains(receipt, "PRIVATE ANSWER") {
 			t.Fatalf("cloud receipt: %d %s", code, receipt)
+		}
+		if got := string(mustRead(t, filepath.Join(f.root, "cloud-stdin"))); got != "private cloud task"+codexCloudHandoffFooter {
+			t.Fatalf("detached stdin = %q", got)
+		}
+		if code, answer := f.command(t, "", "await", id, "--content", "--timeout", "10s"); code != 0 || answer != "PRIVATE ANSWER" {
+			t.Fatalf("detached answer: %d %s", code, answer)
 		}
 	})
 

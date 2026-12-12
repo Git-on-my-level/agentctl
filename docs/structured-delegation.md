@@ -13,8 +13,9 @@ Check `agentctl help delegate` before using an older installed binary.
    prompt.
 2. Write a request with a stable key for this logical task. Inspect `--plan` when
    useful; it is read-only, can probe the executable version, and reserves nothing.
-3. Run with `--wait` to require a successful, nonempty stored final answer. Inspect
-   `requested`, `resolved`, and `provenance`. `--content` returns exact answer text.
+3. Inspect `requested`, `resolved`, and `provenance`. Use `--wait --content` for
+   exact answer text where supported. [Cloud collection](#explicit-cloud-delegation)
+   depends on the harness. Claude Cloud confirms submission only.
 4. Retry the same key and inputs after an uncertain response. Existing work is
    recovered, never relaunched. Use a new key only for a deliberate new task.
 
@@ -27,19 +28,26 @@ Check `agentctl help delegate` before using an older installed binary.
 ```
 
 ```sh
+agentctl delegate --request-json '{"schema_version":1,"request_key":"review-change-01","selector":{"harness":"cursor","family":"grok","version":"4.6"}}' --prompt-stdin --plan < task.md
 agentctl delegate --request-file request.json --prompt-file task.md --plan
 agentctl delegate --request-file request.json --prompt-file task.md --wait
 agentctl delegate --request-file request.json --prompt-file task.md --wait --content
 ```
 
-`--prompt-stdin` is the alternative prompt source. Prompt files must be regular
-non-symlinks within `--cwd` (default: current directory) and at most 8 MiB.
-Request files are regular non-symlinks of at most 64 KiB. Unknown, duplicate,
+Choose exactly one request source (`--request-json` or `--request-file`) and
+one prompt source (`--prompt-stdin` or `--prompt-file`). Both request sources
+accept the same strict JSON up to 64 KiB. Switching sources preserves the
+request digest and replay identity for equivalent inputs. Inline JSON is visible
+in process arguments and may enter shell history. Use it for public selector
+and key metadata only. Request files must be regular non-symlinks, so use
+`--request-json` in place of shell process substitution (`<(...)`). Prompt files
+must be regular non-symlinks within `--cwd` and at most 8 MiB.
+Invalid source combinations exit 2. Unknown, duplicate,
 case-aliased keys, nulls, empty strings, control characters, invalid UTF-8,
 oversized strings, and trailing JSON fail before probing or launch.
 The request schema is [delegate-request](../schemas/delegate-request.schema.json).
 Metadata fields are public operational metadata; never put secrets in selectors,
-keys, or labels. Only the key digest is stored. Prompt bytes are not journaled.
+keys, or labels. The journal retains the request key for retries. Prompt bytes are not journaled.
 
 ## Natural language stays with the parent
 
@@ -214,6 +222,7 @@ See [the generalized lifecycle contract](generalized-lifecycle.md) for admission
 receipt-loss recovery, and native/Multica boundaries. Without `--detach`, even
 without `--wait`, the initial call
 owns the native run until exit; a concurrent replay can return a running receipt.
+For native answer-producing runs,
 `--wait` additionally enforces successful completion, retrieves content, and marks
 collection only after delivery. It fails on attention, failure, cancellation,
 unknown state, unavailable content, or an empty answer. Optional assertions are
@@ -234,7 +243,10 @@ do not automatically weaken a failed structured request into an expert launch.
 A pool lets `delegate` choose an account from plan usage, so a caller can ask for
 work rather than for a model. Request it with `{"pool":"work"}` in place of a
 family or model. Pool requests refuse harness, family, version, model, speed and
-effort.
+effort. Combining `selector.pool` with `selector.model` exits 2 with
+`pool_conflict`, even for a matching model. For a known local pool,
+`error.details.configured_models` lists its models. Omit `selector.model`
+or choose a pool configured for the desired model and supply only that pool.
 
 A family or model request is also routed through a pool when its resolved
 harness and model appear in exactly one pool (or in several pools with
@@ -417,10 +429,12 @@ SSH executable, otherwise it is `ssh` from PATH. SSH owns keys, known_hosts,
 aliases and jump hosts. There is no daemon, placement automation, load-based host
 selection, worktree synchronization, or version probe.
 
-The same absolute cwd must already exist remotely. Two SSH calls create a fresh
-0700 directory with `mktemp -d` under `${TMPDIR:-/tmp}`, write `request.json`
+The same absolute cwd must already exist remotely. For either request source,
+SSH sends the JSON over stdin, outside the remote shell command. SSH staging
+and launch create a fresh 0700 directory with `mktemp -d` under `${TMPDIR:-/tmp}`, write `request.json`
 inside it with umask 077, and invoke remote
-`agentctl delegate --prompt-stdin --detach`. The launch step removes the file and
+`agentctl delegate --request-file <staged-path> --prompt-stdin --detach`.
+A pool route check uses the same file before the launch or plan. The launch step removes the file and
 directory on exit, including failure and --plan. Only selectors are staged;
 prompt bytes go through stdin and never the journal. Replay uses the remote
 request key, not a retained staging path. Labels, execution timeout, and --plan
@@ -495,8 +509,9 @@ Other top-level keys that match a delegate flag name (`timeout`, `cwd`,
 argv (the caller's delegate arguments plus `--label`), because appending other
 flags can duplicate a required flag or combine exclusive ones such as `--wait`
 and `--plan`; the argv keeps the caller's global scope options (`--config`,
-`--config-bundle`, `--profile`, `--journal`). The
-request itself stays strict; only the error gains the repair.
+`--config-bundle`, `--profile`, `--journal`). For inline requests, replace
+`<corrected-request-json>` with the corrected object. The action never echoes
+malformed JSON.
 
 No-match/ambiguity errors include at most 32 sorted, deduplicated reviewed
 catalog candidates, the full `candidate_count`, `candidates_truncated`,
@@ -632,13 +647,21 @@ adapter does not establish a Multica runtime or change Multica dispatch policy.
 
 Name the cloud harness or a configured pool. The
 [cloud adapters](adapters.md#codex-cloud-and-cursor-cloud)
-document the native cloud receipts and host handoff. For
-`codex-cloud`, `--wait` returns the receipt and the turn's final answer after
+document the native cloud receipts and host handoff.
+
+**Codex Cloud waits for the turn.** Prefer `--detach` followed by
+`agentctl await <id> --content` for long turns. With `codex-cloud`,
+`--wait` returns the receipt and the turn's final answer after
 the cloud turn ends and the local CLI exits. `--content` and result
 assertions read that answer, the last `agent_message` of the turn. Send a
 follow-up turn with `agentctl continue`; it resumes the same cloud thread
 with the frozen launcher, so a pooled turn keeps its account.
-`cursor-cloud` and `claude-cloud` return `delegate_cloud_content_unavailable`.
+Omit `selector.settings.effort`, `speed` and `branch`. The CLI rejects these
+overrides and the saved environment controls the ref. The default first-turn
+footer explains that `.git` is read-only and requests changes, verification
+results and patch guidance in the final message. `--plan` shows
+`handoff_contract` and the exact `handoff_footer` when enabled.
+Content flags on `cursor-cloud` and `claude-cloud` return `delegate_cloud_content_unavailable`.
 
 A real `codex-cloud` or `claude-cloud` launch (never `--plan`) first asks
 the chosen launcher whether its cloud login is signed in. A signed-out,
@@ -655,17 +678,27 @@ refresh fields under `--wait`. See
 
 `claude-cloud` submits an asynchronous Claude Code cloud session from a
 checkout with a GitHub `origin` ([Claude Cloud](adapters.md#claude-cloud)).
-Its completed execution is a `cloud_receipt` with `collection:
-"async_cloud_session"`: proof of submission, never of finished remote work.
+**Claude Cloud waits only for submission.** Both `delegate --wait` and
+`continue --wait` can exit 0 within seconds. The `claude_cloud_async_submission`
+warning and `cloud_receipt.collection=async_cloud_session` mean the session
+was created or a follow-up queued. Remote work may still be running.
 Unless `selector.settings.handoff_contract` is `none`, the prompt gets a
 deterministic git handoff footer before launch; `--plan` shows
 `handoff_contract`, `run_tag` and `handoff_footer`. Watch the session's
-`claude/...` pushes with `agentctl await <id> --watch-remote`, send a
+`claude/...` pushes with `agentctl await <id> --watch-remote --until done`, send a
 follow-up turn with `agentctl continue`, and teleport its branch with the
-launcher's `--teleport <session_id>`. `selector.settings.handoff_contract`
-is a launch setting like `repo`: other harnesses refuse it with
-`delegate_handoff_contract_unavailable`, and it is stripped from the
-journaled selector.
+launcher's `--teleport <session_id>`. For SSH launches, watch on the launching
+host using its remote execution ID.
+
+Both cloud CLIs accept `selector.settings.handoff_contract` as `default` or
+`none`. Choose `none` for an unchanged first prompt. Neither CLI gets a footer
+on `continue`. The 8 MiB limit includes the footer. An oversized composed
+prompt exits 2 with `delegate_cloud_prompt_too_large` before admission.
+The request digest and frozen plan preserve this setting.
+The journaled selector omits it for compatibility. A first-turn Codex receipt
+reports its contract so an SSH caller can show the same footer on offline plan
+replay. Older destinations that omit it leave the replay contract unknown. Other harnesses refuse it
+with `delegate_handoff_contract_unavailable`.
 
 `selector.settings.repo` (`owner/repo` or a bare repository name) names the
 target repository that picks a saved environment; without it the GitHub

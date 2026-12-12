@@ -3,7 +3,7 @@
   "x-agentctl-docs": "../docs/follow-up-turns.md",
   "$id": "urn:agentctl:schema:continue-result:v1",
   "title": "Continue success result payload v1",
-  "description": "The result member of the normal success envelope for agentctl continue; --content emits raw answer text instead.",
+  "description": "The result member of the normal success envelope for agentctl continue; --content emits raw answer text instead. For claude-cloud, --wait confirms submission only and emits claude_cloud_async_submission in the envelope warnings.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -22,6 +22,7 @@
     "transport": {"$ref": "delegate-result.schema.json#/properties/transport"},
     "deadline_at": {"type": "string", "format": "date-time"},
     "admission": {"$ref": "execution.schema.json#/$defs/provider_admission"},
+    "cloud_receipt": {"$ref": "execution.schema.json#/properties/cloud_receipt"},
     "capacity": {"$ref": "delegate-result.schema.json#/properties/capacity"},
     "launch_status": {"$ref": "delegate-result.schema.json#/properties/launch_status"},
     "continues": {
