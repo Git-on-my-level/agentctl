@@ -113,3 +113,25 @@ func TestCodexCloudSkipsOversizedCommandItems(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexCloudOversizedRecordsUseEventType(t *testing.T) {
+	padding := strings.Repeat("x", cloudAnswerLineLimit)
+	for _, tc := range []struct {
+		name, line string
+		success    bool
+	}{
+		{"escaped suffix", `{"type":"turn.failed","message":"` + padding + `\"item.updated"}`, false},
+		{"nested item label", `{"metadata":{"event":"item.started"},"message":"` + padding + `","type":"turn.failed"}`, false},
+		{"nested completion", `{"metadata":{"type":"item.completed"},"message":"` + padding + `","type":"error"}`, false},
+		{"torn item", `{"type":"item.updated","payload":"` + padding, false},
+		{"nested agent label", `{"item":{"data":"` + padding + `","type":"command_execution","label":"agent_message"},"type":"item.completed"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := readCloudStream(strings.NewReader(cloudJSONL(cloudStarted, cloudTurn, cloudAgentMessage("verified"), cloudCompleted, tc.line)), 1<<20)
+			got := (cloudReceiptParser{id: codexCloudThreadID}).parseStream(stream)
+			if got.Success != tc.success || tc.success && got.Content != "verified" || !tc.success && (got.Content != "" || got.Data["diagnostic_code"] != "cloud_turn_incomplete") {
+				t.Fatalf("unexpected classification: %+v", got)
+			}
+		})
+	}
+}

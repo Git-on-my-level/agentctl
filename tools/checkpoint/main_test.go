@@ -348,3 +348,35 @@ func TestPrivateFilesAndConcurrentWriter(t *testing.T) {
 	}
 	call(t, encode(e), unsafeFile, "save", path, file)
 }
+
+func TestPreparedDispatchKeepsOriginalFreshness(t *testing.T) {
+	e, n := fixture()
+	e.Mode, e.Authority, e.Adapter = model.ModeMultica, model.AuthorityMultica, "multica"
+	e.State, e.Liveness = model.StateStarting, model.LivenessUnknown
+	prepared := "dispatch_prepared"
+	e.SourceState = &prepared
+	e.Observation.Source = model.ObservationUnknown
+	e.Observation.ObservedAt = e.CreatedAt.Add(-time.Millisecond)
+	e.Capabilities.NegotiatedAt = e.Observation.ObservedAt
+	e.LastOperationFailure = &model.OperationFailure{Stage: "issue_create", Category: "timeout", RecordedAt: now, RemoteCreationUncertain: true}
+	check := func(want error) {
+		t.Helper()
+		if _, err := fromStatus(bytes.NewReader(encode(e)), n, now); !errors.Is(err, want) {
+			t.Fatalf("got %v, want %v", err, want)
+		}
+	}
+	check(nil)
+	e.SourceState = nil
+	check(stale)
+	e.SourceState = &prepared
+	e.Capabilities.NegotiatedAt = now
+	check(stale)
+	e.Capabilities.NegotiatedAt = e.Observation.ObservedAt
+	seconds := 60
+	e.Observation.FreshForSeconds = &seconds
+	check(stale)
+	e.Observation.FreshForSeconds = nil
+	n.DeliveryRef = "sha256:" + strings.Repeat("b", 64)
+	n.ProofRefs = append(n.ProofRefs, n.DeliveryRef)
+	check(invalid)
+}

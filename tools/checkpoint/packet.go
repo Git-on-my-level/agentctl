@@ -20,6 +20,7 @@ import (
 )
 
 var (
+	forwarded     = errors.New("forwarded status has no authority revision; export status on the execution host")
 	invalid       = errors.New("invalid or incomplete checkpoint input")
 	stale         = errors.New("stale, superseded or inconsistent execution")
 	stopped       = errors.New("cancelled execution")
@@ -215,12 +216,23 @@ func fromStatus(r io.Reader, n notes, now time.Time) (packet, error) {
 		n.ExecutionRef != "agentctl://"+e.OriginHostID.String()+"/"+e.ID.String() {
 		return packet{}, invalid
 	}
+	// The forwarding row has a local revision and statusRemote stamps each
+	// read with local time. Neither identifies the remote observation.
+	if e.RemoteForwarded() {
+		return packet{}, forwarded
+	}
 	if e.State == model.StateCancelled {
 		return packet{}, stopped
 	}
 	o := e.Observation
+	// Dispatch captures its initial observation and capabilities together,
+	// just before CreateExecution assigns the journal creation timestamp.
+	prepared := e.Authority == model.AuthorityMultica && e.Adapter == "multica" &&
+		e.Acquisition == model.AcquisitionLaunched && e.State == model.StateStarting &&
+		e.Liveness == model.LivenessUnknown && e.SourceState != nil && *e.SourceState == "dispatch_prepared" &&
+		o.Source == model.ObservationUnknown && o.ObservedAt.Equal(e.Capabilities.NegotiatedAt)
 	if e.SupersededBy != nil || len(e.RecoveryChain) > 1 || e.OpenCodeRecovery != nil ||
-		o.Integrity == model.IntegrityConflicted || o.ObservedAt.Before(e.CreatedAt) || o.ObservedAt.After(now) ||
+		o.Integrity == model.IntegrityConflicted || (!prepared && o.ObservedAt.Before(e.CreatedAt)) || o.ObservedAt.After(now) ||
 		e.UpdatedAt.After(now) || (e.TerminalAt != nil && (e.TerminalAt.Before(e.CreatedAt) || e.TerminalAt.After(e.UpdatedAt))) {
 		return packet{}, stale
 	}
@@ -278,6 +290,9 @@ func fromStatus(r io.Reader, n notes, now time.Time) (packet, error) {
 		}
 	}
 	if e.Authority == model.AuthorityMultica && s.Issue == nil && (s.Run != nil || e.State != model.StateStarting && e.State != model.StateCreated) {
+		return packet{}, invalid
+	}
+	if prepared && (s.Issue != nil || n.DeliveryRef != "unknown") {
 		return packet{}, invalid
 	}
 	// Never infer delivery from an exit status, acknowledgement or a remote timeout.

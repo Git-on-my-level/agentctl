@@ -191,51 +191,27 @@ func readCloudStream(r io.Reader, limit int) cloudStream {
 	var stream cloudStream
 	var kept bytes.Buffer
 	var line []byte
-	var tail []byte
-	oversized := false
-	sawItemCompleted := false
-	sawOtherItem := false
-	sawAgentMessage := false
+	var large *cloudEventShape
 	for {
 		chunk, partial, err := reader.ReadLine()
-		if !oversized && len(line)+len(chunk) <= cloudAnswerLineLimit {
+		if large == nil && len(line)+len(chunk) <= cloudAnswerLineLimit {
 			line = append(line, chunk...)
 		} else {
-			if !oversized {
-				oversized = true
-				sawItemCompleted = bytes.Contains(line, []byte(`"item.completed"`))
-				sawOtherItem = otherCloudItem(line)
-				sawAgentMessage = bytes.Contains(line, []byte(`"agent_message"`))
-				tail = append(tail[:0], line[max(0, len(line)-64):]...)
+			if large == nil {
+				large = &cloudEventShape{}
+				large.feed(line)
 				line = line[:0]
 			}
-			// Scan a small rolling window across chunks so JSON key order never hides
-			// "item.completed" or "agent_message" at the tail of an oversized line.
-			if !sawOtherItem && (!sawItemCompleted || !sawAgentMessage) {
-				window := append(tail, chunk...)
-				sawOtherItem = otherCloudItem(window)
-				if !sawItemCompleted && bytes.Contains(window, []byte(`"item.completed"`)) {
-					sawItemCompleted = true
-				}
-				if !sawAgentMessage && bytes.Contains(window, []byte(`"agent_message"`)) {
-					sawAgentMessage = true
-				}
-				tail = append(tail[:0], window[max(0, len(window)-64):]...)
-			}
+			large.feed(chunk)
 		}
 		if !partial {
-			if !oversized && len(line) > 0 {
+			if large != nil {
+				stream.observeOversized(large.data)
+				large = nil
+			} else if len(line) > 0 {
 				stream.observe(line, &kept, limit)
-			} else if oversized && !sawItemCompleted && !sawOtherItem {
-				// An unclassified oversized line might be a later start or failure.
-				stream.lifecycleDropped = true
-			} else if oversized && sawItemCompleted && sawAgentMessage {
-				// An oversized final agent_message must invalidate any earlier
-				// intermediate answer rather than presenting stale text as final.
-				stream.answer, stream.answerTruncated, stream.answerPending = "", false, true
+				line = line[:0]
 			}
-			line, tail = line[:0], tail[:0]
-			oversized, sawItemCompleted, sawOtherItem, sawAgentMessage = false, false, false, false
 		}
 		if err != nil {
 			stream.lifecycle = kept.Bytes()
@@ -244,8 +220,70 @@ func readCloudStream(r io.Reader, limit int) cloudStream {
 	}
 }
 
-func otherCloudItem(chunk []byte) bool {
-	return bytes.Contains(chunk, []byte(`"item.started"`)) || bytes.Contains(chunk, []byte(`"item.updated"`))
+// Keep a bounded JSON skeleton for oversized events. Replace long strings
+// with empty strings, honoring escaped quotes across read boundaries. This
+// lets encoding/json determine the actual event and item types even when
+// their keys follow megabytes of command output. An incomplete skeleton or
+// too much structure is never evidence for skipping a possible failure.
+type cloudEventShape struct {
+	data                      []byte
+	start                     int
+	quoted, escaped, dropping bool
+}
+
+func (s *cloudEventShape) feed(chunk []byte) {
+	for _, c := range chunk {
+		if len(s.data) >= cloudLifecycleLineLimit {
+			return
+		}
+		if !s.quoted {
+			s.data = append(s.data, c)
+			if c == '"' {
+				s.start, s.quoted = len(s.data), true
+			}
+			continue
+		}
+		if s.escaped {
+			s.escaped = false
+		} else if c == '\\' {
+			s.escaped = true
+		} else if c == '"' {
+			s.quoted, s.dropping = false, false
+		}
+		if !s.dropping {
+			s.data = append(s.data, c)
+			if s.quoted && len(s.data)-s.start > 256 {
+				s.data, s.dropping = s.data[:s.start], true
+			}
+		}
+	}
+}
+
+func (s *cloudStream) observeOversized(shape []byte) {
+	var event struct {
+		Type string `json:"type"`
+		Item struct {
+			Type string `json:"type"`
+		} `json:"item"`
+	}
+	if len(shape) >= cloudLifecycleLineLimit || json.Unmarshal(shape, &event) != nil {
+		s.lifecycleDropped = true
+		return
+	}
+	switch event.Type {
+	case "item.started", "item.updated":
+		// Command output never supplies a terminal event or final answer.
+	case "item.completed":
+		switch event.Item.Type {
+		case "":
+			s.lifecycleDropped = true
+		case "agent_message":
+			// An oversized final answer invalidates earlier drafts.
+			s.answer, s.answerTruncated, s.answerPending = "", false, true
+		}
+	default:
+		s.lifecycleDropped = true
+	}
 }
 
 func (s *cloudStream) observe(line []byte, kept *bytes.Buffer, limit int) {

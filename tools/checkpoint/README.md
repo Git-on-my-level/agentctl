@@ -13,6 +13,12 @@ redacted [execution v1](../../schemas/execution.schema.json) or the complete
 successful JSON envelope from `agentctl status` on stdin (1 MiB maximum).
 For an existing local execution, export status with
 `agentctl --output json status <execution-id>`. Keep status exports private.
+For a forwarded execution, export status directly on its execution host and
+use that host's execution reference. The forwarding record has a local
+revision and a new observation time on every read, so save and resume reject
+it. An unbound prepared Multica dispatch retains its original observation
+time for freshness checks and requires `delivery_ref` to be `unknown`.
+
 Use a separate reviewed notes file (regular file, 64 KiB maximum). Replace
 the placeholders with the exact host and execution IDs and your own deadline.
 
