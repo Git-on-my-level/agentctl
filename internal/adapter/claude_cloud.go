@@ -49,6 +49,7 @@ var claudeCloudStartupTimeout = 90 * time.Second
 const claudeCloudTrustKeys = "\x1b[B\r"
 
 var (
+	claudeCloudView       = regexp.MustCompile(`(?im)^[ \t]*Created cloud session:[^\n]*\n(?:[ \t]*\n)*[ \t]*View:[ \t]*`)
 	claudeCloudSessionID  = regexp.MustCompile(`^session_[A-Za-z0-9_-]{1,200}$`)
 	claudeCloudSessionURL = regexp.MustCompile(`https://claude\.ai/code/(session_[A-Za-z0-9_-]{1,200})([^A-Za-z0-9_-]|$)`)
 	claudeProfileLauncher = regexp.MustCompile(`^claude-([0-9]{1,4})(?:-cloud)?$`)
@@ -214,7 +215,7 @@ func driveClaudeCloudTerminal(ctx context.Context, terminal io.ReadWriter) parse
 	defer timer.Stop()
 	var stripper ansiStripper
 	var window []byte
-	trusted, created := false, false
+	trusted := false
 	for {
 		select {
 		case chunk, ok := <-chunks:
@@ -223,10 +224,18 @@ func driveClaudeCloudTerminal(ctx context.Context, terminal io.ReadWriter) parse
 				window = append(window[:0], window[len(window)-claudeCloudTerminalWindow:]...)
 			}
 			lower := bytes.ToLower(window)
-			if !created && bytes.Contains(lower, []byte("created cloud session")) {
-				created = true
+			// Only a View line following the creation banner confirms this launch.
+			// The terminal may also show prior URLs or echo one in the task title.
+			var receipt []byte
+			var terminated bool
+			if views := claudeCloudView.FindAllIndex(window, -1); len(views) > 0 {
+				view := views[len(views)-1]
+				receipt, _, terminated = bytes.Cut(window[view[1]:], []byte("\n"))
+				if !bytes.HasPrefix(receipt, []byte("https://claude.ai/code/")) {
+					receipt = nil
+				}
 			}
-			if id, url := claudeCloudSession(window, !ok); created && id != "" {
+			if id, url := claudeCloudSession(receipt, terminated || !ok); id != "" {
 				data["session_id"], data["session_url"] = id, url
 				data["terminal_source_state"] = "cloud_session_created"
 				return parsedObservation{Kind: "result", Terminal: true, Success: true, State: StateCompleted, Data: data}

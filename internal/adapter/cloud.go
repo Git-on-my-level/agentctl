@@ -130,8 +130,11 @@ func (p cloudReceiptParser) parseStream(stream cloudStream) parsedObservation {
 			if id == "" && p.id.MatchString(event.ThreadID) {
 				id = event.ThreadID
 			}
-		// The last lifecycle outcome wins: a retried error can precede turn.completed.
+		case "turn.started":
+			// Never attach this turn's answer to a previous turn's completion.
+			completed, failure = false, ""
 		case "turn.completed":
+			// The last lifecycle outcome wins: a retried error can precede turn.completed.
 			completed, failure = true, ""
 		case "turn.failed", "error":
 			message, _ := codexErrorParts(event.Error)
@@ -157,7 +160,7 @@ func (p cloudReceiptParser) parseStream(stream cloudStream) parsedObservation {
 	case failure != "":
 		data["diagnostic_code"] = "cloud_turn_failed"
 		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: boundedString(strings.TrimSpace(failure), 1024), Data: data}
-	case !completed:
+	case !completed || stream.lifecycleDropped || stream.answerPending:
 		data["diagnostic_code"] = "cloud_turn_incomplete"
 		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: "cloud launcher exited before the cloud turn completed", Data: data}
 	}
@@ -171,9 +174,11 @@ func (p cloudReceiptParser) parseStream(stream cloudStream) parsedObservation {
 // cloudStream is what one `codex exec --cloud --json` run leaves behind: its
 // lifecycle lines and the last agent_message of the last turn.
 type cloudStream struct {
-	lifecycle       []byte
-	answer          string
-	answerTruncated bool
+	lifecycle        []byte
+	lifecycleDropped bool
+	answerPending    bool // an agent_message still needs a subsequent turn.completed
+	answer           string
+	answerTruncated  bool
 }
 
 // readCloudStream drains the whole stream so the CLI never blocks on a full
@@ -218,10 +223,13 @@ func readCloudStream(r io.Reader, limit int) cloudStream {
 		if !partial {
 			if !oversized && len(line) > 0 {
 				stream.observe(line, &kept, limit)
-			} else if oversized && sawItemCompleted && sawAgentMessage {
+			} else if oversized && !sawItemCompleted {
+				// An unclassified oversized line might be a later start or failure.
+				stream.lifecycleDropped = true
+			} else if oversized && sawAgentMessage {
 				// An oversized final agent_message must invalidate any earlier
 				// intermediate answer rather than presenting stale text as final.
-				stream.answer, stream.answerTruncated = "", false
+				stream.answer, stream.answerTruncated, stream.answerPending = "", false, true
 			}
 			line, tail, oversized, sawItemCompleted, sawAgentMessage = line[:0], tail[:0], false, false, false
 		}
@@ -247,8 +255,11 @@ func (s *cloudStream) observe(line []byte, kept *bytes.Buffer, limit int) {
 	case "turn.started":
 		// An answer belongs to the turn that produced it.
 		s.answer, s.answerTruncated = "", false
+	case "turn.completed":
+		s.answerPending = false
 	case "item.completed":
 		if event.Item.Type == "agent_message" {
+			s.answerPending = true
 			s.answer, s.answerTruncated = boundedCloudAnswer(event.Item.Text, cloudAnswerLimit)
 		}
 		return
@@ -258,6 +269,9 @@ func (s *cloudStream) observe(line []byte, kept *bytes.Buffer, limit int) {
 		if len(line) <= cloudLifecycleLineLimit && kept.Len()+len(line)+1 <= limit {
 			kept.Write(line)
 			kept.WriteByte('\n')
+		} else {
+			// A skipped start or failure can invalidate an earlier completion.
+			s.lifecycleDropped = true
 		}
 	}
 }
