@@ -228,6 +228,22 @@ func TestDecodeRequestSelectorLevelSettingsFieldNamesSettingsObject(t *testing.T
 	}
 }
 
+func TestDecodeRequestRepairsMisplacedCloudSettings(t *testing.T) {
+	for _, name := range []string{"repo", "handoff_contract"} {
+		for path, body := range map[string]string{
+			"$":          `{"schema_version":1,"request_key":"k","selector":{"model":"m"},"` + name + `":"private"}`,
+			"$.selector": `{"schema_version":1,"request_key":"k","selector":{"model":"m","` + name + `":"private"}}`,
+		} {
+			_, err := DecodeRequest([]byte(body))
+			var issue *Error
+			want := "$.selector.settings." + name
+			if !errors.As(err, &issue) || issue.Violation != "unknown_field" || issue.FieldPath != path+"."+name || issue.SuggestedPath != want || !strings.Contains(issue.Suggestion, want) {
+				t.Errorf("%s.%s: issue=%#v err=%v", path, name, issue, err)
+			}
+		}
+	}
+}
+
 // Agents put labels and accounts in the request file because the generic
 // unknown-field error names neither. The parser still rejects them, but the
 // error must say where they belong.

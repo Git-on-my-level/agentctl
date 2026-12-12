@@ -40,6 +40,10 @@ func claudeCloudHandoffFooter(tag string) string {
 		"- If you are blocked, push what you have with `Agentctl-Run: " + tag + "` and `Agentctl-Status: blocked`, and explain the blocker in the commit message.\n"
 }
 
+func claudeCloudFollowUpReminder(tag string) string {
+	return "\n\n---\nagentctl follow-up contract (Agentctl-Run: " + tag + "): push to your assigned claude/... branch and end your final commit with trailers `Agentctl-Run: " + tag + "` and `Agentctl-Status: done` (or `blocked`).\n"
+}
+
 // resolveClaudeCloudCheckout reads the checkout claude --cloud will clone from
 // its GitHub origin. A repository named in selector.settings.repo must be that
 // same repository, so Claude never starts a session against the wrong one.

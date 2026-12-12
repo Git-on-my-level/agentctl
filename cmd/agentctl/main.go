@@ -1268,7 +1268,7 @@ func (a *app) events(ctx context.Context, renderer output.Renderer, c common, ar
 
 func (a *app) await(ctx context.Context, renderer output.Renderer, c common, args []string) int {
 	if len(args) < 1 {
-		return a.fail(renderer, output.NewError(output.CodeUsage, "usage: agentctl await <execution-id> [--timeout duration | --no-timeout | --through-execution-deadline] [--ignore-attention] [--content] | agentctl await <execution-id> --watch-remote [--poll-interval 30s] [--first-push-timeout 10m] [--stall-timeout 20m] [--until first-push|done|update]", false))
+		return a.fail(renderer, output.NewError(output.CodeUsage, "usage: agentctl await <execution-id> [--timeout duration | --no-timeout | --through-execution-deadline] [--ignore-attention] [--content] | agentctl await <execution-id> --watch-remote [--cwd <path>] [--poll-interval 30s] [--first-push-timeout 10m] [--stall-timeout 20m] [--until first-push|done|update]", false))
 	}
 	id, problem := parseExecutionRef(args[0], c)
 	if problem != nil {

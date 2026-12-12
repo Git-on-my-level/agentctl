@@ -80,6 +80,9 @@ func runWatchGit(ctx context.Context, dir string, limit int64, args ...string) (
 	if err := command.Start(); err != nil {
 		return nil, err
 	}
+	// A Git transport may still hold the write end after Git is killed.
+	stop := context.AfterFunc(ctx, func() { _ = stdout.Close() })
+	defer stop()
 	body, readErr := io.ReadAll(io.LimitReader(stdout, limit+1))
 	_, _ = io.Copy(io.Discard, stdout)
 	waitErr := command.Wait()
@@ -318,6 +321,7 @@ const (
 )
 
 type remoteWatchOptions struct {
+	cwd              string
 	pollInterval     time.Duration
 	firstPushTimeout time.Duration
 	stallTimeout     time.Duration
@@ -367,16 +371,17 @@ type remoteWatcher struct {
 	inspect   func(ctx context.Context, cwd, ref, sha string) (remoteCommit, error)
 	list      func(ctx context.Context, cwd string) (map[string]string, error)
 
-	commits    map[string]remoteCommit
-	matchedRef string
-	matchedSHA string
-	initialSHA string
-	polled     bool
+	commits     map[string]remoteCommit
+	correlation string
+	matchedRef  string
+	matchedSHA  string
+	initialSHA  string
+	polled      bool
 }
 
 // poll lists the origin once and returns the event this poll produced, if
 // any. Inspection failures leave a ref for the next poll.
-func (w *remoteWatcher) poll(ctx context.Context, result *remoteWatchResult) (*remoteWatchEvent, error) {
+func (w *remoteWatcher) poll(ctx context.Context) (*remoteWatchEvent, error) {
 	refs, err := w.list(ctx, w.cwd)
 	if err != nil {
 		return nil, err
@@ -394,6 +399,9 @@ func (w *remoteWatcher) poll(ctx context.Context, result *remoteWatchResult) (*r
 		var tagged []string
 		untagged := 0
 		for _, ref := range changed {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			commit, ok := w.commit(ctx, ref, refs[ref])
 			if !ok {
 				continue
@@ -407,9 +415,9 @@ func (w *remoteWatcher) poll(ctx context.Context, result *remoteWatchResult) (*r
 		}
 		switch {
 		case len(tagged) != 0:
-			w.matchedRef, result.Correlation = tagged[0], correlationTrailer
+			w.matchedRef, w.correlation = tagged[0], correlationTrailer
 		case w.inferable && len(changed) == 1 && untagged == 1:
-			w.matchedRef, result.Correlation = changed[0], correlationInferredSingle
+			w.matchedRef, w.correlation = changed[0], correlationInferredSingle
 		default:
 			return nil, nil
 		}
@@ -422,7 +430,7 @@ func (w *remoteWatcher) poll(ctx context.Context, result *remoteWatchResult) (*r
 	// If we previously correlated only by single-branch inference, keep checking
 	// other changed refs so a later push carrying the exact Agentctl-Run trailer
 	// upgrades correlation instead of staying stuck on an unrelated untagged ref.
-	if result.Correlation == correlationInferredSingle && w.tag != "" {
+	if w.correlation == correlationInferredSingle && w.tag != "" {
 		var changed []string
 		for ref, sha := range refs {
 			if ref != w.matchedRef && w.baseline[ref] != sha {
@@ -431,10 +439,13 @@ func (w *remoteWatcher) poll(ctx context.Context, result *remoteWatchResult) (*r
 		}
 		sort.Strings(changed)
 		for _, ref := range changed {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			commit, inspected := w.commit(ctx, ref, refs[ref])
 			if inspected && commit.Runs[w.tag] {
 				w.matchedRef, w.matchedSHA = ref, refs[ref]
-				result.Correlation = correlationTrailer
+				w.correlation = correlationTrailer
 				return w.event(watchFirstPush, commit), nil
 			}
 		}
@@ -491,16 +502,27 @@ func (w *remoteWatcher) event(state string, commit remoteCommit) *remoteWatchEve
 // that differs from the one present when the watch started; done stops at an
 // Agentctl-Status of done or blocked.
 func (w *remoteWatcher) watchRemote(ctx context.Context, opts remoteWatchOptions, result *remoteWatchResult) error {
-	started := time.Now()
-	lastProgress := started
-	for {
-		event, err := w.poll(ctx, result)
+	deadline := time.Now().Add(opts.firstPushTimeout)
+	reason := "no_first_push"
+	for time.Now().Before(deadline) {
+		pollCtx, cancel := context.WithDeadline(ctx, deadline)
+		event, err := w.poll(pollCtx)
+		cancel()
 		result.Polls++
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		now := time.Now()
+		if !now.Before(deadline) {
+			break
+		}
 		if err != nil {
 			result.RemoteErrors++
 		}
 		if event != nil {
-			lastProgress = time.Now()
+			deadline = now.Add(opts.stallTimeout)
+			reason = "no_progress"
+			result.Correlation = w.correlation
 			if len(result.Events) == maxWatchEvents {
 				result.Events = append(result.Events[:0], result.Events[1:]...)
 			}
@@ -520,16 +542,11 @@ func (w *remoteWatcher) watchRemote(ctx context.Context, opts remoteWatchOptions
 				}
 			}
 		}
-		now := time.Now()
-		switch {
-		case w.matchedRef == "" && now.Sub(started) >= opts.firstPushTimeout:
-			result.WatchState, result.StallReason = watchStallTimeout, "no_first_push"
-			return nil
-		case w.matchedRef != "" && now.Sub(lastProgress) >= opts.stallTimeout:
-			result.WatchState, result.StallReason = watchStallTimeout, "no_progress"
-			return nil
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
 		}
-		timer := time.NewTimer(opts.pollInterval)
+		timer := time.NewTimer(min(opts.pollInterval, remaining))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -537,6 +554,8 @@ func (w *remoteWatcher) watchRemote(ctx context.Context, opts remoteWatchOptions
 		case <-timer.C:
 		}
 	}
+	result.WatchState, result.StallReason = watchStallTimeout, reason
+	return nil
 }
 
 func parseRemoteWatchArgs(args []string) (remoteWatchOptions, *output.Error) {
@@ -553,6 +572,12 @@ func parseRemoteWatchArgs(args []string) (remoteWatchOptions, *output.Error) {
 		value := args[i]
 		var target *time.Duration
 		switch flag {
+		case "--cwd":
+			if value == "" {
+				return opts, output.NewError(output.CodeUsage, "--cwd requires a nonempty checkout path", false)
+			}
+			opts.cwd = value
+			continue
 		case "--poll-interval":
 			target = &opts.pollInterval
 		case "--first-push-timeout":
@@ -568,7 +593,7 @@ func parseRemoteWatchArgs(args []string) (remoteWatchOptions, *output.Error) {
 			}
 			continue
 		default:
-			return opts, output.NewError(output.CodeUsage, "--watch-remote takes only --poll-interval, --first-push-timeout, --stall-timeout and --until", false).WithDetail("flag", flag)
+			return opts, output.NewError(output.CodeUsage, "--watch-remote takes only --cwd, --poll-interval, --first-push-timeout, --stall-timeout and --until", false).WithDetail("flag", flag)
 		}
 		duration, err := time.ParseDuration(value)
 		if err != nil || duration <= 0 {
@@ -590,7 +615,7 @@ func remoteWatchFlag(args []string) bool {
 }
 
 // awaitWatchRemote waits for a claude-cloud submission receipt, then watches
-// the session's claude/... pushes read-only from the execution's checkout.
+// the session's claude/... pushes read-only from a matching checkout.
 func (a *app) awaitWatchRemote(ctx context.Context, renderer output.Renderer, c common, id ids.ExecutionID, args []string) int {
 	opts, problem := parseRemoteWatchArgs(args)
 	if problem != nil {
@@ -607,7 +632,15 @@ func (a *app) awaitWatchRemote(ctx context.Context, renderer output.Renderer, c 
 	}
 	tag := firstNonEmptyString(watch.RunTag, receipt.RunTag)
 	result := remoteWatchResult{ExecutionID: execution.ID.String(), Until: opts.until, Repo: firstNonEmptyString(watch.Repo, receipt.Repo), RunTag: tag, SessionID: receipt.SessionID, SessionURL: receipt.SessionURL, BaselineStatus: watch.BaselineStatus, Events: []remoteWatchEvent{}}
-	watcher := &remoteWatcher{cwd: *execution.CWD, tag: tag, baseline: watch.BaselineRefs, inferable: watch.BaselineStatus == model.CloudWatchBaselineCaptured,
+	cwd := opts.cwd
+	if cwd == "" && execution.CWD != nil {
+		cwd = *execution.CWD
+	}
+	cwd, problem = remoteWatchCheckout(cwd, result.Repo)
+	if problem != nil {
+		return a.fail(renderer, problem.WithDetail("execution_id", id.String()).WithDetail("repo", result.Repo))
+	}
+	watcher := &remoteWatcher{cwd: cwd, tag: tag, baseline: watch.BaselineRefs, inferable: watch.BaselineStatus == model.CloudWatchBaselineCaptured,
 		inspect: inspectRemoteCommit, list: lsRemoteClaudeRefs, commits: map[string]remoteCommit{}}
 	if watcher.baseline == nil {
 		watcher.baseline = map[string]string{}
@@ -618,7 +651,7 @@ func (a *app) awaitWatchRemote(ctx context.Context, renderer output.Renderer, c 
 	if err != nil {
 		return a.fail(renderer, output.Wrap(output.CodeExecutionCancelled, "remote watch cancelled", false, err).WithDetail("execution_id", id.String()))
 	}
-	actions := remoteWatchActions(execution, result)
+	actions := remoteWatchActions(execution, result, opts.cwd)
 	if result.WatchState == watchStallTimeout {
 		message := "the cloud session pushed nothing within --first-push-timeout"
 		if result.StallReason == "no_progress" {
@@ -661,8 +694,8 @@ func (a *app) awaitCloudReceipt(ctx context.Context, c common, id ids.ExecutionI
 		}
 		switch execution.State {
 		case model.StateCompleted:
-			if execution.CloudReceipt == nil || execution.CWD == nil || *execution.CWD == "" {
-				return execution, outcomeError(output.CodeExecutionUnknown, "cloud session has no recorded receipt or checkout to watch", execution)
+			if execution.CloudReceipt == nil {
+				return execution, outcomeError(output.CodeExecutionUnknown, "cloud session has no recorded receipt to watch", execution)
 			}
 			return execution, nil
 		case model.StateFailed:
@@ -683,10 +716,25 @@ func (a *app) awaitCloudReceipt(ctx context.Context, c common, id ids.ExecutionI
 	}
 }
 
-func remoteWatchActions(execution model.Execution, result remoteWatchResult) []output.NextAction {
+// Resolve relative paths once: Git runs with both command.Dir and -C set.
+func remoteWatchCheckout(cwd, repo string) (string, *output.Error) {
+	path, err := filepath.Abs(cwd)
+	if info, statErr := os.Stat(path); cwd == "" || err != nil || statErr != nil || !info.IsDir() {
+		return "", output.NewError(output.CodeInvalidState, "watch directory is missing or inaccessible; use --cwd <path-to-checkout-of-repo>", false).WithDetail("diagnostic_code", "watch_remote_cwd_missing")
+	}
+	if _, problem := resolveClaudeCloudCheckout(path, repo); problem != nil {
+		return "", output.NewError(output.CodeUsage, "watch directory must have a GitHub origin matching the session repository; use --cwd <path-to-checkout-of-repo>", false).WithDetail("diagnostic_code", "watch_remote_repo_mismatch")
+	}
+	return path, nil
+}
+
+func remoteWatchActions(execution model.Execution, result remoteWatchResult, cwd string) []output.NextAction {
 	id := execution.ID.String()
 	follow := output.NextAction{Label: "Send the cloud session a follow-up turn", Argv: []string{"agentctl", "continue", id, "--request-key", "<key>", "--prompt-file", "<path>"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"choose a new request key for this turn"}}
 	rewatch := output.NextAction{Label: "Keep watching until the session reports done or blocked", Argv: []string{"agentctl", "await", id, "--watch-remote", "--until", "done"}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}
+	if cwd != "" {
+		rewatch.Argv = append(rewatch.Argv, "--cwd", cwd)
+	}
 	switch result.WatchState {
 	case watchDone, watchBlocked:
 		actions := []output.NextAction{}

@@ -111,11 +111,18 @@ work, and `--content` is unavailable. The prompt gets a git handoff footer
 minutes and a final commit, tagged `Agentctl-Run: <run_tag>` and
 `Agentctl-Status: wip|done|blocked`) unless
 `selector.settings.handoff_contract` is `none`; `--plan` shows it. Watch
-progress with `agentctl await <id> --watch-remote [--until
+progress with `agentctl await <id> --watch-remote [--cwd <path>] [--until
 first-push|update|done]` (read-only `git ls-remote`; `stall_timeout`
 suggests `agentctl continue`), send follow-ups with `agentctl continue
 <id>` (same account), and teleport with `<launcher> --teleport
 <session_id>` from a clean checkout.
+
+If the launch worktree is gone, point `--cwd` at another checkout with the
+same GitHub `origin`. The watch checks it before polling. On `claude-cloud`,
+`continue` refreshes the baseline and adds a one-line reminder to push the
+original `Agentctl-Run` and final `Agentctl-Status: done` or `blocked` trailers
+unless the initial request opted out. Preview it in `native.handoff_reminder`
+with `--plan`. Watch the follow-up ID for new pushes.
 
 Before a real `codex-cloud`/`claude-cloud` launch or `continue` (never
 `--plan`), agentctl asks the chosen launcher for its login state. Signed

@@ -920,7 +920,7 @@ launcher, not agentctl, owns sign-in: agentctl stores no credentials.
 
 #### Handoff contract
 
-By default the prompt gets a short footer before launch, shown in
+By default the initial prompt gets a short footer before launch, shown in
 `--plan` as `handoff_footer` with `handoff_contract` and `run_tag`. It
 asks the session to push only to its assigned `claude/...` branch (never
 `feat/...`, never relying on `gh pr create`), to push a WIP commit within
@@ -934,19 +934,32 @@ launch agree. `selector.settings.handoff_contract: "none"` launches the
 prompt as given; other harnesses refuse the setting
 (`delegate_handoff_contract_unavailable`). Follow-up turns get no footer.
 
+Instead, `continue` appends a one-line reminder to push to the assigned
+`claude/...` branch and end the final commit with the original
+`Agentctl-Run: <run_tag>` and `Agentctl-Status: done` or `blocked`.
+A new turn's `--plan` shows the exact text in `native.handoff_reminder`.
+The reminder is omitted if the caller opted out or the session has no run tag.
+
 #### Watching pushes
 
 At launch agentctl runs one bounded (5 second) `git ls-remote origin
 'refs/heads/claude/*'` and stores the tips as `watch.baseline_refs`
 (`baseline_status: "unavailable"` when the origin is offline). The launch
-never waits longer for it.
+never waits longer for it. Each live follow-up attempts a fresh snapshot
+so the watcher can exclude the previous turn’s final push.
 
-`agentctl await <id> --watch-remote [--poll-interval 30s]
+`agentctl await <id> --watch-remote [--cwd <path>] [--poll-interval 30s]
 [--first-push-timeout 10m] [--stall-timeout 20m] [--until
 first-push|update|done]` waits for the launch receipt, then polls `git
-ls-remote` from the execution's recorded working directory. For a new or
-moved `claude/*` tip it reads the last 50 commit messages in a throwaway
-bare repository (`git init --bare` in a temporary directory, a shallow
+ls-remote` from the execution's recorded working directory. If the worktree
+is gone, use `--cwd <path>` to watch from another checkout of the same
+repository. A missing or inaccessible directory fails before polling with
+`watch_remote_cwd_missing` (exit 8). A missing or mismatched GitHub
+`origin` fails with `watch_remote_repo_mismatch` (exit 2). The override
+applies only to the watch and leaves the execution's directory unchanged.
+
+For a new or moved `claude/*` tip the watcher reads the last 50 commit
+messages in a throwaway bare repository (`git init --bare` in a temporary directory, a shallow
 `git fetch` of that tip, `git log`), which is deleted afterwards: the
 caller's checkout, branches, `HEAD` and `FETCH_HEAD` are never written.
 
@@ -965,7 +978,8 @@ first tip that differs from the one present when the watch started, and
 within `--first-push-timeout`, or no new commit within `--stall-timeout`,
 returns a `timeout` error with `diagnostic_code:
 "cloud_watch_stall_timeout"`, the watch in `error.details.watch`, and next
-actions to send a follow-up turn.
+actions to send a follow-up turn. Both deadlines bound the poll interval
+and in-flight Git commands. Results arriving at or after the deadline are ignored.
 
 Next actions after a launch are, in order: `agentctl await <id>
 --watch-remote`, `agentctl continue <id> --request-key <key>

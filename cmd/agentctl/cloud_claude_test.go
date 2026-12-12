@@ -331,8 +331,18 @@ func TestClaudeCloudDelegateLaunchAndContinue(t *testing.T) {
 	if !strings.Contains(string(ran), "adapter follow-up -p --cloud "+claudeSession+" --output-format json") {
 		t.Fatalf("ran %q", ran)
 	}
-	// Follow-up turns carry no footer.
-	if prompt, _ := os.ReadFile(filepath.Join(f.root, "prompt-adapter")); string(prompt) != "next step" {
+	reminder := "\n\n---\nagentctl follow-up contract (Agentctl-Run: " + tag + "): push to your assigned claude/... branch and end your final commit with trailers `Agentctl-Run: " + tag + "` and `Agentctl-Status: done` (or `blocked`).\n"
+	var preview struct {
+		Result struct {
+			Native struct {
+				Reminder string `json:"handoff_reminder"`
+			} `json:"native"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(plan), &preview); err != nil || preview.Result.Native.Reminder != reminder || !strings.Contains(plan, sha256Digest([]byte("next step"+reminder))) {
+		t.Fatalf("follow-up preview = %s", plan)
+	}
+	if prompt, _ := os.ReadFile(filepath.Join(f.root, "prompt-adapter")); string(prompt) != "next step"+reminder {
 		t.Fatalf("follow-up prompt = %q", prompt)
 	}
 	followUp := f.execution(t, out)
@@ -344,11 +354,22 @@ func TestClaudeCloudDelegateLaunchAndContinue(t *testing.T) {
 func TestClaudeCloudHandoffContractNoneLaunchesPromptAsIs(t *testing.T) {
 	f := newClaudeCloudFixture(t, false)
 	f.selectRequest(t, `{"harness":"claude-cloud","model":"claude-opus-5-5","settings":{"handoff_contract":"none"}}`)
-	if code, out := f.invoke("PRIVATE PROMPT", "--wait"); code != 0 {
+	code, out := f.invoke("PRIVATE PROMPT", "--wait")
+	if code != 0 {
 		t.Fatalf("delegate %d %s", code, out)
 	}
 	if prompt, _ := os.ReadFile(filepath.Join(f.root, "prompt-adapter")); string(prompt) != "PRIVATE PROMPT" {
 		t.Fatalf("prompt = %q", prompt)
+	}
+	id := resultID(t, out)
+	for _, mode := range []string{"--plan", "--wait"} {
+		code, out := f.command(t, "next step", "continue", id, "--request-key", "turn-2", "--prompt-stdin", mode)
+		if code != 0 || strings.Contains(out, "handoff_reminder") {
+			t.Fatalf("opted-out continue %d %s", code, out)
+		}
+	}
+	if prompt, _ := os.ReadFile(filepath.Join(f.root, "prompt-adapter")); string(prompt) != "next step" {
+		t.Fatalf("opted-out follow-up prompt = %q", prompt)
 	}
 }
 
@@ -507,6 +528,64 @@ func TestClaudeCloudWatchRemote(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.root, ".git", "FETCH_HEAD")); !os.IsNotExist(err) {
 		t.Fatalf("watch wrote FETCH_HEAD: %v", err)
+	}
+}
+
+func TestClaudeCloudWatchRemoteCheckout(t *testing.T) {
+	f := newClaudeCloudFixture(t, false)
+	disposable := filepath.Join(f.root, "disposable")
+	if err := os.Mkdir(disposable, 0700); err != nil {
+		t.Fatal(err)
+	}
+	code, out := f.command(t, "task", "delegate", "--cwd", disposable, "--request-file", f.request, "--prompt-stdin", "--wait")
+	if code != 0 {
+		t.Fatalf("delegate %d %s", code, out)
+	}
+	id := resultID(t, out)
+	if err := os.Remove(disposable); err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	fixtureGit(t, other, "init", "--quiet")
+	fixtureGit(t, other, "remote", "add", "origin", "git@github.com:other/widgets.git")
+	// Any Git subprocess during validation is a failure, including ls-remote.
+	t.Run("reject before polling", func(t *testing.T) {
+		bin := t.TempDir()
+		marker := filepath.Join(bin, "polled")
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n: > '"+marker+"'\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin)
+		for _, tc := range []struct {
+			cwd        string
+			code       int
+			diagnostic string
+		}{
+			{"", 8, "watch_remote_cwd_missing"},
+			{f.config, 8, "watch_remote_cwd_missing"},
+			{other, 2, "watch_remote_repo_mismatch"},
+		} {
+			args := []string{"await", id, "--watch-remote", "--first-push-timeout", "100ms"}
+			if tc.cwd != "" {
+				args = append(args, "--cwd", tc.cwd)
+			}
+			code, out := f.command(t, "", args...)
+			if code != tc.code || !strings.Contains(out, tc.diagnostic) || !strings.Contains(out, "--cwd") {
+				t.Errorf("invalid checkout %d %s", code, out)
+			}
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("git invoked before validating checkout: %v", err)
+		}
+	})
+	sha := f.push(t, "claude/recovered", "WIP")
+	before := f.checkoutState(t)
+	code, doc := f.watch(t, id, "--cwd", f.root, "--until", "first-push", "--first-push-timeout", "5s")
+	if code != 0 || doc.Result.CommitSHA != sha || len(doc.NextActions) == 0 || !reflect.DeepEqual(doc.NextActions[0].Argv, []string{"agentctl", "await", id, "--watch-remote", "--until", "done", "--cwd", f.root}) {
+		t.Fatalf("replacement checkout %d %+v", code, doc)
+	}
+	if f.checkoutState(t) != before {
+		t.Fatal("watch modified the replacement checkout")
 	}
 }
 
