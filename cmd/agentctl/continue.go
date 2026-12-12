@@ -405,6 +405,9 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 			// Replay identity above uses the caller's input. Preflight and delivery
 			// describe the exact bytes sent to the native session.
 			reminder = claudeCloudFollowUpReminder(clonedCloud.RunTag)
+			if len(prompt.Bytes)+len(reminder) > maxPromptBytes {
+				return continueError(output.CodeUsage, "continue_cloud_prompt_too_large", "prompt with follow-up reminder exceeds 8 MiB. Shorten the prompt", source).WithDetail("max_bytes", maxPromptBytes)
+			}
 			footed := *prompt
 			footed.Bytes = append(bytes.Clone(prompt.Bytes), reminder...)
 			footed.Digest = sha256Digest(footed.Bytes)

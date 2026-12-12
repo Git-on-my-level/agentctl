@@ -939,6 +939,8 @@ Instead, `continue` appends a one-line reminder to push to the assigned
 `Agentctl-Run: <run_tag>` and `Agentctl-Status: done` or `blocked`.
 A new turn's `--plan` shows the exact text in `native.handoff_reminder`.
 The reminder is omitted if the caller opted out or the session has no run tag.
+If the reminder puts the prompt over 8 MiB, `continue_cloud_prompt_too_large`
+(exit 2) leaves the same request key available for a shorter prompt.
 
 #### Watching pushes
 

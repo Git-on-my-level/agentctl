@@ -351,6 +351,25 @@ func TestClaudeCloudDelegateLaunchAndContinue(t *testing.T) {
 	}
 }
 
+func TestClaudeCloudContinueBoundsReminderBeforeAdmission(t *testing.T) {
+	f := newClaudeCloudFixture(t, false)
+	code, out := f.invoke("task", "--wait")
+	if code != 0 {
+		t.Fatalf("delegate %d %s", code, out)
+	}
+	id := resultID(t, out)
+	for _, mode := range []string{"--plan", "--detach"} {
+		code, out := f.command(t, strings.Repeat("x", maxPromptBytes), "continue", id, "--request-key", "turn-2", "--prompt-stdin", mode)
+		if code != 2 || !strings.Contains(out, "continue_cloud_prompt_too_large") {
+			t.Fatalf("%s oversized follow-up %d %.500s", mode, code, out)
+		}
+	}
+	// A shorter prompt can still use the same key.
+	if code, out := f.command(t, "next step", "continue", id, "--request-key", "turn-2", "--prompt-stdin", "--wait"); code != 0 {
+		t.Fatalf("retry %d %s", code, out)
+	}
+}
+
 func TestClaudeCloudHandoffContractNoneLaunchesPromptAsIs(t *testing.T) {
 	f := newClaudeCloudFixture(t, false)
 	f.selectRequest(t, `{"harness":"claude-cloud","model":"claude-opus-5-5","settings":{"handoff_contract":"none"}}`)
