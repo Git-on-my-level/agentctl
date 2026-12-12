@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"path/filepath"
 	"strings"
 
 	"github.com/Git-on-my-level/agentctl/internal/model"
@@ -54,6 +55,19 @@ func sameCloudRepo(checkout, requested string) bool {
 	}
 	_, name, _ := strings.Cut(checkout, "/")
 	return strings.EqualFold(name, requested)
+}
+
+// absoluteJournalPath resolves relative --journal flags before embedding them
+// in emitted await commands so the command still addresses the same journal
+// from another working directory.
+func absoluteJournalPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if resolved, err := filepath.Abs(path); err == nil {
+		return resolved
+	}
+	return path
 }
 
 // Remote watches require the execution ID and checkout on the launching host.

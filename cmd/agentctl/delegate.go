@@ -1197,7 +1197,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 			actions = cloudActions(binding, execution.CloudReceipt, execution.ID.String())
 			if execution.Adapter == "claude-cloud" && binding.NativePlan != nil && c.journalPath != "" {
 				// The first Claude action watches the local receipt's journal.
-				actions[0].Argv = append(actions[0].Argv, "--journal", c.journalPath)
+				actions[0].Argv = append(actions[0].Argv, "--journal", absoluteJournalPath(c.journalPath))
 			}
 			if execution.State == model.StateCompleted && execution.CloudReceipt != nil && adapter.IsCodexCloudThreadID(execution.CloudReceipt.SessionID) {
 				actions = append([]output.NextAction{{Label: "Retrieve the cloud turn's final answer", Argv: []string{"agentctl", "result", execution.ID.String(), "--content"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}}}, actions...)
@@ -1227,7 +1227,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 				fields = append(fields, output.Field{Name: "collection", Value: collection})
 			}
 			if opts.wait && execution.Adapter == "claude-cloud" {
-				renderer = renderer.WithWarnings(claudeCloudSubmissionWarning(binding, execution.ID.String(), c.journalPath))
+				renderer = renderer.WithWarnings(claudeCloudSubmissionWarning(binding, execution.ID.String(), absoluteJournalPath(c.journalPath)))
 			}
 			fields = append(fields, output.Field{Name: "session_id", Value: execution.CloudReceipt.SessionID})
 			if execution.CloudReceipt.SessionURL != "" {
