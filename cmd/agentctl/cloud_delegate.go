@@ -174,7 +174,7 @@ func codexCloudExecPlan(binding model.DelegationBinding, receipt *model.CloudRec
 		return adapter.IsCodexCloudThreadID(receipt.SessionID)
 	}
 	if binding.NativePlan == nil {
-		return false
+		return binding.RemotePlan != nil && binding.RemotePlan.HandoffContract != ""
 	}
 	argv := binding.NativePlan.Argv
 	return (len(argv) >= 3 && argv[1] == "exec" && argv[2] == "--cloud") ||

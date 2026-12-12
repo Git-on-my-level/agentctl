@@ -1573,3 +1573,32 @@ func TestRemoteInlineRequestStagedAcrossPlanLaunchAndReplay(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteCodexPlanReplaysReportedHandoffOffline(t *testing.T) {
+	for _, contract := range []string{"default", "none", ""} {
+		t.Run("contract-"+contract, func(t *testing.T) {
+			f := newRemoteFixture(t)
+			f.selectRequest(t, `{"host":"remote","harness":"codex-cloud","model":"remote-only-model"}`)
+			var doc struct{ Result map[string]any }
+			if err := json.Unmarshal(mustRead(t, filepath.Join(f.root, "receipt")), &doc); err != nil {
+				t.Fatal(err)
+			}
+			doc.Result["resolved"].(map[string]any)["harness"] = "codex-cloud"
+			if contract != "" {
+				doc.Result["handoff_contract"] = contract
+			}
+			f.writeJSON(t, "receipt", doc.Result)
+			if code, out := f.invoke("task"); code != 0 {
+				t.Fatal(out)
+			}
+			t.Setenv("AGENTCTL_SSH", filepath.Join(f.root, "missing-ssh"))
+			code, plan := f.invoke("task", "--plan")
+			if code != 0 || !strings.Contains(plan, `"reused":true`) || strings.Contains(plan, "handoff_footer") != (contract == "default") || strings.Contains(plan, "handoff_contract") != (contract != "") {
+				t.Fatalf("replay %d %s", code, plan)
+			}
+			if contract != "" && (!strings.Contains(plan, `"handoff_contract":"`+contract+`"`) || !strings.Contains(plan, codexCloudCollection)) {
+				t.Fatalf("missing reported contract: %s", plan)
+			}
+		})
+	}
+}

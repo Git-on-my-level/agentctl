@@ -57,15 +57,17 @@ func sameCloudRepo(checkout, requested string) bool {
 }
 
 // Remote watches require the execution ID and checkout on the launching host.
-func claudeCloudSubmissionWarning(binding *model.DelegationBinding, id string) output.Warning {
-	where := ""
+func claudeCloudSubmissionWarning(binding *model.DelegationBinding, id, journal string) output.Warning {
+	where, scope := "", ""
 	if remote := binding.RemotePlan; remote != nil {
 		id = remote.ExecutionID.String()
 		where = " on " + remote.Host
+	} else if journal != "" {
+		scope = " --journal " + shellQuote(journal)
 	}
 	return output.Warning{
 		Code:    "claude_cloud_async_submission",
-		Message: "COMPLETED confirms submission only. Remote work may still be running. Check progress" + where + " with agentctl await " + id + " --watch-remote --until done",
+		Message: "COMPLETED confirms submission only. Remote work may still be running. Check progress" + where + " with agentctl await " + id + " --watch-remote --until done" + scope,
 		Details: map[string]any{"collection": model.CloudCollectionAsyncSession},
 	}
 }

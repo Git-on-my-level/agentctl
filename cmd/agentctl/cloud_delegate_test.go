@@ -62,7 +62,7 @@ func TestCodexCloudHandoffOptOut(t *testing.T) {
 		t.Fatalf("plan %d %s", code, plan)
 	}
 	code, out := f.invoke("exact prompt", "--wait")
-	if code != 0 || string(mustRead(t, filepath.Join(f.root, "prompt-stdin"))) != "exact prompt" || strings.Contains(out, "handoff_contract") {
+	if code != 0 || string(mustRead(t, filepath.Join(f.root, "prompt-stdin"))) != "exact prompt" || !strings.Contains(out, `"requested":{"harness":"codex-cloud","model":"fixture-model"}`) || !strings.Contains(out, `"handoff_contract":"none"`) {
 		t.Fatalf("opt-out %d %s", code, out)
 	}
 }

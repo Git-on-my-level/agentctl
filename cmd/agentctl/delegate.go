@@ -908,18 +908,21 @@ func writeDelegatePlan(renderer output.Renderer, binding model.DelegationBinding
 		receipt = replay[0].CloudReceipt
 	}
 	actions := cloudActions(&binding, receipt, reusedID)
+	var handoff model.CloudTarget
 	if binding.NativePlan != nil && binding.NativePlan.Cloud != nil {
-		cloud := binding.NativePlan.Cloud
-		result["cloud"] = cloud
-		if cloud.HandoffContract != "" {
-			result["handoff_contract"] = cloud.HandoffContract
-		}
-		if cloud.RunTag != "" {
-			result["run_tag"] = cloud.RunTag
-		}
-		if footer := cloudHandoffFooter(binding.Resolved.Harness, *cloud); footer != "" {
-			result["handoff_footer"] = footer
-		}
+		handoff = *binding.NativePlan.Cloud
+		result["cloud"] = handoff
+	} else if binding.RemotePlan != nil {
+		handoff.HandoffContract = binding.RemotePlan.HandoffContract
+	}
+	if handoff.HandoffContract != "" {
+		result["handoff_contract"] = handoff.HandoffContract
+	}
+	if handoff.RunTag != "" {
+		result["run_tag"] = handoff.RunTag
+	}
+	if footer := cloudHandoffFooter(binding.Resolved.Harness, handoff); footer != "" {
+		result["handoff_footer"] = footer
 	}
 	if binding.Resolved.Harness == "claude-cloud" {
 		result["lifecycle"].(map[string]any)["collection"] = claudeCloudCollection
@@ -1183,10 +1186,19 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 		}
 		actions := []output.NextAction{{Label: "Retrieve final answer", Argv: []string{"agentctl", "result", execution.ID.String()}, Mutates: true, SideEffectClass: output.LocalOperationalWrite}}
 		if cloudCLI {
+			// An SSH caller freezes this receipt for offline same-key plans.
+			// Never infer a contract from the caller's current binary version.
+			if plan := binding.NativePlan; execution.Adapter == "codex-cloud" && binding.Continuation == nil && plan != nil && plan.Cloud != nil && plan.Cloud.HandoffContract != "" {
+				result["handoff_contract"] = plan.Cloud.HandoffContract
+			}
 			if execution.CloudReceipt != nil {
 				result["cloud_receipt"] = execution.CloudReceipt
 			}
 			actions = cloudActions(binding, execution.CloudReceipt, execution.ID.String())
+			if execution.Adapter == "claude-cloud" && binding.NativePlan != nil && c.journalPath != "" {
+				// The first Claude action watches the local receipt's journal.
+				actions[0].Argv = append(actions[0].Argv, "--journal", c.journalPath)
+			}
 			if execution.State == model.StateCompleted && execution.CloudReceipt != nil && adapter.IsCodexCloudThreadID(execution.CloudReceipt.SessionID) {
 				actions = append([]output.NextAction{{Label: "Retrieve the cloud turn's final answer", Argv: []string{"agentctl", "result", execution.ID.String(), "--content"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}}}, actions...)
 			}
@@ -1215,7 +1227,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 				fields = append(fields, output.Field{Name: "collection", Value: collection})
 			}
 			if opts.wait && execution.Adapter == "claude-cloud" {
-				renderer = renderer.WithWarnings(claudeCloudSubmissionWarning(binding, execution.ID.String()))
+				renderer = renderer.WithWarnings(claudeCloudSubmissionWarning(binding, execution.ID.String(), c.journalPath))
 			}
 			fields = append(fields, output.Field{Name: "session_id", Value: execution.CloudReceipt.SessionID})
 			if execution.CloudReceipt.SessionURL != "" {

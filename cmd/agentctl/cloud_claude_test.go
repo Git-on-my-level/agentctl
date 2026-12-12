@@ -317,7 +317,7 @@ func TestClaudeCloudDelegateLaunchAndContinue(t *testing.T) {
 		t.Fatalf("requested = %s", execution.Delegation.Requested)
 	}
 	first := execution.ID.String()
-	if code, text := f.invoke("PRIVATE PROMPT", "--wait", "--output", "text"); code != 0 || !strings.Contains(text, "collection=async_cloud_session") || !strings.Contains(text, "next agentctl await "+first+" --watch-remote --until done") {
+	if code, text := f.invoke("PRIVATE PROMPT", "--wait", "--output", "text"); code != 0 || !strings.Contains(text, "collection=async_cloud_session") || !strings.Contains(text, "next agentctl await "+first+" --watch-remote --until done --journal "+f.journal) {
 		t.Fatalf("compact submission %d %s", code, text)
 	}
 
@@ -340,7 +340,7 @@ func TestClaudeCloudDelegateLaunchAndContinue(t *testing.T) {
 	assertResultMatchesSchemaShape(t, out, "continue-result.schema.json")
 	followUp := f.execution(t, out)
 	code, text := f.command(t, "next step", "--output", "text", "continue", first, "--request-key", "turn-2", "--prompt-stdin", "--wait")
-	if code != 0 || !strings.Contains(text, "collection=async_cloud_session") || !strings.Contains(text, "agentctl await "+followUp.ID.String()+" --watch-remote --until done") || !strings.Contains(text, "claude_cloud_async_submission") {
+	if code != 0 || !strings.Contains(text, "collection=async_cloud_session") || !strings.Contains(text, "agentctl await "+followUp.ID.String()+" --watch-remote --until done --journal "+shellQuote(f.journal)) || !strings.Contains(text, "claude_cloud_async_submission") {
 		t.Fatalf("compact replay %d %s", code, text)
 	}
 	if code, out := f.invoke("PRIVATE PROMPT"); code != 0 || strings.Contains(out, "claude_cloud_async_submission") {

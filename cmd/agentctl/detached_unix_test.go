@@ -446,6 +446,9 @@ func TestDetachedLifecycleThroughBuiltBinary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("cloud admission: %v %s", err, out)
 		}
+		if !bytes.Contains(out, []byte(`"handoff_contract":"default"`)) {
+			t.Fatalf("detached admission omitted the contract needed for SSH replay: %s", out)
+		}
 		assertCloudActions(t, string(out), "<thread-id>")
 		id := resultID(t, string(out))
 		code, owners := f.command(t, "", "workspace", "owners", "--path", f.root)

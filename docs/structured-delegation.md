@@ -695,7 +695,9 @@ Both cloud CLIs accept `selector.settings.handoff_contract` as `default` or
 on `continue`. The 8 MiB limit includes the footer. An oversized composed
 prompt exits 2 with `delegate_cloud_prompt_too_large` before admission.
 The request digest and frozen plan preserve this setting.
-The journaled selector omits it for compatibility. Other harnesses refuse it
+The journaled selector omits it for compatibility. A first-turn Codex receipt
+reports its contract so an SSH caller can show the same footer on offline plan
+replay. Older destinations that omit it leave the replay contract unknown. Other harnesses refuse it
 with `delegate_handoff_contract_unavailable`.
 
 `selector.settings.repo` (`owner/repo` or a bare repository name) names the
