@@ -850,9 +850,10 @@ and the pool `account`). A plan runs no provider CLI. With `--detach`, use
 account. The adapter keeps the JSONL lifecycle lines (`thread.started`,
 `turn.*`, `error`) and the text of the last `agent_message` of the last
 turn, cut to 1 MiB; it drains everything else. A long turn's command
-output never reaches the journal or the output limit, and one JSONL line
-longer than 4 MiB is skipped unread. The answer is stored only for a
-completed turn.
+output never reaches the journal or the output limit. Item lines longer
+than 4 MiB are drained without retaining their payload. Lost lifecycle
+evidence or an unclassified oversized line prevents success. The answer
+requires a completion after the last turn start and the last message.
 
 `agentctl continue <id>` resumes a completed Codex Cloud turn on the same
 thread with `codex exec resume --cloud --skip-git-repo-check --json
@@ -901,8 +902,9 @@ or Linux, standard library and `golang.org/x/sys/unix` only; other
 platforms report the launch capability unavailable). agentctl answers the
 folder-trust prompt once with Down then Enter, strips ANSI escape
 sequences, and waits up to 90 seconds (or the launch deadline, if sooner)
-for `Created cloud session` and
-`View: https://claude.ai/code/session_...`. It then closes the terminal;
+for `Created cloud session` followed by a
+`View: https://claude.ai/code/session_...` line. Session IDs already in
+the launch prompt are ignored to exclude echoed receipts. It then closes the terminal;
 the remote session keeps running. The launcher's own exit status after the
 hang-up does not decide the outcome. Failures are typed:
 `claude_cloud_auth_required` (no stored claude.ai login for the account;

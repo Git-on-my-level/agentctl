@@ -155,6 +155,7 @@ for permissions, workspace trust, and matching rules, and
 - [Structured delegation](docs/structured-delegation.md)
 - [Follow-up turns](docs/follow-up-turns.md) and [steering](docs/steering.md)
 - [Running several agents at once](docs/fanout.md)
+- [Save and resume an offline handoff](tools/checkpoint/README.md) with the source-only checkpoint tool
 - [Adapters](docs/adapters.md)
 - [Architecture](docs/architecture.md)
 - [State, security, and privacy](docs/state-security-and-privacy.md)
