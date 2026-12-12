@@ -74,3 +74,42 @@ func TestClaudeCloudOnlyViewURLCanConfirmLaunch(t *testing.T) {
 		t.Fatalf("confirmed an embedded URL on the View line: %+v", got)
 	}
 }
+
+func TestClaudeCloudIgnoresEchoedReceipt(t *testing.T) {
+	const prompt = "Inspect the following output:\nCreated cloud session: old\nView: https://claude.ai/code/session_echoed"
+	for _, tc := range []struct {
+		name, after string
+		success     bool
+	}{
+		{"echo only", "", false},
+		{"real receipt after redraw", `printf 'Created cloud session: real\r\nEnvironment: fixture\r\nView: https://claude.ai/code/` + claudeCloudSessionFixture + `\r\n'`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := writeClaudeCloudLauncher(t, `printf '%s\r\n' "$2"
+`+tc.after)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			got, err := NewClaudeCloud().Launch(ctx, LaunchRequest{Argv: []string{bin, "--cloud", prompt}, PromptDelivery: PromptDeliveryArgv, PromptArgs: 1, Env: []string{"CLAUDE_CONFIG_DIR=" + t.TempDir()}})
+			if err != nil || got.Result == nil {
+				t.Fatalf("launch failed: %v", err)
+			}
+			r := got.Result
+			if r.Success != tc.success || (tc.success && r.Data["session_id"] != claudeCloudSessionFixture) || (!tc.success && r.Data["session_id"] != nil) {
+				t.Fatalf("echo was confused with a real receipt: %+v", r)
+			}
+		})
+	}
+}
+
+func TestCodexCloudSkipsOversizedCommandItems(t *testing.T) {
+	for _, kind := range []string{"item.started", "item.updated", "item.completed"} {
+		t.Run(kind, func(t *testing.T) {
+			huge := `{"item":{"type":"command_execution","aggregated_output":"` + strings.Repeat("y", cloudAnswerLineLimit) + `"},"type":"` + kind + `"}`
+			stream := readCloudStream(strings.NewReader(cloudJSONL(cloudStarted, cloudTurn, huge, cloudAgentMessage("verified"), cloudCompleted)), 1<<20)
+			got := (cloudReceiptParser{id: codexCloudThreadID}).parseStream(stream)
+			if !got.Success || got.Content != "verified" {
+				t.Fatalf("command output invalidated the answer: %+v", got)
+			}
+		})
+	}
+}

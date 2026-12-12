@@ -1033,7 +1033,7 @@ type nativeConfig struct {
 	// launch's terminal observation. agentctl then closes the PTY and the
 	// child's exit status no longer decides the outcome.
 	Terminal       func(argv []string) bool
-	TerminalDriver func(ctx context.Context, terminal io.ReadWriter) parsedObservation
+	TerminalDriver func(ctx context.Context, terminal io.ReadWriter, argv []string) parsedObservation
 }
 
 // cloudSubmissionParser reads a finite cloud CLI's whole stdout and returns
@@ -1718,7 +1718,7 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 // launch outcome, and closes the PTY. A launcher that does not exit after the
 // hang-up is terminated, then killed; the remote session is unaffected.
 func (a *NativeAdapter) driveTerminal(ctx context.Context, record *processRecord, terminal *os.File) {
-	obs := a.config.TerminalDriver(ctx, terminal)
+	obs := a.config.TerminalDriver(ctx, terminal, record.launch.Argv)
 	record.mu.Lock()
 	if id, _ := obs.Data["session_id"].(string); id != "" {
 		record.ref.OpaqueID = id

@@ -49,7 +49,8 @@ var claudeCloudStartupTimeout = 90 * time.Second
 const claudeCloudTrustKeys = "\x1b[B\r"
 
 var (
-	claudeCloudView       = regexp.MustCompile(`(?im)^[ \t]*Created cloud session:[^\n]*\n(?:[ \t]*\n)*[ \t]*View:[ \t]*`)
+	claudeCloudBanner     = regexp.MustCompile(`(?im)^[ \t]*Created cloud session:`)
+	claudeCloudView       = regexp.MustCompile(`(?im)^[ \t]*View:[ \t]*`)
 	claudeCloudSessionID  = regexp.MustCompile(`^session_[A-Za-z0-9_-]{1,200}$`)
 	claudeCloudSessionURL = regexp.MustCompile(`https://claude\.ai/code/(session_[A-Za-z0-9_-]{1,200})([^A-Za-z0-9_-]|$)`)
 	claudeProfileLauncher = regexp.MustCompile(`^claude-([0-9]{1,4})(?:-cloud)?$`)
@@ -191,7 +192,11 @@ func (p claudeCloudParser) parseSubmission(r io.Reader, _ int) parsedObservation
 // once the launcher has printed `Created cloud session` and the session URL.
 // The caller closes the PTY afterwards; the remote session keeps running.
 // Terminal text is never returned: it can echo the prompt.
-func driveClaudeCloudTerminal(ctx context.Context, terminal io.ReadWriter) parsedObservation {
+func driveClaudeCloudTerminal(ctx context.Context, terminal io.ReadWriter, argv []string) parsedObservation {
+	// A new cloud session cannot already be named in its launch prompt. A
+	// pasted receipt can be echoed verbatim before the real launcher banner.
+	prompt, _ := argvFlagValue(argv, "--cloud")
+	echo := StripANSI([]byte(prompt))
 	data := map[string]any{"terminal_source_state": "cloud_session", "collection": ClaudeCloudCollection}
 	fail := func(code, message string) parsedObservation {
 		data["diagnostic_code"] = code
@@ -224,18 +229,7 @@ func driveClaudeCloudTerminal(ctx context.Context, terminal io.ReadWriter) parse
 				window = append(window[:0], window[len(window)-claudeCloudTerminalWindow:]...)
 			}
 			lower := bytes.ToLower(window)
-			// Only a View line following the creation banner confirms this launch.
-			// The terminal may also show prior URLs or echo one in the task title.
-			var receipt []byte
-			var terminated bool
-			if views := claudeCloudView.FindAllIndex(window, -1); len(views) > 0 {
-				view := views[len(views)-1]
-				receipt, _, terminated = bytes.Cut(window[view[1]:], []byte("\n"))
-				if !bytes.HasPrefix(receipt, []byte("https://claude.ai/code/")) {
-					receipt = nil
-				}
-			}
-			if id, url := claudeCloudSession(receipt, terminated || !ok); id != "" {
+			if id, url := claudeCloudLaunchReceipt(window, echo, !ok); id != "" {
 				data["session_id"], data["session_url"] = id, url
 				data["terminal_source_state"] = "cloud_session_created"
 				return parsedObservation{Kind: "result", Terminal: true, Success: true, State: StateCompleted, Data: data}
@@ -260,6 +254,30 @@ func driveClaudeCloudTerminal(ctx context.Context, terminal io.ReadWriter) parse
 			return parsedObservation{Kind: "result", Terminal: true, State: StateCancelled, Error: "claude-cloud launch cancelled", Data: data}
 		}
 	}
+}
+
+// Match a View line only after the latest creation banner. A launcher may
+// redraw status lines in between. Exclude IDs already present in the prompt.
+func claudeCloudLaunchReceipt(window, echo []byte, ended bool) (string, string) {
+	banners := claudeCloudBanner.FindAllIndex(window, -1)
+	if len(banners) == 0 {
+		return "", ""
+	}
+	_, lines, ok := bytes.Cut(window[banners[len(banners)-1][1]:], []byte("\n"))
+	if !ok {
+		return "", ""
+	}
+	for _, view := range claudeCloudView.FindAllIndex(lines, -1) {
+		receipt, _, terminated := bytes.Cut(lines[view[1]:], []byte("\n"))
+		if !bytes.HasPrefix(receipt, []byte("https://claude.ai/code/")) {
+			continue
+		}
+		id, url := claudeCloudSession(receipt, terminated || ended)
+		if id != "" && !bytes.Contains(echo, []byte(id)) {
+			return id, url
+		}
+	}
+	return "", ""
 }
 
 // claudeCloudSession finds the session URL in stripped terminal text. Until

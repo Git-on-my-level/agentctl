@@ -194,6 +194,7 @@ func readCloudStream(r io.Reader, limit int) cloudStream {
 	var tail []byte
 	oversized := false
 	sawItemCompleted := false
+	sawOtherItem := false
 	sawAgentMessage := false
 	for {
 		chunk, partial, err := reader.ReadLine()
@@ -203,14 +204,16 @@ func readCloudStream(r io.Reader, limit int) cloudStream {
 			if !oversized {
 				oversized = true
 				sawItemCompleted = bytes.Contains(line, []byte(`"item.completed"`))
+				sawOtherItem = otherCloudItem(line)
 				sawAgentMessage = bytes.Contains(line, []byte(`"agent_message"`))
 				tail = append(tail[:0], line[max(0, len(line)-64):]...)
 				line = line[:0]
 			}
 			// Scan a small rolling window across chunks so JSON key order never hides
 			// "item.completed" or "agent_message" at the tail of an oversized line.
-			if !sawItemCompleted || !sawAgentMessage {
+			if !sawOtherItem && (!sawItemCompleted || !sawAgentMessage) {
 				window := append(tail, chunk...)
+				sawOtherItem = otherCloudItem(window)
 				if !sawItemCompleted && bytes.Contains(window, []byte(`"item.completed"`)) {
 					sawItemCompleted = true
 				}
@@ -223,21 +226,26 @@ func readCloudStream(r io.Reader, limit int) cloudStream {
 		if !partial {
 			if !oversized && len(line) > 0 {
 				stream.observe(line, &kept, limit)
-			} else if oversized && !sawItemCompleted {
+			} else if oversized && !sawItemCompleted && !sawOtherItem {
 				// An unclassified oversized line might be a later start or failure.
 				stream.lifecycleDropped = true
-			} else if oversized && sawAgentMessage {
+			} else if oversized && sawItemCompleted && sawAgentMessage {
 				// An oversized final agent_message must invalidate any earlier
 				// intermediate answer rather than presenting stale text as final.
 				stream.answer, stream.answerTruncated, stream.answerPending = "", false, true
 			}
-			line, tail, oversized, sawItemCompleted, sawAgentMessage = line[:0], tail[:0], false, false, false
+			line, tail = line[:0], tail[:0]
+			oversized, sawItemCompleted, sawOtherItem, sawAgentMessage = false, false, false, false
 		}
 		if err != nil {
 			stream.lifecycle = kept.Bytes()
 			return stream
 		}
 	}
+}
+
+func otherCloudItem(chunk []byte) bool {
+	return bytes.Contains(chunk, []byte(`"item.started"`)) || bytes.Contains(chunk, []byte(`"item.updated"`))
 }
 
 func (s *cloudStream) observe(line []byte, kept *bytes.Buffer, limit int) {
