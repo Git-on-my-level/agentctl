@@ -27,7 +27,7 @@ var commandValueFlags = map[string]map[string]bool{
 	"reconcile": flagSet("--stale-after", "--collect-older-than", "--legacy-stale-after",
 		"--adapter", "--label", "--plan-digest", "--output"),
 	"workspace": flagSet("--path", "--output"),
-	"await":     flagSet("--timeout", "--output"),
+	"await":     flagSet("--timeout", "--output", "--cwd", "--poll-interval", "--first-push-timeout", "--stall-timeout", "--until"),
 	"await-any": flagSet("--execution", "--label-prefix", "--timeout", "--kinds", "--since", "--output"),
 	"result": flagSet("--require-result-source", "--min-result-bytes", "--label", "--limit",
 		"--before", "--output"),

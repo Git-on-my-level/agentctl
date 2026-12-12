@@ -134,6 +134,14 @@ launcher, so it checks that launcher's cloud login first (never with
 launcher-scoped refresh command, without journaling it. See
 [Cloud login readiness](adapters.md#cloud-login-readiness).
 
+On `claude-cloud`, each follow-up refreshes the branch baseline and appends
+a one-line reminder to push the original `Agentctl-Run` and a final
+`Agentctl-Status: done` or `blocked` trailer. The original
+`selector.settings.handoff_contract: "none"` disables this reminder.
+Watch new pushes with `agentctl await <follow-up-id> --watch-remote --until done`.
+If the launch worktree was removed, add `--cwd <path>` to watch from another
+checkout with the same GitHub origin. This override applies only to `await`.
+
 ## Guarantees and failure semantics
 
 - `delivered` is evidence from the native session, not from agentctl's own

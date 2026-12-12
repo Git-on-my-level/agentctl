@@ -12,6 +12,7 @@ import (
 
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
+	"github.com/Git-on-my-level/agentctl/internal/delegation"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
@@ -398,11 +399,24 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 		return continueError(output.CodeInvalidState, "continue_cwd_missing", "the execution's working directory no longer exists; follow-up turns run where the original ran", source)
 	}
 	clonedCloud := cloneCloudTarget(plan.Cloud)
-	if !opts.plan && source.Adapter == "claude-cloud" && clonedCloud != nil {
-		// Refresh the remote claude/* baseline for the follow-up turn so
-		// await <follow-up-id> --watch-remote does not immediately match the
-		// prior turn's done/blocked commit before the follow-up pushes.
-		clonedCloud.Watch = snapshotClaudeCloudRefs(ctx, *source.CWD, clonedCloud.Repo, clonedCloud.RunTag)
+	var reminder string
+	if source.Adapter == "claude-cloud" && clonedCloud != nil {
+		if clonedCloud.RunTag != "" && clonedCloud.HandoffContract != delegation.HandoffContractNone {
+			// Replay identity above uses the caller's input. Preflight and delivery
+			// describe the exact bytes sent to the native session.
+			reminder = claudeCloudFollowUpReminder(clonedCloud.RunTag)
+			if len(prompt.Bytes)+len(reminder) > maxPromptBytes {
+				return continueError(output.CodeUsage, "continue_cloud_prompt_too_large", "prompt with follow-up reminder exceeds 8 MiB. Shorten the prompt", source).WithDetail("max_bytes", maxPromptBytes)
+			}
+			footed := *prompt
+			footed.Bytes = append(bytes.Clone(prompt.Bytes), reminder...)
+			footed.Digest = sha256Digest(footed.Bytes)
+			prompt = &footed
+		}
+		if !opts.plan {
+			// The prior turn's done/blocked commit cannot satisfy this watch.
+			clonedCloud.Watch = snapshotClaudeCloudRefs(ctx, *source.CWD, clonedCloud.Repo, clonedCloud.RunTag)
+		}
 	}
 	binding := &model.DelegationBinding{Continuation: continuation, RequestSHA256: inputDigest, ConfigurationSHA256: source.Delegation.ConfigurationSHA256, Requested: append(json.RawMessage(nil), source.Delegation.Requested...), RequestKey: strings.TrimSpace(requestKey),
 		Resolved: source.Delegation.Resolved, Defaulted: append([]string(nil), source.Delegation.Defaulted...), Capacity: source.Delegation.Capacity,
@@ -508,7 +522,11 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 		if err := json.Unmarshal(captured.Bytes(), &document); err != nil {
 			return output.Wrap(output.CodeInternal, "decode native preflight", false, err)
 		}
-		return writeContinuePlan(renderer, id, *binding, map[string]any{"env": plan.Env, "argv": continuationPlanArgv(argv, session, continuation.Mode), "prompt_delivery": plan.PromptDelivery, "permissions": plan.Permissions, "preflight": document.Result}, "")
+		native := map[string]any{"env": plan.Env, "argv": continuationPlanArgv(argv, session, continuation.Mode), "prompt_delivery": plan.PromptDelivery, "permissions": plan.Permissions, "preflight": document.Result}
+		if reminder != "" {
+			native["handoff_reminder"] = reminder
+		}
+		return writeContinuePlan(renderer, id, *binding, native, "")
 	}
 	execution, found, problem := a.findDelegation(ctx, c, mutation)
 	if problem != nil {

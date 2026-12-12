@@ -209,17 +209,13 @@ var delegateFlagFields = map[string]struct{ flag, value string }{
 // rejected; the error carries the exact documented location or flag instead of
 // only "unknown field".
 func misplacedFieldRepair(path, name string) (fieldRepair, bool) {
-	settingsFields := map[string]bool{"speed": true, "effort": true, "access": true, "auto_compact_window": true, "environment": true, "branch": true}
+	_, settingsField := allowedKeys["$.selector.settings"][name]
 	switch {
 	case path == "$" && name == "settings":
 		return fieldRepair{suggestion: "settings belongs under selector: move it to $.selector.settings", target: "$.selector.settings",
 			example: &Request{SchemaVersion: 1, RequestKey: "<unique-request-key>",
 				Selector: Selector{Model: "<configured-model>", Settings: &Settings{Access: "coding"}}}}, true
-	case path == "$" && settingsFields[name]:
-		return fieldRepair{suggestion: name + " belongs under selector.settings: move it to $.selector.settings." + name, target: "$.selector.settings." + name,
-			example: &Request{SchemaVersion: 1, RequestKey: "<unique-request-key>",
-				Selector: Selector{Model: "<configured-model>", Settings: &Settings{Access: "coding"}}}}, true
-	case path == "$.selector" && settingsFields[name]:
+	case (path == "$" || path == "$.selector") && settingsField:
 		return fieldRepair{suggestion: name + " belongs under selector.settings: move it to $.selector.settings." + name, target: "$.selector.settings." + name,
 			example: &Request{SchemaVersion: 1, RequestKey: "<unique-request-key>",
 				Selector: Selector{Model: "<configured-model>", Settings: &Settings{Access: "coding"}}}}, true
