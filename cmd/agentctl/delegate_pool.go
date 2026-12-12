@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -39,6 +40,35 @@ type viablePoolCandidate struct {
 	candidate  config.CapacityCandidate
 	resolution delegation.Resolution
 	cloud      *config.CloudEnvironmentMatch
+}
+
+// describePoolModels enriches a strict pool_conflict after decoding failed.
+// Only report configured values, and never attribute local pools to an SSH host.
+func (a *app) describePoolModels(c common, body []byte, problem *output.Error) {
+	var req delegation.Request
+	if json.Unmarshal(body, &req) != nil {
+		return
+	}
+	_, profile, err := a.resolveProfile(c)
+	if err != nil || profile.Capacity == nil {
+		return
+	}
+	if _, local, _ := resolveDelegateHost(req.Selector.Host, profile); !local {
+		return
+	}
+	name := strings.ToLower(strings.TrimSpace(req.Selector.Pool))
+	pool, ok := profile.Capacity.Pools[name]
+	if !ok {
+		return
+	}
+	var models []string
+	for _, candidate := range pool.Candidates {
+		models = append(models, strings.TrimSpace(candidate.Model))
+	}
+	sort.Strings(models)
+	models = slices.Compact(models)
+	problem.WithDetail("pool", name).WithDetail("configured_models", models)
+	problem.Message = fmt.Sprintf("Pool %q is configured for %s. Omit selector.model or choose a pool configured for the desired model and name only that pool.", name, strings.Join(models, ", "))
 }
 
 // selectDelegatePool picks one account from published facts. Unusable facts or

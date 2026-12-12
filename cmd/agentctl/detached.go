@@ -339,7 +339,7 @@ func writeDetachedPlan(renderer output.Renderer, binding model.DelegationBinding
 		document.Result["lifecycle"].(map[string]any)["collection"] = "status <id> or await <id> returns the cloud session receipt once the session is created; " + claudeCloudCollection
 	} else if launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
 		if codexCloudExecPlan(binding, nil) {
-			document.Result["lifecycle"].(map[string]any)["collection"] = "status <id> or await <id> returns the cloud receipt after the cloud turn ends"
+			document.Result["lifecycle"].(map[string]any)["collection"] = "agentctl await <id> --content returns the answer after the cloud turn ends. Use status <id> or await <id> for the receipt"
 		} else {
 			document.Result["lifecycle"].(map[string]any)["collection"] = legacyCodexCloudCollection
 		}

@@ -120,6 +120,14 @@ A prompt that the caller embedded in native argv cannot be steered: agentctl
 can only re-deliver a message through a channel it attached itself. Use
 `--prompt-file` or `--prompt-stdin`.
 
+Cloud follow-ups use the supplied prompt without the first-turn handoff footer.
+For `codex-cloud`, prefer `--detach` then `agentctl await <id> --content` because
+the launcher blocks until the cloud turn ends. For `claude-cloud`, both
+`delegate --wait` and `continue --wait` can exit 0 as soon as submission succeeds.
+The warning `claude_cloud_async_submission` and `collection=async_cloud_session`
+identify that receipt. Watch the session's branch with
+`agentctl await <id> --watch-remote --until done` and inspect the reported status.
+
 A `continue` turn on `codex-cloud` or `claude-cloud` reruns the frozen
 launcher, so it checks that launcher's cloud login first (never with
 `--plan`): a signed-out account refuses the turn with exit 7 and its

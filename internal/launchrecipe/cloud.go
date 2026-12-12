@@ -104,9 +104,25 @@ func ValidCloudBranch(branch string) bool {
 	return true
 }
 
+// CloudSettingsProblem can run before catalog matching, where an unsupported
+// setting would otherwise look like a missing model.
+func CloudSettingsProblem(harness, speed, effort string) *Error {
+	if speed == "" && effort == "" {
+		return nil
+	}
+	const hint = " Omit selector.settings.effort and selector.settings.speed."
+	switch harness {
+	case "codex-cloud":
+		return fail("cloud_settings_unavailable", "codex exec --cloud does not accept reasoning-effort or speed overrides."+hint)
+	case "claude-cloud", "cursor-cloud":
+		return fail("cloud_settings_unavailable", "agentctl does not support effort or speed overrides for "+harness+"."+hint)
+	}
+	return nil
+}
+
 func buildCloud(in Input, harness, model, speed, effort string) (Recipe, error) {
-	if speed != "" || effort != "" {
-		return Recipe{}, fail("cloud_settings_unavailable", "cloud harnesses have no reviewed speed or effort override")
+	if problem := CloudSettingsProblem(harness, speed, effort); problem != nil {
+		return Recipe{}, problem
 	}
 	if harness == "claude-cloud" {
 		return buildClaudeCloud(in, model)

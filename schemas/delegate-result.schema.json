@@ -3,7 +3,7 @@
   "x-agentctl-docs": "../docs/structured-delegation.md",
   "$id": "urn:agentctl:schema:delegate-result:v1",
   "title": "Delegate success result payload v1",
-  "description": "The result member of the normal success envelope; --content emits raw answer text instead. Detached admission returns this same receipt after launch, without asserting completion or acknowledging collection.",
+  "description": "The result member of the normal success envelope; --content emits raw answer text instead. For claude-cloud, --wait confirms submission only and emits claude_cloud_async_submission in the envelope warnings. Detached admission returns this same receipt after launch, without asserting completion or acknowledging collection.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -23,10 +23,10 @@
     "remote": {"type": "object", "additionalProperties": false, "description": "Frozen SSH provenance; use the local id for commands. The cross-host reference is agentctl://<origin_host_id>/<execution_id>.", "required": ["host", "ssh_destination", "execution_id", "origin_host_id"], "properties": {"host": {"type": "string", "minLength": 1, "maxLength": 256}, "ssh_destination": {"type": "string", "minLength": 1, "maxLength": 128}, "execution_id": {"$ref": "execution.schema.json#/properties/id"}, "origin_host_id": {"$ref": "execution.schema.json#/properties/origin_host_id"}}},
     "transport": {"type": "object", "additionalProperties": false, "required": ["host", "ssh_destination", "request_staged", "journal_written"], "properties": {"host": {"type": "string"}, "ssh_destination": {"type": "string"}, "request_staged": {"type": "boolean"}, "journal_written": {"const": false}, "remote_id": {"$ref":"execution.schema.json#/properties/id"}, "remote_origin_host_id": {"$ref":"execution.schema.json#/properties/origin_host_id"}, "remote_continues": {"$ref":"execution.schema.json#/properties/id"}, "remote_reused": {"type":"boolean"}}},
 	"launch_status": {"enum": ["admitted", "launched", "queued", "handoff"], "description": "Detached admission is durable before worker creation. Handoff requires the host tool to launch the task."},
-    "cloud": {"type": "object", "additionalProperties": false, "description": "Resolved cloud target: cursor-cloud repo and branch, or codex-cloud/claude-cloud repo (when known), saved environment, the key that chose it, and the pool account. claude-cloud adds its handoff contract and run tag.", "properties": {"repo": {"type": "string"}, "branch": {"type": "string"}, "environment_id": {"type": "string"}, "environment_key": {"type": "string"}, "account": {"type": "string"}, "handoff_contract": {"enum": ["default", "none"]}, "run_tag": {"$ref": "execution.schema.json#/$defs/run_tag"}, "watch": {"$ref": "execution.schema.json#/$defs/cloud_watch"}}},
-    "handoff_contract": {"enum": ["default", "none"], "description": "claude-cloud plans: the resolved selector.settings.handoff_contract."},
+    "cloud": {"type": "object", "additionalProperties": false, "description": "Resolved cloud target: cursor-cloud repo and branch, or codex-cloud/claude-cloud repo (when known), saved environment, the key that chose it, and the pool account. codex-cloud and claude-cloud add their handoff contract. Only claude-cloud adds a run tag.", "properties": {"repo": {"type": "string"}, "branch": {"type": "string"}, "environment_id": {"type": "string"}, "environment_key": {"type": "string"}, "account": {"type": "string"}, "handoff_contract": {"enum": ["default", "none"]}, "run_tag": {"$ref": "execution.schema.json#/$defs/run_tag"}, "watch": {"$ref": "execution.schema.json#/$defs/cloud_watch"}}},
+    "handoff_contract": {"enum": ["default", "none"], "description": "codex-cloud and claude-cloud plans: the resolved selector.settings.handoff_contract."},
     "run_tag": {"$ref": "execution.schema.json#/$defs/run_tag"},
-    "handoff_footer": {"type": "string", "description": "claude-cloud plans with handoff_contract default: the exact footer appended to the prompt before launch."},
+    "handoff_footer": {"type": "string", "description": "codex-cloud and claude-cloud plans with handoff_contract default: the exact footer appended to the prompt before launch."},
     "cloud_receipt": {"$ref": "execution.schema.json#/properties/cloud_receipt"},
     "handoff": {
       "type": "object", "additionalProperties": false,
@@ -103,7 +103,7 @@
             "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$", "description": "Saved cloud environment ID: codex-cloud <owner>~asenvcfg_<hex>, or claude-cloud Anthropic-hosted env_<id> (ccpool_ and ccarenv_ IDs are refused). Required at launch unless configured."},
             "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for cursor-cloud; codex-cloud refuses it because the saved environment owns the ref, and claude-cloud refuses it because the session pushes its own claude/... branch."},
             "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$", "description": "codex-cloud or claude-cloud target repository that selects the saved environment."},
-            "handoff_contract": {"enum": ["default", "none"], "description": "claude-cloud git handoff footer: default or none."},
+            "handoff_contract": {"enum": ["default", "none"], "description": "First-turn codex-cloud or claude-cloud handoff footer, default or none."},
             "auto_compact_window": {
               "description": "Claude Code compaction window in tokens; other harnesses refuse it.",
               "type": "string",

@@ -136,6 +136,24 @@ func cloudPromptValid(prompt []byte) bool {
 	return utf8.Valid(prompt) && bytes.IndexByte(prompt, 0) < 0
 }
 
+const codexCloudHandoffFooter = "\n\n---\nagentctl handoff contract:\n" +
+	"Codex Cloud mounts .git read-only. Do not rely on git push or gh pr create.\n" +
+	"In your final assistant message, summarize changes, verification and test results, and any patch or diff guidance needed to apply the work. agentctl returns this message via result --content or --wait --content.\n"
+
+// Use the frozen contract for plan replay. Older Codex launches had no footer.
+func cloudHandoffFooter(harness string, cloud model.CloudTarget) string {
+	if cloud.HandoffContract != delegation.HandoffContractDefault {
+		return ""
+	}
+	switch harness {
+	case "codex-cloud":
+		return codexCloudHandoffFooter
+	case "claude-cloud":
+		return claudeCloudHandoffFooter(cloud.RunTag)
+	}
+	return ""
+}
+
 // codexCloudCollection describes the Codex Cloud receipt: `codex exec --cloud`
 // exits when the cloud turn ends, so the receipt arrives with the turn outcome
 // and the turn's last agent_message is the answer.
@@ -145,7 +163,7 @@ const legacyCodexCloudCollection = "submission receipt only; use provider task s
 
 // claudeCloudCollection describes the claude-cloud receipt: the launcher exits
 // once the cloud session exists, so COMPLETED proves the submission only.
-const claudeCloudCollection = model.CloudCollectionAsyncSession + ": the receipt proves the cloud session was created, not that its work finished; watch its claude/... pushes with agentctl await <id> --watch-remote"
+const claudeCloudCollection = model.CloudCollectionAsyncSession + ": the receipt proves the cloud session was created, not that its work finished; watch its claude/... pushes with agentctl await <id> --watch-remote --until done"
 
 // codexCloudExecPlan reports whether a codex-cloud plan or receipt belongs to
 // the Codex 0.175+ `exec --cloud` flow (which yields a thread ID, stores a

@@ -274,11 +274,10 @@ func TestClaudeCloudDelegateRefusals(t *testing.T) {
 	if code, out := f.invoke("PRIVATE PROMPT", "--plan"); code == 0 || !strings.Contains(out, "delegate_cloud_repository_unavailable") {
 		t.Errorf("no github origin: %d %s", code, out)
 	}
-	// handoff_contract belongs to claude-cloud only.
-	codex := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", "exit 3", false)
-	codex.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"handoff_contract":"none"}}`)
-	if code, out := codex.invoke("PRIVATE PROMPT", "--plan"); code == 0 || !strings.Contains(out, "delegate_handoff_contract_unavailable") {
-		t.Errorf("codex-cloud handoff: %d %s", code, out)
+	local := newDelegateFixture(t, "exit 3")
+	local.selectRequest(t, `{"family":"grok","settings":{"handoff_contract":"none"}}`)
+	if code, out := local.invoke("PRIVATE PROMPT", "--plan"); code == 0 || !strings.Contains(out, "delegate_handoff_contract_unavailable") {
+		t.Errorf("local handoff: %d %s", code, out)
 	}
 }
 
@@ -301,7 +300,7 @@ func TestClaudeCloudDelegateLaunchAndContinue(t *testing.T) {
 	if !strings.Contains(string(ran), "adapter launch --settings") {
 		t.Fatalf("ran %q", ran)
 	}
-	for _, want := range []string{`"agentctl","await"`, `"--watch-remote"`, `"agentctl","continue"`, `"--teleport","` + claudeSession + `"`} {
+	for _, want := range []string{`"agentctl","await"`, `"--watch-remote","--until","done"`, `"code":"claude_cloud_async_submission"`, `"agentctl","continue"`, `"--teleport","` + claudeSession + `"`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("next actions miss %s: %s", want, out)
 		}
@@ -318,13 +317,16 @@ func TestClaudeCloudDelegateLaunchAndContinue(t *testing.T) {
 		t.Fatalf("requested = %s", execution.Delegation.Requested)
 	}
 	first := execution.ID.String()
+	if code, text := f.invoke("PRIVATE PROMPT", "--wait", "--output", "text"); code != 0 || !strings.Contains(text, "collection=async_cloud_session") || !strings.Contains(text, "next agentctl await "+first+" --watch-remote --until done") {
+		t.Fatalf("compact submission %d %s", code, text)
+	}
 
 	code, plan := f.command(t, "next step", "continue", first, "--request-key", "turn-2", "--prompt-stdin", "--plan")
-	if code != 0 || !strings.Contains(plan, `"-p","--cloud","<native-session>","--output-format","json"`) || strings.Contains(plan, "next step") {
+	if code != 0 || !strings.Contains(plan, `"-p","--cloud","<native-session>","--output-format","json"`) || strings.Contains(plan, "next step") || !strings.Contains(plan, "async_cloud_session") || strings.Contains(plan, "handoff_footer") {
 		t.Fatalf("continue plan %d %s", code, plan)
 	}
 	code, out = f.command(t, "next step", "continue", first, "--request-key", "turn-2", "--prompt-stdin", "--wait")
-	if code != 0 || !strings.Contains(out, `"continues":"`+first+`"`) || !strings.Contains(out, `"session_id":"`+claudeSession+`"`) {
+	if code != 0 || !strings.Contains(out, `"continues":"`+first+`"`) || !strings.Contains(out, `"session_id":"`+claudeSession+`"`) || !strings.Contains(out, `"code":"claude_cloud_async_submission"`) {
 		t.Fatalf("continue %d %s", code, out)
 	}
 	ran, _ = os.ReadFile(f.ran)
@@ -335,7 +337,15 @@ func TestClaudeCloudDelegateLaunchAndContinue(t *testing.T) {
 	if prompt, _ := os.ReadFile(filepath.Join(f.root, "prompt-adapter")); string(prompt) != "next step" {
 		t.Fatalf("follow-up prompt = %q", prompt)
 	}
+	assertResultMatchesSchemaShape(t, out, "continue-result.schema.json")
 	followUp := f.execution(t, out)
+	code, text := f.command(t, "next step", "--output", "text", "continue", first, "--request-key", "turn-2", "--prompt-stdin", "--wait")
+	if code != 0 || !strings.Contains(text, "collection=async_cloud_session") || !strings.Contains(text, "agentctl await "+followUp.ID.String()+" --watch-remote --until done") || !strings.Contains(text, "claude_cloud_async_submission") {
+		t.Fatalf("compact replay %d %s", code, text)
+	}
+	if code, out := f.invoke("PRIVATE PROMPT"); code != 0 || strings.Contains(out, "claude_cloud_async_submission") {
+		t.Fatalf("unexpected warning without --wait: %d %s", code, out)
+	}
 	if followUp.CloudReceipt == nil || followUp.CloudReceipt.RunTag != tag || followUp.CloudReceipt.EnvironmentID != claudeEnvWidgets {
 		t.Fatalf("follow-up receipt = %+v", followUp.CloudReceipt)
 	}

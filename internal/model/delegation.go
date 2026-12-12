@@ -129,7 +129,7 @@ type CloudTarget struct {
 	EnvironmentID  string `json:"environment_id,omitempty"`
 	EnvironmentKey string `json:"environment_key,omitempty"`
 	Account        string `json:"account,omitempty"`
-	// HandoffContract is "default" or "none" for claude-cloud.
+	// HandoffContract is "default" or "none" for codex-cloud or claude-cloud.
 	HandoffContract string `json:"handoff_contract,omitempty"`
 	// RunTag is the 8-hex-character Agentctl-Run trailer value of a
 	// claude-cloud launch, derived from the profile and request key.

@@ -300,7 +300,8 @@ func (a *app) delegateRemote(ctx context.Context, renderer output.Renderer, c co
 	}
 	launch := a.remoteNativeCommand("agentctl", "delegate", "--output", "json", "--cwd", opts.cwd)
 	// mktemp creates a fresh 0700 directory; shared TMPDIR entries cannot
-	// redirect the request write. Only the remote request key provides replay.
+	// redirect the request write. Stage both file and inline JSON via stdin,
+	// never in the shell command. Only the remote request key provides replay.
 	stage, problem := sshStep(ctx, destination, `umask 077 && dir=$(mktemp -d "${TMPDIR:-/tmp}/agentctl-delegate.XXXXXXXXXX") && { cat > "$dir/request.json" && printf '%s\n' "$dir" || { rm -f -- "$dir/request.json"; rmdir -- "$dir"; exit 1; }; }`, requestBody)
 	if problem != nil {
 		return problem

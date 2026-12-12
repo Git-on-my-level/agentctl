@@ -819,8 +819,8 @@ provider. Structured Multica delegation remains unavailable.
 
 | Harness | Native authority | How to collect |
 | --- | --- | --- |
-| `codex-cloud` | `codex exec --cloud --env ID --skip-git-repo-check --json -m MODEL -` with the prompt on stdin (Codex 0.175 or later) | `--wait` returns the cloud thread ID and the turn's final answer after the cloud turn ends; `result --content` and `delegate --content` return the answer. Send a follow-up turn with `agentctl continue`, which runs `codex exec resume --cloud --skip-git-repo-check --json ID -` with the same account's launcher. Open the thread with `codex resume --cloud ID`. |
-| `claude-cloud` | `claude --settings '{"remote":{"defaultEnvironmentId":"env_..."}}' --model MODEL --cloud PROMPT` in a pseudo-terminal, from a checkout with a GitHub origin | The launch returns a `cloud_receipt` (`session_id`, `session_url`, `collection: "async_cloud_session"`) once the session exists; the remote work continues. Watch its pushes with `agentctl await <id> --watch-remote`, send a follow-up turn with `agentctl continue`, which runs `claude -p --cloud SESSION --output-format json PROMPT` without a terminal, and teleport the branch with `<launcher> --teleport SESSION`. See [Claude Cloud](#claude-cloud). |
+| `codex-cloud` | `codex exec --cloud --env ID --skip-git-repo-check --json -m MODEL -` with the prompt on stdin (Codex 0.175 or later) | `--wait` returns the cloud thread ID and the turn's final answer after the cloud turn ends; prefer `--detach` then `agentctl await <id> --content` for long turns. Send a follow-up turn with `agentctl continue`, which runs `codex exec resume --cloud --skip-git-repo-check --json ID -` with the same account's launcher. Open the thread with `codex resume --cloud ID`. |
+| `claude-cloud` | `claude --settings '{"remote":{"defaultEnvironmentId":"env_..."}}' --model MODEL --cloud PROMPT` in a pseudo-terminal, from a checkout with a GitHub origin | The launch returns a `cloud_receipt` (`session_id`, `session_url`, `collection: "async_cloud_session"`) once the session exists; the remote work continues. Watch its pushes with `agentctl await <id> --watch-remote --until done`, send a follow-up turn with `agentctl continue`, which runs `claude -p --cloud SESSION --output-format json PROMPT` without a terminal, and teleport the branch with `<launcher> --teleport SESSION`. See [Claude Cloud](#claude-cloud). |
 | `cursor-cloud` | Host-native `CloudAgent` tool | Both plan and execution requests return `launch_status: "handoff"` with the model, GitHub `owner/repo`, branch and prompt source. Invoke `CloudAgent` from the calling host using the original prompt. |
 
 Codex 0.175 removed `codex cloud exec`, `status`, `diff` and `apply`.
@@ -829,9 +829,18 @@ JSONL until the cloud turn ends. A saved environment ID has the form
 `<owner>~asenvcfg_<hex>`. The legacy `ccarenv_` IDs that a running cloud
 task prints are runtime IDs, and `thread/start` rejects them with gRPC
 code 3 (`INVALID_ARGUMENT`). The saved environment pins its repository
-and ref, and the CLI has no branch option. `codex-cloud` therefore reads
-no local Git metadata and refuses `selector.settings.branch` with
+and ref. `codex exec --cloud` has no `--branch` and refuses reasoning-effort
+and speed overrides. Omit `selector.settings.effort`, `selector.settings.speed`
+and `selector.settings.branch`. A branch override fails with
 `delegate_cloud_branch_unavailable`. A `ccarenv_` ID fails at launch with `cloud_runtime_environment`; a stored one still loads, so `config set-profile --replace` can fix it.
+
+Codex Cloud mounts `.git` read-only. The default first-turn footer discourages
+relying on `git push` or `gh pr create` and requests a concise summary, test
+results and any patch guidance in the final assistant message. Read it with
+`agentctl result <id> --content` or `--wait --content`. Set
+`selector.settings.handoff_contract` to `none` for unchanged prompt bytes.
+`--plan` shows `handoff_contract` and, for `default`, the exact `handoff_footer`.
+Follow-ups never append this footer.
 
 Codex Cloud plans show prompt-free argv, launch environment and the
 resolved `cloud` target (`repo`, `environment_id`, `environment_key`,
@@ -902,7 +911,11 @@ see [Cloud login readiness](#cloud-login-readiness)),
 `cloud_receipt_missing`. Terminal text is never stored: it can echo the
 prompt.
 
-The execution's `completed` state proves submission only. The receipt
+The execution's `completed` state proves submission only. Both `delegate --wait`
+and `continue --wait` can return quickly with exit 0 and the non-fatal
+`claude_cloud_async_submission` warning. Run
+`agentctl await <id> --watch-remote --until done` to check remote progress.
+The receipt
 says so with `collection: "async_cloud_session"`, and carries the
 environment, repository, account, `run_tag` and the launch-time `watch`
 baseline. `result --content` and `delegate --content` are unavailable
@@ -931,8 +944,9 @@ whose message holds a summary and test results and the trailers
 `run_tag` is the first 8 hex characters of
 `sha256("claude-cloud:" + profile + ":" + request_key)`, so a plan and its
 launch agree. `selector.settings.handoff_contract: "none"` launches the
-prompt as given; other harnesses refuse the setting
-(`delegate_handoff_contract_unavailable`). Follow-up turns get no footer.
+prompt as given. Only Claude Cloud and Codex Cloud accept this setting.
+Other harnesses return `delegate_handoff_contract_unavailable`. Follow-up turns
+get no footer.
 
 #### Watching pushes
 

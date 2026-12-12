@@ -520,3 +520,21 @@ func TestPoolLaunchScanUsesCompletionTimeAndKeepsOldRunningWork(t *testing.T) {
 		t.Fatalf("launches=%v", counts)
 	}
 }
+
+func TestPoolModelConflictNamesOnlyConfiguredModels(t *testing.T) {
+	f := newPoolFixture(t, map[string]any{"model": "model-z"}, map[string]any{"model": "model-a"})
+	f.selectRequest(t, `{"pool":"work","model":"private-model"}`)
+	code, out := f.invoke("task", "--plan")
+	if code != 2 || strings.Contains(out, "private-model") {
+		t.Fatalf("pool conflict %d %s", code, out)
+	}
+	issue := decodeDelegateDiagnostic(t, out)
+	if issue.Details["violation"] != "pool_conflict" || fmt.Sprint(issue.Details["configured_models"]) != "[model-a model-z]" || !strings.Contains(issue.Message, "model-a, model-z") || !strings.Contains(issue.Message, "Omit selector.model") || !strings.Contains(issue.Message, "choose a pool configured") {
+		t.Fatalf("missing pool guidance: %s", out)
+	}
+	f.selectRequest(t, `{"pool":"work","model":"private-model","host":"remote"}`)
+	if code, out := f.invoke("task", "--plan"); code != 2 || strings.Contains(out, "configured_models") || !strings.Contains(out, "Omit selector.model") {
+		t.Fatalf("remote conflict must not guess local settings: %d %s", code, out)
+	}
+	assertDelegateNoExecutionSideEffects(t, f.delegateFixture)
+}
