@@ -1541,3 +1541,64 @@ func TestSSHDelegateRejectsCloudRoutesBeforeSubmission(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteInlineRequestStagedAcrossPlanLaunchAndReplay(t *testing.T) {
+	f := newRemoteFixture(t)
+	const body = `{"schema_version":1,"request_key":"inline ' $(false) key","selector":{"pool":"implement","host":"remote"}}`
+	args := []string{"delegate", "--cwd", f.root, "--request-json", body, "--prompt-stdin"}
+	code, out := f.command("private task", append(args, "--plan")...)
+	if code != 0 || !strings.Contains(out, `"request_staged":true`) || string(mustRead(t, f.stagedRequest(t))) != body {
+		t.Fatalf("plan %d %s", code, out)
+	}
+	code, out = f.command("private task", args...)
+	if code != 0 {
+		t.Fatal(out)
+	}
+	id := remoteLocalID(t, out)
+	code, out = f.command("private task", args...)
+	if code != 0 || remoteLocalID(t, out) != id || !strings.Contains(out, `"reused":true`) {
+		t.Fatalf("replay %d %s", code, out)
+	}
+	argv := string(mustRead(t, filepath.Join(f.root, "ssh-argv")))
+	if strings.Contains(argv, "request-json") || strings.Contains(argv, "request_key") || strings.Contains(argv, "$(false)") || strings.Contains(argv, "private task") || !strings.Contains(argv, "--ssh-check-route") || !strings.Contains(argv, "--request-file") {
+		t.Fatalf("unexpected SSH commands: %s", argv)
+	}
+	staged, err := filepath.Glob(filepath.Join(f.root, "agentctl-delegate.*", "request.json"))
+	if err != nil || len(staged) != 3 {
+		t.Fatalf("staged requests: %v %v", staged, err)
+	}
+	for _, path := range staged {
+		if string(mustRead(t, path)) != body {
+			t.Fatalf("request changed: %s", path)
+		}
+	}
+}
+
+func TestRemoteCodexPlanReplaysReportedHandoffOffline(t *testing.T) {
+	for _, contract := range []string{"default", "none", ""} {
+		t.Run("contract-"+contract, func(t *testing.T) {
+			f := newRemoteFixture(t)
+			f.selectRequest(t, `{"host":"remote","harness":"codex-cloud","model":"remote-only-model"}`)
+			var doc struct{ Result map[string]any }
+			if err := json.Unmarshal(mustRead(t, filepath.Join(f.root, "receipt")), &doc); err != nil {
+				t.Fatal(err)
+			}
+			doc.Result["resolved"].(map[string]any)["harness"] = "codex-cloud"
+			if contract != "" {
+				doc.Result["handoff_contract"] = contract
+			}
+			f.writeJSON(t, "receipt", doc.Result)
+			if code, out := f.invoke("task"); code != 0 {
+				t.Fatal(out)
+			}
+			t.Setenv("AGENTCTL_SSH", filepath.Join(f.root, "missing-ssh"))
+			code, plan := f.invoke("task", "--plan")
+			if code != 0 || !strings.Contains(plan, `"reused":true`) || strings.Contains(plan, "handoff_footer") != (contract == "default") || strings.Contains(plan, "handoff_contract") != (contract != "") {
+				t.Fatalf("replay %d %s", code, plan)
+			}
+			if contract != "" && (!strings.Contains(plan, `"handoff_contract":"`+contract+`"`) || !strings.Contains(plan, codexCloudCollection)) {
+				t.Fatalf("missing reported contract: %s", plan)
+			}
+		})
+	}
+}

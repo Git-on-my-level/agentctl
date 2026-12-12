@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,6 +36,7 @@ type delegateOptions struct {
 	recoveryLaunched                        *bool
 	continuationMode                        string
 	requestFile, promptFile, cwd, authority string
+	requestJSON                             string
 	promptStdin, plan, wait, contentOnly    bool
 	detach                                  bool
 	sshForwarded, sshRequiresContent        bool
@@ -71,7 +73,7 @@ func parseDelegate(args []string) (delegateOptions, *output.Error) {
 			opts.contentOnly = true
 		case "--prompt-stdin":
 			opts.promptStdin = true
-		case "--request-file", "--prompt-file", "--cwd", "--authority", "--timeout", "--label", "--anx-card", "--require-result-source", "--min-result-bytes":
+		case "--request-file", "--request-json", "--prompt-file", "--cwd", "--authority", "--timeout", "--label", "--anx-card", "--require-result-source", "--min-result-bytes":
 			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
 				return opts, delegateError(output.CodeUsage, "delegate_missing_flag_value", "delegate flag requires a nonempty value").WithDetail("flag", flag)
 			}
@@ -80,6 +82,8 @@ func parseDelegate(args []string) (delegateOptions, *output.Error) {
 			switch flag {
 			case "--request-file":
 				opts.requestFile = value
+			case "--request-json":
+				opts.requestJSON = value
 			case "--prompt-file":
 				opts.promptFile = value
 			case "--cwd":
@@ -121,8 +125,8 @@ func parseDelegate(args []string) (delegateOptions, *output.Error) {
 			return opts, delegateError(output.CodeUsage, "delegate_unknown_flag", "unknown delegate flag").WithDetail("flag", flag)
 		}
 	}
-	if opts.requestFile == "" || boolCount(opts.promptFile != "", opts.promptStdin) != 1 {
-		return opts, delegateError(output.CodeUsage, "delegate_input_required", "delegate requires --request-file and exactly one of --prompt-file or --prompt-stdin")
+	if boolCount(opts.requestFile != "", opts.requestJSON != "") != 1 || boolCount(opts.promptFile != "", opts.promptStdin) != 1 {
+		return opts, delegateError(output.CodeUsage, "delegate_input_required", "delegate requires exactly one of --request-file or --request-json and exactly one of --prompt-file or --prompt-stdin")
 	}
 	if (opts.sshRequiresContent || opts.sshCheckRoute) && !opts.sshForwarded || opts.sshCheckRoute && !opts.plan {
 		return opts, delegateError(output.CodeUsage, "delegate_invalid_transport", "SSH routing checks require forwarded delegation; route-only checks require --plan")
@@ -148,33 +152,45 @@ func delegateError(code output.Code, diagnostic, message string) *output.Error {
 }
 
 func readDelegateRequest(path string) (delegation.Request, *output.Error) {
-	r, _, problem := readDelegateRequestBody(path, nil)
+	r, _, problem := readDelegateRequestBody(delegateOptions{requestFile: path}, nil)
 	return r, problem
 }
 
-func readDelegateRequestBody(path string, repairArgv []string) (delegation.Request, []byte, *output.Error) {
+func readDelegateRequestBody(opts delegateOptions, repairArgv []string) (delegation.Request, []byte, *output.Error) {
+	body := []byte(opts.requestJSON)
+	if opts.requestFile != "" {
+		var problem *output.Error
+		body, problem = readDelegateRequestFile(opts.requestFile)
+		if problem != nil {
+			return delegation.Request{}, nil, problem
+		}
+	}
+	request, err := delegation.DecodeRequest(body)
+	if err != nil {
+		return request, body, mapDelegationError(err, repairArgv)
+	}
+	return request, body, nil
+}
+
+func readDelegateRequestFile(path string) ([]byte, *output.Error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > delegation.MaxRequestBytes {
-		return delegation.Request{}, nil, delegateError(output.CodeUsage, "delegate_request_file", "request must be an existing regular non-symlink file of at most 64 KiB")
+		return nil, delegateError(output.CodeUsage, "delegate_request_file", "request must be an existing regular non-symlink file of at most 64 KiB. For inline JSON use --request-json '...' instead of <(...)")
 	}
 	f, err := openRegularNoFollow(path)
 	if err != nil {
-		return delegation.Request{}, nil, delegateError(output.CodeUsage, "delegate_request_file", "cannot read request file")
+		return nil, delegateError(output.CodeUsage, "delegate_request_file", "cannot read request file")
 	}
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil || !os.SameFile(info, opened) {
-		return delegation.Request{}, nil, delegateError(output.CodeConflict, "delegate_request_changed", "request file changed while opening")
+		return nil, delegateError(output.CodeConflict, "delegate_request_changed", "request file changed while opening")
 	}
 	body, err := io.ReadAll(io.LimitReader(f, delegation.MaxRequestBytes+1))
 	if err != nil {
-		return delegation.Request{}, nil, delegateError(output.CodeUsage, "delegate_request_file", "cannot read request file")
+		return nil, delegateError(output.CodeUsage, "delegate_request_file", "cannot read request file")
 	}
-	request, err := delegation.DecodeRequest(body)
-	if err != nil {
-		return request, nil, mapDelegationError(err, repairArgv)
-	}
-	return request, body, nil
+	return body, nil
 }
 
 func mapDelegationError(err error, repairArgv []string) *output.Error {
@@ -228,14 +244,24 @@ func mapDelegationError(err error, repairArgv []string) *output.Error {
 	return delegateError(output.CodeUsage, "delegate_invalid_request", "invalid structured delegation request")
 }
 
-// delegatedFieldRepairAction turns a field that belongs on the delegate command
-// line into a copyable argv. The request file itself is never rewritten, so the
-// action states that the field must be removed before rerunning.
-// delegateRepairArgv is the caller's full invocation: global scope options,
-// then the delegate subcommand and its own arguments.
+// Preserve invocation scope, but never echo unvalidated inline request fields
+// (including misplaced labels or prompt text) in a diagnostic.
 func delegateRepairArgv(c common, args []string) []string {
 	argv := append([]string{"agentctl"}, commonScopeArgv(c)...)
-	return append(append(argv, "delegate"), args...)
+	argv = append(argv, "delegate")
+	for i := 0; i < len(args); i++ {
+		flag := args[i]
+		argv = append(argv, flag)
+		if commandFlagTakesValue("delegate", flag) {
+			i++
+			if flag == "--request-json" {
+				argv = append(argv, "<corrected-request-json>")
+			} else {
+				argv = append(argv, args[i])
+			}
+		}
+	}
+	return argv
 }
 
 func delegatedFieldRepairAction(issue *delegation.Error, invocation []string) (output.NextAction, bool) {
@@ -252,7 +278,11 @@ func delegatedFieldRepairAction(issue *delegation.Error, invocation []string) (o
 		placeholder = issue.RepairFlagValue
 		argv = append(argv, placeholder)
 	}
-	preconditions := []string{"remove " + issue.FieldPath + " from the request file; " + issue.RepairFlag + " belongs on the delegate command line"}
+	source := "the request file"
+	if slices.Contains(invocation, "<corrected-request-json>") {
+		source = "the inline request and replace <corrected-request-json> with the corrected JSON"
+	}
+	preconditions := []string{"remove " + issue.FieldPath + " from " + source + "; " + issue.RepairFlag + " belongs on the delegate command line"}
 	if placeholder != "" {
 		preconditions = append(preconditions, "replace "+placeholder+" with each value you removed; repeat "+issue.RepairFlag+" once per value")
 	}
@@ -350,8 +380,11 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	if c.contextFile != "" {
 		return delegateError(output.CodeCapabilityUnavailable, "delegate_context_unpinned", "structured delegation does not yet pin external context handles; supply bounded task context in the prompt")
 	}
-	request, requestBody, problem := readDelegateRequestBody(opts.requestFile, delegateRepairArgv(c, args))
+	request, requestBody, problem := readDelegateRequestBody(opts, delegateRepairArgv(c, args))
 	if problem != nil {
+		if problem.Details["violation"] == "pool_conflict" && problem.Details["field_path"] == "$.selector.model" {
+			a.describePoolModels(c, requestBody, problem)
+		}
 		return problem
 	}
 	cwd, err := filepath.Abs(opts.cwd)
@@ -461,6 +494,11 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		selector.Harness = canonical
 	}
 	selector.Pool = strings.ToLower(strings.TrimSpace(selector.Pool))
+	if settings := selector.Settings; settings != nil {
+		if issue := launchrecipe.CloudSettingsProblem(selector.Harness, settings.Speed, settings.Effort); issue != nil {
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_recipe_unavailable", issue.Error()).WithDetail("recipe_diagnostic", issue.Code))
+		}
+	}
 	cloudRequest, problem := resolveCloudEnvironmentRequest(cwd, request.Selector.Settings)
 	if problem != nil {
 		return recoverAdmission(problem)
@@ -536,8 +574,8 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		if request.Selector.Settings.Repo != "" && !launchrecipe.SupportsCloudEnvironment(selected.Harness) {
 			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_repo_unavailable", "selector.settings.repo picks a codex-cloud or claude-cloud saved environment; other harnesses refuse it").WithDetail("resolved_harness", selected.Harness))
 		}
-		if request.Selector.Settings.HandoffContract != "" && selected.Harness != "claude-cloud" {
-			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_handoff_contract_unavailable", "selector.settings.handoff_contract sets the claude-cloud git handoff footer; other harnesses refuse it").WithDetail("resolved_harness", selected.Harness))
+		if request.Selector.Settings.HandoffContract != "" && !launchrecipe.SupportsCloudEnvironment(selected.Harness) {
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_handoff_contract_unavailable", "selector.settings.handoff_contract requires codex-cloud or claude-cloud").WithDetail("resolved_harness", selected.Harness))
 		}
 	}
 	executable, problem := delegateExecutable(profile, selected.Harness)
@@ -578,7 +616,7 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 			if selected.Harness == "claude-cloud" {
 				return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_branch_unavailable", "claude-cloud starts from the checkout's GitHub repository and pushes its own claude/... branch; omit selector.settings.branch"))
 			}
-			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_branch_unavailable", "codex-cloud starts from the saved environment's repository and ref; omit selector.settings.branch or choose another environment"))
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_branch_unavailable", "codex exec --cloud has no --branch option. Omit selector.settings.branch or choose a saved environment with the desired repository and ref"))
 		}
 		if selected.Harness == "claude-cloud" {
 			// claude --cloud clones the checkout's GitHub origin: refuse a
@@ -592,13 +630,21 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 				return recoverAdmission(problem)
 			}
 			cloud.Repo = repo
-			cloud.HandoffContract = claudeCloudHandoffContract(request.Selector.Settings)
 			cloud.RunTag = claudeCloudRunTag(profileName, request.RequestKey)
-			if cloud.HandoffContract == delegation.HandoffContractDefault {
-				// The footer joins the prompt before launch; --plan shows it.
-				footed := *prompt
-				footed.Bytes = append(append([]byte(nil), prompt.Bytes...), claudeCloudHandoffFooter(cloud.RunTag)...)
-				prompt = &footed
+		}
+		if cloudCLI {
+			cloud.HandoffContract = delegation.HandoffContractDefault
+			if settings := selector.Settings; settings != nil && settings.HandoffContract != "" {
+				cloud.HandoffContract = settings.HandoffContract
+			}
+			if footer := cloudHandoffFooter(selected.Harness, *cloud); footer != "" {
+				// Replay keys use the caller's prompt. The detached worker verifies
+				// the exact payload it receives, including the first-turn footer.
+				if len(prompt.Bytes)+len(footer) > maxPromptBytes {
+					return recoverAdmission(delegateError(output.CodeUsage, "delegate_cloud_prompt_too_large", "prompt with handoff footer exceeds 8 MiB. Shorten the prompt or set selector.settings.handoff_contract to none").WithDetail("max_bytes", maxPromptBytes))
+				}
+				prompt.Bytes = append(prompt.Bytes, footer...)
+				prompt.Digest = sha256Digest(prompt.Bytes)
 			}
 		}
 		// The saved Codex Cloud environment owns its repository and ref, so only
@@ -862,18 +908,24 @@ func writeDelegatePlan(renderer output.Renderer, binding model.DelegationBinding
 		receipt = replay[0].CloudReceipt
 	}
 	actions := cloudActions(&binding, receipt, reusedID)
+	var handoff model.CloudTarget
 	if binding.NativePlan != nil && binding.NativePlan.Cloud != nil {
-		result["cloud"] = binding.NativePlan.Cloud
+		handoff = *binding.NativePlan.Cloud
+		result["cloud"] = handoff
+	} else if binding.RemotePlan != nil {
+		handoff.HandoffContract = binding.RemotePlan.HandoffContract
+	}
+	if handoff.HandoffContract != "" {
+		result["handoff_contract"] = handoff.HandoffContract
+	}
+	if handoff.RunTag != "" {
+		result["run_tag"] = handoff.RunTag
+	}
+	if footer := cloudHandoffFooter(binding.Resolved.Harness, handoff); footer != "" {
+		result["handoff_footer"] = footer
 	}
 	if binding.Resolved.Harness == "claude-cloud" {
 		result["lifecycle"].(map[string]any)["collection"] = claudeCloudCollection
-		if cloud := binding.NativePlan; cloud != nil && cloud.Cloud != nil {
-			result["handoff_contract"] = cloud.Cloud.HandoffContract
-			result["run_tag"] = cloud.Cloud.RunTag
-			if cloud.Cloud.HandoffContract == delegation.HandoffContractDefault {
-				result["handoff_footer"] = claudeCloudHandoffFooter(cloud.Cloud.RunTag)
-			}
-		}
 	} else if launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
 		if codexCloudExecPlan(binding, receipt) {
 			result["lifecycle"].(map[string]any)["collection"] = codexCloudCollection
@@ -1134,10 +1186,19 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 		}
 		actions := []output.NextAction{{Label: "Retrieve final answer", Argv: []string{"agentctl", "result", execution.ID.String()}, Mutates: true, SideEffectClass: output.LocalOperationalWrite}}
 		if cloudCLI {
+			// An SSH caller freezes this receipt for offline same-key plans.
+			// Never infer a contract from the caller's current binary version.
+			if plan := binding.NativePlan; execution.Adapter == "codex-cloud" && binding.Continuation == nil && plan != nil && plan.Cloud != nil && plan.Cloud.HandoffContract != "" {
+				result["handoff_contract"] = plan.Cloud.HandoffContract
+			}
 			if execution.CloudReceipt != nil {
 				result["cloud_receipt"] = execution.CloudReceipt
 			}
 			actions = cloudActions(binding, execution.CloudReceipt, execution.ID.String())
+			if execution.Adapter == "claude-cloud" && binding.NativePlan != nil && c.journalPath != "" {
+				// The first Claude action watches the local receipt's journal.
+				actions[0].Argv = append(actions[0].Argv, "--journal", absoluteJournalPath(c.journalPath))
+			}
 			if execution.State == model.StateCompleted && execution.CloudReceipt != nil && adapter.IsCodexCloudThreadID(execution.CloudReceipt.SessionID) {
 				actions = append([]output.NextAction{{Label: "Retrieve the cloud turn's final answer", Argv: []string{"agentctl", "result", execution.ID.String(), "--content"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}}}, actions...)
 			}
@@ -1162,6 +1223,12 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 		}
 		fields := []output.Field{{Name: "state", Value: execution.State}, {Name: "harness", Value: binding.Resolved.Harness}, {Name: "model", Value: binding.Resolved.Model}, {Name: "host", Value: binding.Resolved.Host}, {Name: "reused", Value: reused}}
 		if execution.CloudReceipt != nil {
+			if collection := execution.CloudReceipt.Collection; collection != "" {
+				fields = append(fields, output.Field{Name: "collection", Value: collection})
+			}
+			if opts.wait && execution.Adapter == "claude-cloud" {
+				renderer = renderer.WithWarnings(claudeCloudSubmissionWarning(binding, execution.ID.String(), absoluteJournalPath(c.journalPath)))
+			}
 			fields = append(fields, output.Field{Name: "session_id", Value: execution.CloudReceipt.SessionID})
 			if execution.CloudReceipt.SessionURL != "" {
 				fields = append(fields, output.Field{Name: "session_url", Value: execution.CloudReceipt.SessionURL})

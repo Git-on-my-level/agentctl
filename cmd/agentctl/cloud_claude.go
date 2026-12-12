@@ -3,9 +3,9 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"path/filepath"
 	"strings"
 
-	"github.com/Git-on-my-level/agentctl/internal/delegation"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
 )
@@ -17,15 +17,6 @@ import (
 func claudeCloudRunTag(profile, requestKey string) string {
 	sum := sha256.Sum256([]byte("claude-cloud:" + profile + ":" + strings.TrimSpace(requestKey)))
 	return hex.EncodeToString(sum[:])[:8]
-}
-
-// claudeCloudHandoffContract resolves selector.settings.handoff_contract:
-// the default contract unless the caller opted out with "none".
-func claudeCloudHandoffContract(settings *delegation.Settings) string {
-	if settings != nil && settings.HandoffContract == delegation.HandoffContractNone {
-		return delegation.HandoffContractNone
-	}
-	return delegation.HandoffContractDefault
 }
 
 // claudeCloudHandoffFooter is the deterministic git handoff contract appended
@@ -70,6 +61,35 @@ func sameCloudRepo(checkout, requested string) bool {
 	return strings.EqualFold(name, requested)
 }
 
+// absoluteJournalPath resolves relative --journal flags before embedding them
+// in emitted await commands so the command still addresses the same journal
+// from another working directory.
+func absoluteJournalPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if resolved, err := filepath.Abs(path); err == nil {
+		return resolved
+	}
+	return path
+}
+
+// Remote watches require the execution ID and checkout on the launching host.
+func claudeCloudSubmissionWarning(binding *model.DelegationBinding, id, journal string) output.Warning {
+	where, scope := "", ""
+	if remote := binding.RemotePlan; remote != nil {
+		id = remote.ExecutionID.String()
+		where = " on " + remote.Host
+	} else if journal != "" {
+		scope = " --journal " + shellQuote(journal)
+	}
+	return output.Warning{
+		Code:    "claude_cloud_async_submission",
+		Message: "COMPLETED confirms submission only. Remote work may still be running. Check progress" + where + " with agentctl await " + id + " --watch-remote --until done" + scope,
+		Details: map[string]any{"collection": model.CloudCollectionAsyncSession},
+	}
+}
+
 // claudeCloudActions lists, in order: watch the session's pushes, send a
 // follow-up turn, and teleport the session's branch into a clean checkout.
 func claudeCloudActions(binding *model.DelegationBinding, receipt *model.CloudReceipt, executionID string) []output.NextAction {
@@ -82,7 +102,7 @@ func claudeCloudActions(binding *model.DelegationBinding, receipt *model.CloudRe
 	}
 	exe := binding.NativePlan.Recipe()[0]
 	return []output.NextAction{
-		{Label: "Watch the cloud session's claude/... pushes for liveness and completion", Argv: []string{"agentctl", "await", executionID, "--watch-remote"}, SideEffectClass: output.ReadOnly, Preconditions: []string{"read-only git ls-remote against the checkout's origin"}},
+		{Label: "Watch the cloud session's claude/... pushes for liveness and completion", Argv: []string{"agentctl", "await", executionID, "--watch-remote", "--until", "done"}, SideEffectClass: output.ReadOnly, Preconditions: []string{"read-only git ls-remote against the checkout's origin"}},
 		{Label: "Send a follow-up turn to the same cloud session", Argv: []string{"agentctl", "continue", executionID, "--request-key", "<key>", "--prompt-file", "<path>"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"choose a new request key for this turn"}},
 		{Label: "Teleport the cloud session's branch into the local checkout", Argv: []string{exe, "--teleport", session}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"clean local checkout of the session's repository", "interactive terminal"}},
 	}

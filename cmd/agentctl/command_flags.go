@@ -11,7 +11,7 @@ var commandValueFlags = map[string]map[string]bool{
 	"run": flagSet("--execution-id", "--label", "--anx-card", "--task-contract", "--adapter",
 		"--timeout", "--prompt-file", "--prompt-delivery", "--cwd", "--idempotency-key",
 		"--issue", "--run"),
-	"delegate": flagSet("--request-file", "--prompt-file", "--cwd", "--authority", "--timeout",
+	"delegate": flagSet("--request-file", "--request-json", "--prompt-file", "--cwd", "--authority", "--timeout",
 		"--label", "--anx-card", "--require-result-source", "--min-result-bytes"),
 	"continue": flagSet("--mode", "--request-key", "--prompt-file", "--timeout", "--label",
 		"--require-result-source", "--min-result-bytes"),

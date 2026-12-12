@@ -2637,6 +2637,7 @@ func TestInlineHelpIgnoresFlagValuesNamedHelp(t *testing.T) {
 		t.Fatalf("--help as a --request-file value was treated as help topic %q", topic)
 	}
 	for _, argv := range [][]string{
+		{"delegate", "--request-json", "--help", "--prompt-stdin"},
 		{"context", "--bundle", "bundle", "--query", "--help"},
 		{"knowledge", "compile", "--source", "--help"},
 		{"context", "-query", "--help"},
@@ -2652,7 +2653,7 @@ func TestInlineHelpIgnoresFlagValuesNamedHelp(t *testing.T) {
 }
 
 func TestHelpRequestAndSelectorMapToDelegate(t *testing.T) {
-	for _, topic := range []string{"request", "selector", "request file"} {
+	for _, topic := range []string{"request", "selector", "request file", "request-json"} {
 		t.Run(topic, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			a := testApp(&stdout, &stderr)

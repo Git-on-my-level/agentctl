@@ -231,6 +231,7 @@ func TestDelegateTopLevelFlagFieldDiagnosticNamesFlag(t *testing.T) {
 		{"detach", `true`, "--detach"},
 		{"wait", `true`, "--wait"},
 		{"request_file", `"r.json"`, "--request-file"},
+		{"request_json", `"{}"`, "--request-json"},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			f := newDelegateFixture(t, delegateSuccessScript)
@@ -265,4 +266,74 @@ func hasArgvRepair(actions []output.NextAction) bool {
 		}
 	}
 	return false
+}
+
+func TestDelegateInlineRequestValidationAndRepair(t *testing.T) {
+	f := newDelegateFixture(t, delegateSuccessScript)
+	for _, args := range [][]string{
+		{"--prompt-stdin"},
+		{"--request-json", "{}", "--request-file", f.request, "--prompt-stdin"},
+		{"--request-json", "{}", "--request-json", "{}", "--prompt-stdin"},
+		{"--request-json", "{}"},
+		{"--request-json", "{}", "--prompt-stdin", "--prompt-file", "task.md"},
+	} {
+		if _, err := parseDelegate(args); err == nil || err.Code != output.CodeUsage {
+			t.Errorf("accepted %v: %v", args, err)
+		}
+	}
+	for _, tc := range []struct{ body, violation string }{
+		{strings.Repeat("x", delegation.MaxRequestBytes+1), "size_limit"},
+		{`{"schema_version":1,"request_key":"private","selector":{"family":"grok"},"prompt":"private"}`, "unknown_field"},
+		{`{"schema_version":1,"request_key":"private","selector":{"family":"grok"},"labels":["private"]}`, "unknown_field"},
+	} {
+		code, out := f.command(t, "private prompt", "delegate", "--request-json", tc.body, "--prompt-stdin", "--plan")
+		if code != 2 || strings.Contains(out, "private") || len(out) > 4096 {
+			t.Fatalf("invalid request exit %d: %.500s", code, out)
+		}
+		issue := decodeDelegateDiagnostic(t, out)
+		if issue.Details["violation"] != tc.violation {
+			t.Fatalf("wrong violation: %s", out)
+		}
+		if issue.Details["field_path"] == "$.labels" {
+			want := []string{"agentctl", "--config", f.config, "--journal", f.journal, "delegate", "--request-json", "<corrected-request-json>", "--prompt-stdin", "--plan", "--label", "<label>"}
+			if len(issue.NextActions) != 1 || !reflect.DeepEqual(issue.NextActions[0].Argv, want) {
+				t.Fatalf("repair: %s", out)
+			}
+		}
+	}
+	if _, err := readDelegateRequest(f.root); err == nil || !strings.Contains(err.Message, "--request-json '...'") || !strings.Contains(err.Message, "<(...)") {
+		t.Fatalf("non-regular request: %v", err)
+	}
+	assertDelegateNoExecutionSideEffects(t, f)
+}
+
+func TestDelegateInlineRequestSharesPlanAndReplayWithFile(t *testing.T) {
+	f := newDelegateFixture(t, delegateSuccessScript)
+	body := string(mustRead(t, f.request))
+	inline := func(flag string) (int, string) {
+		return f.command(t, "same prompt", "delegate", "--cwd", f.root, "--request-json", body, "--prompt-stdin", flag)
+	}
+	body += strings.Repeat(" ", delegation.MaxRequestBytes-len(body))
+	code, plan := inline("--plan")
+	fileCode, filePlan := f.invoke("same prompt", "--plan")
+	// Probe timestamps vary. Compare the semantic request digest.
+	var preview struct {
+		Result struct {
+			Digest string `json:"request_sha256"`
+		} `json:"result"`
+	}
+	if code != 0 || fileCode != 0 || json.Unmarshal([]byte(plan), &preview) != nil || preview.Result.Digest == "" || !strings.Contains(filePlan, preview.Result.Digest) {
+		t.Fatalf("inline %d %s file %d %s", code, plan, fileCode, filePlan)
+	}
+	code, out := inline("--wait")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	code, replay := f.invoke("same prompt", "--wait")
+	if code != 0 || !strings.Contains(replay, `"reused":true`) || resultID(t, out) != resultID(t, replay) || f.launches(t) != 1 {
+		t.Fatalf("file replay %d %s", code, replay)
+	}
+	if code, out := f.invoke("changed prompt", "--wait"); code != 8 || f.launches(t) != 1 {
+		t.Fatalf("changed input exit %d %s", code, out)
+	}
 }

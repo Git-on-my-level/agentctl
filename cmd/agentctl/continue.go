@@ -667,6 +667,12 @@ func writeContinuePlan(renderer output.Renderer, source ids.ExecutionID, binding
 		"lifecycle": map[string]any{"owner": "foreground_process", "restart_durable": false, "turn": "new execution that supersedes the continued one once it completes", "session": sessionDescription,
 			"working_directory": "the continued execution's working directory", "collection": "--wait --content requires completed work and stored answer"},
 		"request_sha256": binding.RequestSHA256, "side_effect_class": output.ReadOnly, "reused": reusedID != ""}
+	switch binding.Resolved.Harness {
+	case "claude-cloud":
+		result["lifecycle"].(map[string]any)["collection"] = claudeCloudCollection
+	case "codex-cloud":
+		result["lifecycle"].(map[string]any)["collection"] = codexCloudCollection
+	}
 	if native != nil {
 		result["native"] = native
 		projectAdmissionPlan(result, native)

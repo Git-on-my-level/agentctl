@@ -194,6 +194,8 @@ func remoteResult(body []byte) (json.RawMessage, *output.Error) {
 }
 
 type remoteReceipt struct {
+	HandoffContract string `json:"handoff_contract"`
+
 	CloudReceipt  *model.CloudReceipt         `json:"cloud_receipt"`
 	RecoveryChain []ids.ExecutionID           `json:"recovery_chain"`
 	Admission     *model.ProviderAdmission    `json:"admission"`
@@ -300,7 +302,8 @@ func (a *app) delegateRemote(ctx context.Context, renderer output.Renderer, c co
 	}
 	launch := a.remoteNativeCommand("agentctl", "delegate", "--output", "json", "--cwd", opts.cwd)
 	// mktemp creates a fresh 0700 directory; shared TMPDIR entries cannot
-	// redirect the request write. Only the remote request key provides replay.
+	// redirect the request write. Stage both file and inline JSON via stdin,
+	// never in the shell command. Only the remote request key provides replay.
 	stage, problem := sshStep(ctx, destination, `umask 077 && dir=$(mktemp -d "${TMPDIR:-/tmp}/agentctl-delegate.XXXXXXXXXX") && { cat > "$dir/request.json" && printf '%s\n' "$dir" || { rm -f -- "$dir/request.json"; rmdir -- "$dir"; exit 1; }; }`, requestBody)
 	if problem != nil {
 		return problem
@@ -421,6 +424,7 @@ func (a *app) recordRemote(ctx context.Context, renderer output.Renderer, c comm
 	resolved := receipt.Resolved
 	resolved.Host = host
 	binding := &model.DelegationBinding{RemotePlan: &model.DelegationRemotePlan{Host: host, SSHDestination: destination, ExecutionID: receipt.ID, OriginHostID: receipt.OriginHostID}, RequestSHA256: mutation.InputDigest, ConfigurationSHA256: receipt.Provenance.ConfigurationSHA256, Requested: requested, RequestKey: key, Resolved: resolved, Defaulted: append([]string{}, receipt.Provenance.Defaulted...), Capacity: receipt.Capacity, Continuation: receipt.Continuation}
+	binding.RemotePlan.HandoffContract = receipt.HandoffContract
 	if err := binding.Validate(); err != nil {
 		return body.problem(delegateError(output.CodeRemoteFailure, "delegate_remote_receipt_invalid", "remote resolution binding is invalid"))
 	}

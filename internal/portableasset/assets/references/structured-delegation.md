@@ -8,7 +8,7 @@ Load this before constructing a `delegate` request, choosing a pool, or using a 
 
 Read `agentctl help delegate` before `run`. Translate the user's explicit constraints into a
 request; leave everything else absent. The selector must include at least
-`family` or `model`; an empty selector is refused during parsing with
+`family`, `model` or `pool`. An empty selector is refused during parsing with
 `delegate_invalid_request`, before resolution or launch. “grok” means `{"family":"grok"}`;
 “cursor grok 4.6” means `{"harness":"cursor","family":"grok","version":"4.6"}`.
 Other word orders produce the same constraints. Never guess a version or native
@@ -28,7 +28,9 @@ profile or pool restores the legacy limiting-window reset and 5% headroom below
 the freshness bounds, or an unreadable journal make the default policy fall back
 to `soonest_reset` with a warning. If every candidate is over its limit, the
 least-used account runs, with exhausted accounts last. Never combine a pool with
-harness, family, version, model, speed or effort. When the user named a model,
+harness, family, version, model, speed or effort. On a pool/model conflict,
+check `configured_models` and omit `selector.model` or pick a pool configured
+for the desired model. When the user named a model,
 name the model: if exactly one pool runs it, agentctl chooses the account by
 capacity and records `capacity.inferred_from`; warnings
 `capacity_pool_inference_ambiguous` or `capacity_pool_inference_conflict` mean
@@ -41,7 +43,14 @@ refused with a repair to `pool` or an exact model.
 {"schema_version":1,"request_key":"review-01","selector":{"family":"grok"}}
 ```
 
+Use exactly one of `--request-file` (regular non-symlink) or `--request-json`
+(inline, visible in argv). Both take strict JSON up to 64 KiB and share replay
+identity. Use inline JSON instead of `<(...)`. Never include secrets or task
+text. Supply the prompt separately via exactly one of `--prompt-file` or
+`--prompt-stdin`.
+
 ```bash
+agentctl delegate --request-json '{"schema_version":1,"request_key":"review-01","selector":{"family":"grok"}}' --prompt-stdin --plan < task.md
 agentctl delegate --request-file request.json --prompt-file task.md --plan
 agentctl delegate --request-file request.json --prompt-file task.md --wait
 ```
@@ -89,7 +98,16 @@ else the checkout's GitHub origin; `owner/repo`, bare name, or `default`),
 else `adapters.codex-cloud.environment`. A multi-account pool skips accounts
 without an environment for the repository before capacity chooses, and
 refuses an explicit environment that is not one account's. The environment
-pins repository and ref, so Codex Cloud refuses `selector.settings.branch`.
+pins repository and ref. Omit `selector.settings.branch`, `selector.settings.effort`
+and `selector.settings.speed` on Codex Cloud. The CLI refuses these overrides.
+
+**Codex Cloud blocks until the turn ends.** Prefer `--detach` then
+`agentctl await <id> --content`. Its read-only `.git` prevents ordinary pushes.
+The first-turn footer asks for a summary, tests and patch guidance in the final
+message. Set `selector.settings.handoff_contract` to `none` to opt out.
+`--plan` shows the contract and any footer. Neither cloud CLI adds a footer
+on `continue`.
+
 For Cursor, push the GitHub branch first and use `selector.settings.branch`
 to override it. Codex Cloud `delegate --wait` returns the cloud thread ID and
 the turn's final answer after the cloud turn ends; `--content` and
@@ -104,9 +122,11 @@ Deduplicate host calls by request key.
 `claude-cloud` runs from a checkout whose GitHub `origin` is the target (a
 different `selector.settings.repo` is refused) with an Anthropic-hosted
 `env_<id>` resolved like Codex Cloud's; `ccpool_`/`ccarenv_` IDs and
-`selector.settings.branch` are refused. Its completed execution is a
-submission receipt (`collection: "async_cloud_session"`), not finished
-work, and `--content` is unavailable. The prompt gets a git handoff footer
+`selector.settings.branch` are refused. **Claude Cloud returns a submission receipt quickly.** Both
+`delegate --wait` and `continue --wait` warn `claude_cloud_async_submission`.
+Exit 0 with `collection=async_cloud_session` confirms submission only.
+Run `agentctl await <id> --watch-remote --until done` to check remote work.
+`--content` is unavailable. The prompt gets a git handoff footer
 (push only to the session's `claude/...` branch, WIP commit within 3-5
 minutes and a final commit, tagged `Agentctl-Run: <run_tag>` and
 `Agentctl-Status: wip|done|blocked`) unless
