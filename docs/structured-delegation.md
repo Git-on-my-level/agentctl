@@ -647,7 +647,7 @@ adapter does not establish a Multica runtime or change Multica dispatch policy.
 
 Name the cloud harness or a configured pool. The
 [cloud adapters](adapters.md#codex-cloud-and-cursor-cloud)
-document the native cloud receipts and host handoff.
+document the native cloud receipts.
 
 **Codex Cloud waits for the turn.** Prefer `--detach` followed by
 `agentctl await <id> --content` for long turns. With `codex-cloud`,
@@ -661,13 +661,24 @@ overrides and the saved environment controls the ref. The default first-turn
 footer explains that `.git` is read-only and requests changes, verification
 results and patch guidance in the final message. `--plan` shows
 `handoff_contract` and the exact `handoff_footer` when enabled.
-Content flags on `cursor-cloud` and `claude-cloud` return `delegate_cloud_content_unavailable`.
+Content flags on `claude-cloud` return `delegate_cloud_content_unavailable`.
 
-A real `codex-cloud` or `claude-cloud` launch (never `--plan`) first asks
+**Cursor Cloud waits for the run.** `cursor-cloud` creates a Cursor Cloud
+agent through the Cloud Agents API on the checkout's GitHub `origin`, from
+`selector.settings.branch` or the current branch, and follows its run until
+it ends ([Cursor Cloud](adapters.md#cursor-cloud)). `--wait` returns the
+`cloud_receipt` (agent `session_id`, `session_url`, `run_id`, `run_status`,
+`branch`, `pr_url`) and `--content` the run's final reply. Prefer `--detach`
+then `agentctl await <id> --content`; `agentctl await <id> --watch-remote`
+reads the run's status, branch and PR from the API while it works.
+`agentctl continue` sends a follow-up run to the same agent on the same
+account, and `agentctl cancel` cancels the remote run.
+
+A real `codex-cloud`, `claude-cloud` or `cursor-cloud` launch (never `--plan`) first asks
 the chosen launcher whether its cloud login is signed in. A signed-out,
 expired or wrong-method login refuses the launch with exit 7
-(`authentication_required`, `diagnostic_code` `codex_cloud_auth_required`
-or `claude_cloud_auth_required`) before anything is journaled, without
+(`authentication_required`, `diagnostic_code` `codex_cloud_auth_required`,
+`claude_cloud_auth_required` or `cursor_cloud_auth_required`) before anything is journaled, without
 trying another pool account, and returns the launcher-scoped
 `refresh_command`, `refresh_argv`, `guardrail` and a next action for the
 account owner. A login expiring within 7 days launches with a
@@ -706,7 +717,7 @@ target repository that picks a saved environment; without it the GitHub
 names the environment directly. Both are launch settings: they are part of
 the request digest and the frozen launch plan but not of the journaled
 selector. Other harnesses refuse `selector.settings.repo`; `claude-cloud`
-requires it to name the checkout's own GitHub repository. A pool chooses among the cloud accounts with an environment for the
+and `cursor-cloud` require it to name the checkout's own GitHub repository. A pool chooses among the cloud accounts with an environment for the
 target repository, as described in
 [cloud delegation settings](configuration.md#cloud-delegation-settings).
 If nothing supplies an environment ID, preflight exits 2 with
@@ -714,8 +725,8 @@ If nothing supplies an environment ID, preflight exits 2 with
 `config set-profile --name NAME --environment ENV_ID` to configure a profile
 default, adding `--replace` when replacing an existing profile.
 
-`cursor-cloud` handoffs run on the calling host and skip automatic maintenance.
 An SSH pool request checks the destination's selected route before forwarding
 the prompt. The destination checks it again at admission. Forwarded pool
 requests and content assertions require a destination that supports SSH routing
-checks. The parent deduplicates host tool calls by request key.
+checks. A forwarded `cursor-cloud` launch uses the destination's account
+launcher and checkout.

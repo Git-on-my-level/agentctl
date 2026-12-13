@@ -233,7 +233,7 @@ func (c Config) Validate() error {
 		for adapterName, adapter := range profile.Adapters {
 			harness, _ := launchrecipe.CanonicalHarness(adapterName)
 			cloud := launchrecipe.SupportsCloudEnvironment(harness)
-			if strings.TrimSpace(adapterName) == "" || (strings.TrimSpace(adapter.Executable) == "" && (!cloud || adapter.Executable != "")) || harness == "cursor-cloud" {
+			if strings.TrimSpace(adapterName) == "" || (strings.TrimSpace(adapter.Executable) == "" && (!cloud || adapter.Executable != "")) {
 				return fmt.Errorf("profile %q has invalid adapter entry", name)
 			}
 			if cloud && adapter.Environment == "" && len(adapter.Environments) == 0 {

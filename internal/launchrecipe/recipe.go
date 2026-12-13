@@ -2,6 +2,7 @@ package launchrecipe
 
 import (
 	"fmt"
+	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
 	"strconv"
 	"strings"
 	"unicode"
@@ -37,6 +38,8 @@ type Input struct {
 	AutoCompactWindow           string
 	Environment                 string
 	Branch                      string
+	// Repo is the GitHub owner/repo a cursor-cloud agent works on.
+	Repo string
 }
 
 // Recipe is the exact native invocation plan before prompt attachment.
@@ -328,6 +331,9 @@ func defaultExecutable(harness string) string {
 		return "devin"
 	case "claude-code", "claude-cloud":
 		return "claude"
+	case "cursor-cloud":
+		// agentctl itself is the Cloud Agents API client.
+		return cursorcloud.SelfExecutable
 	default:
 		return ""
 	}

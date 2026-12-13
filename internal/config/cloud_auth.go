@@ -8,13 +8,13 @@ import (
 )
 
 // CloudAuthTargets lists every configured cloud launcher whose login config
-// doctor --live checks: a standalone claude-cloud or codex-cloud adapter (set
+// doctor --live checks: a standalone claude-cloud, codex-cloud or cursor-cloud adapter (set
 // in adapters or named by agent_preferences) and every cloud pool candidate.
 // A candidate without its own executable runs the adapter's, as delegate does.
 // It reads configuration only.
 func CloudAuthTargets(profile Profile) []cloudauth.Target {
 	var targets []cloudauth.Target
-	for _, harness := range []string{cloudauth.ClaudeCloud, cloudauth.CodexCloud} {
+	for _, harness := range []string{cloudauth.ClaudeCloud, cloudauth.CodexCloud, cloudauth.CursorCloud} {
 		executables := adapterExecutables(profile, harness)
 		configured := len(executables) > 0
 		for name := range profile.Adapters {

@@ -337,6 +337,8 @@ func writeDetachedPlan(renderer output.Renderer, binding model.DelegationBinding
 		"reboot_recovery": false, "collection": "await <id> --content; stops on terminal state or attention", "authority": "native"}
 	if binding.Resolved.Harness == "claude-cloud" {
 		document.Result["lifecycle"].(map[string]any)["collection"] = "status <id> or await <id> returns the cloud session receipt once the session is created; " + claudeCloudCollection
+	} else if binding.Resolved.Harness == "cursor-cloud" {
+		document.Result["lifecycle"].(map[string]any)["collection"] = "agentctl await <id> --content returns the run's final reply after the cloud run ends; status <id> names the agent once it exists. " + cursorCloudCollection
 	} else if launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
 		if codexCloudExecPlan(binding, nil) {
 			document.Result["lifecycle"].(map[string]any)["collection"] = "agentctl await <id> --content returns the answer after the cloud turn ends. Use status <id> or await <id> for the receipt"

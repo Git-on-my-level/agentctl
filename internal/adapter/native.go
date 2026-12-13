@@ -399,7 +399,7 @@ func (p *processRecord) ingestObservation(obs parsedObservation) {
 
 func nativePolicyFamily(name string) bool {
 	switch name {
-	case "antigravity", "codex", "codex-cloud", "claude-cloud", "cursor", "claude-code", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
+	case "antigravity", "codex", "codex-cloud", "claude-cloud", "cursor-cloud", "cursor", "claude-code", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
 		return true
 	default:
 		return false
@@ -805,7 +805,7 @@ func (p *processRecord) finish(err error) {
 			p.result.State = StateCancelled
 			p.result.Error = "native process cancelled"
 		}
-	} else if p.parser != nil && (p.parser.Name() == antigravityFormat || p.parser.Name() == "openclaw-json" || p.parser.Name() == "hermes-stream-json" || p.parser.Name() == "zcode-json" || p.parser.Name() == "cloud-receipt" || p.parser.Name() == claudeCloudReceiptParserName) && p.result != nil {
+	} else if p.parser != nil && (p.parser.Name() == antigravityFormat || p.parser.Name() == "openclaw-json" || p.parser.Name() == "hermes-stream-json" || p.parser.Name() == "zcode-json" || p.parser.Name() == "cloud-receipt" || p.parser.Name() == claudeCloudReceiptParserName || p.parser.Name() == cursorCloudReceiptParserName) && p.result != nil {
 		p.result.ExitCode = p.exitCode
 		if p.cancelled || (p.exitCode != nil && *p.exitCode != 0) {
 			p.result.Success = false
@@ -1041,6 +1041,12 @@ type nativeConfig struct {
 type cloudSubmissionParser interface {
 	outputParser
 	parseSubmission(r io.Reader, limit int) parsedObservation
+}
+
+// cloudLiveSessionParser is a cloud submission parser that can name the
+// remote session while the CLI still runs.
+type cloudLiveSessionParser interface {
+	parseSubmissionLive(r io.Reader, limit int, announce func(id string)) parsedObservation
 }
 
 func (p cloudReceiptParser) parseSubmission(r io.Reader, limit int) parsedObservation {
@@ -1680,7 +1686,21 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 		}
 		if parser, cloud := record.parser.(cloudSubmissionParser); cloud {
 			// Defer publishing the cloud outcome until the CLI has exited.
-			obs := parser.parseSubmission(r, limit)
+			var obs parsedObservation
+			if live, ok := parser.(cloudLiveSessionParser); ok {
+				// A long cloud run names its remote session before it ends.
+				obs = live.parseSubmissionLive(r, limit, func(id string) {
+					record.mu.Lock()
+					defer record.mu.Unlock()
+					if !record.sessionKnown {
+						record.ref.OpaqueID = id
+						record.binding = record.ref.Binding()
+						record.sessionKnown = true
+					}
+				})
+			} else {
+				obs = parser.parseSubmission(r, limit)
+			}
 			record.mu.Lock()
 			if id, _ := obs.Data["session_id"].(string); id != "" {
 				// The cloud thread is the native session a follow-up turn resumes.

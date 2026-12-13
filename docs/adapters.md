@@ -821,7 +821,7 @@ provider. Structured Multica delegation remains unavailable.
 | --- | --- | --- |
 | `codex-cloud` | `codex exec --cloud --env ID --skip-git-repo-check --json -m MODEL -` with the prompt on stdin (Codex 0.175 or later) | `--wait` returns the cloud thread ID and the turn's final answer after the cloud turn ends; prefer `--detach` then `agentctl await <id> --content` for long turns. Send a follow-up turn with `agentctl continue`, which runs `codex exec resume --cloud --skip-git-repo-check --json ID -` with the same account's launcher. Open the thread with `codex resume --cloud ID`. |
 | `claude-cloud` | `claude --settings '{"remote":{"defaultEnvironmentId":"env_..."}}' --model MODEL --cloud PROMPT` in a pseudo-terminal, from a checkout with a GitHub origin | The launch returns a `cloud_receipt` (`session_id`, `session_url`, `collection: "async_cloud_session"`) once the session exists; the remote work continues. Watch its pushes with `agentctl await <id> --watch-remote --until done`, send a follow-up turn with `agentctl continue`, which runs `claude -p --cloud SESSION --output-format json PROMPT` without a terminal, and teleport the branch with `<launcher> --teleport SESSION`. See [Claude Cloud](#claude-cloud). |
-| `cursor-cloud` | Host-native `CloudAgent` tool | Both plan and execution requests return `launch_status: "handoff"` with the model, GitHub `owner/repo`, branch and prompt source. Invoke `CloudAgent` from the calling host using the original prompt. |
+| `cursor-cloud` | The Cursor Cloud Agents API (`https://api.cursor.com/v1`), called by agentctl's own helper: `<launcher> --agentctl-cursor-cloud launch --repo https://github.com/OWNER/REPO --ref BRANCH --model MODEL -` with the prompt on stdin | `--wait` returns the `cloud_receipt` (agent, run, branch, PR) and the run's final reply after the run ends; prefer `--detach` then `agentctl await <id> --content`. Watch the run with `agentctl await <id> --watch-remote`, send a follow-up run with `agentctl continue`, cancel the remote run with `agentctl cancel`. See [Cursor Cloud](#cursor-cloud). |
 
 Codex 0.175 removed `codex cloud exec`, `status`, `diff` and `apply`.
 `codex exec --cloud` starts a thread in a saved environment and streams
@@ -868,12 +868,6 @@ thread ID when `thread.started` arrived. The thread can hold work, so
 open it before using a new request key. Replaying the original key
 recovers the journaled launch.
 
-Cursor handoff reads the checkout's repository-local origin, including linked
-worktrees, and starts no process or journal record. The caller owns
-execution and request-key deduplication. A `prompt_stdin: true` handoff
-uses the bytes originally supplied by the caller. A file handoff returns
-the resolved `prompt_path`. A plan previews the same handoff without
-authorizing a tool call.
 
 ### Claude Cloud
 
@@ -1007,17 +1001,119 @@ so a pooled session stays on its account, and records the follow-up as a
 new execution in the same lineage with its own receipt. Steering is
 unavailable: no route to interrupt a running remote turn is verified.
 
+### Cursor Cloud
+
+`cursor-agent` has no flag that submits a cloud agent, so the native
+authority is the Cursor Cloud Agents API (v1, public beta), and the native
+process is agentctl itself in a hidden helper mode
+(`--agentctl-cursor-cloud`). Every API call uses
+`Authorization: Bearer $CURSOR_API_KEY`.
+
+**Target.** The repository is the GitHub `origin` of `--cwd` (read without
+starting Git, including linked worktrees); `selector.settings.repo` must name
+it (`delegate_cloud_repo_mismatch` otherwise). The agent starts from
+`selector.settings.branch`, else the checked-out branch, which must already
+be pushed. Outside a GitHub checkout delegation refuses with
+`delegate_cloud_repository_unavailable`. The agent pushes its own
+`cursor/...` branch. `selector.settings.effort`, `speed`, `environment` and
+`handoff_contract` are refused; parameters go in the model ID instead
+(`grok-4.7[effort=high]` becomes `model.params`).
+
+**Key.** A pool candidate's or the adapter's `executable` is the account
+launcher. agentctl runs `<launcher> --agentctl-cursor-cloud ...` with
+`CURSOR_ACCOUNT_REAL` set to its own binary; the hostctl `cursor-<acct>`
+launcher exports the account's key from its own secret
+(`cursor-<acct>-api-key`) and execs that binary, and exits 78 when the key
+is missing. The option-shaped first argument makes any launcher that execs
+`cursor-agent` instead fail with "unknown option" rather than start a local
+agent. Without an `executable`, agentctl runs the helper directly with
+`CURSOR_API_KEY` from its own environment. agentctl never reads a key file,
+never puts the key in argv, output or the journal, and redacts it from API
+error text.
+
+**Launch and receipt.** The helper creates the agent with a random,
+client-chosen `agentId` (`bc-<uuid>`), retrying a transport failure, 5xx or
+rate limit up to four times with the same ID: a repeat returns
+`409 agent_id_conflict` and the helper adopts the agent it created, so a
+retry never makes a second agent. A `2xx` whose body is empty or not the
+documented JSON counts as accepted-but-unknown: the helper reads the agent
+back by its chosen ID, and if it cannot, the failure message names that ID.
+The receipt is fresh only when the response names that ID and a run. The agent ID is journaled as the native
+session as soon as the agent exists, so `status` and `await --watch-remote`
+see it while the run works. The helper then reads the run every 10 seconds
+until it is `FINISHED`, `ERROR`, `CANCELLED` or `EXPIRED`, tolerating
+unreadable status for up to 10 minutes
+(`cursor_cloud_status_unavailable`). It prints `codex exec --json`-shaped
+lifecycle lines and the run's `result` as the final `agent_message`; the
+adapter keeps those lines and the answer only. A completed execution's
+`cloud_receipt` holds `session_id`, `session_url`, `run_id`, `run_status`,
+`branch` and `pr_url` with the pool `account` and `repo`. The run's final
+reply is `result --content` and `--wait --content`.
+
+**Failures** are typed in the execution's `diagnostic_code`:
+
+| Code | Cause |
+| --- | --- |
+| `cursor_cloud_auth_required` | Missing, invalid or revoked key (401, or the launcher's exit 78) |
+| `cursor_cloud_repo_not_connected` | `repository_access`, `integration_not_connected`: Cursor's GitHub integration cannot reach the repository |
+| `cursor_cloud_quota_exhausted` | `usage_limit_exceeded` |
+| `cursor_cloud_rate_limited` | `rate_limit_exceeded` after retries |
+| `cursor_cloud_access_unavailable` | `plan_required`, `feature_unavailable` and other account refusals |
+| `cursor_cloud_model_invalid` | `invalid_model` |
+| `cursor_cloud_run_failed` | The run ended `ERROR` or `EXPIRED` |
+| `cursor_cloud_run_cancelled` | The run ended `CANCELLED` |
+| `cursor_cloud_agent_busy` | A follow-up while a run is still active |
+| `cursor_cloud_follow_up_uncertain` | A follow-up failed ambiguously and no new run was confirmed |
+
+A failed run keeps its receipt, so the agent can be opened or continued:
+the API accepts a follow-up run on an agent whose run ended `ERROR`,
+`EXPIRED` or `CANCELLED`.
+
+**Continue, cancel, steer.** `agentctl continue <id>` runs
+`<launcher> --agentctl-cursor-cloud follow-up --agent <agent> -` with the
+frozen launcher, so a pooled agent stays on its account. A follow-up is not
+idempotent: after an ambiguous failure the helper reads the agent's latest
+run instead of resending. `agentctl cancel <id>` (or an interrupted
+`--wait`) stops the helper, which cancels the active run within 3 seconds
+and records `remote_cancel` (`requested`, `already_ended` or `failed`) in
+the cancelled execution's `cloud_receipt` and the interrupted `--wait`
+error. When Cursor did not confirm the cancel, `agentctl cancel` adds the
+warning `cursor_cloud_cancel_unconfirmed`: the run may still be working.
+A cancel that lands during a follow-up POST reads the new run back within
+1.5 seconds and cancels it.
+Steering is unavailable: the API's steer delivery is not mapped.
+
+**Watching.** `agentctl await <id> --watch-remote` waits for the agent ID,
+then reads the agent's run through the execution's own launcher
+(`--agentctl-cursor-cloud snapshot`), with no Git access. It reports
+`done` when the run is `FINISHED`, `blocked` on `ERROR`, `CANCELLED` or
+`EXPIRED`, `first_push` when the agent's branch first appears and
+`commit_update` when its branch or PR changes, with `run_id`,
+`run_status`, `agent_status`, `branch` and `pr_url`
+(`correlation: "cursor_agent_api"`, `baseline_status: "not_applicable"`).
+An active run is progress: `--stall-timeout` trips only when no snapshot
+succeeds for that long, `--first-push-timeout` applies only to `--until
+first-push`, and `--cwd` is ignored. A run-status change alone is not a
+`commit_update`. While a turn runs with no `run_id` in its receipt, a
+continuation's agent can still point at the previous, ended run, so a
+terminal status counts only once the journal names this turn's run. A turn
+that ended without recording a run of its own (a refused follow-up, say)
+has nothing to watch and fails with `cursor_cloud_run_unrecorded`. An auth refusal returns the `cursor_cloud_auth_required` key
+guidance.
+
 ### Cloud login readiness
 
 `claude-cloud` needs a stored claude.ai login in the launcher's config
-directory, and `codex-cloud` a ChatGPT login in its Codex home. agentctl
-never reads either credential store; it asks the launcher itself, with no
+directory, `codex-cloud` a ChatGPT login in its Codex home, and
+`cursor-cloud` a Cursor user API key that its launcher exports. agentctl
+never reads any credential store; it asks the launcher itself, with no
 stdin, a 5 second bound and 64 KiB of output kept per stream:
 
 | Harness | Probe | Signed in when |
 | --- | --- | --- |
 | `claude-cloud` | `<launcher> auth status --json`; only `loggedIn`, `authMethod`, `storedClaudeAiLogin` and `loginExpiresAt` are read | `loggedIn` is true and `authMethod` is `claude.ai` or `storedClaudeAiLogin` is true. `authMethod: "oauth_token"` (a `CLAUDE_CODE_OAUTH_TOKEN` launcher) is refused: `claude --cloud` needs the stored login. A `loginExpiresAt` at or before now is `expired`; within 7 days, `expiring_soon`. Exit 78 without JSON is `logged_out`. |
 | `codex-cloud` | `<launcher> login status` (stdout and stderr) | Exit 0 naming ChatGPT. An API-key login is `wrong_auth_method_api_key`; exit 78, `Not logged in` or another sign-in phrase is `logged_out`. |
+| `cursor-cloud` | `<launcher> --agentctl-cursor-cloud auth-status`: `GET /v1/me` with the key the launcher exports; only fixed words are printed (no e-mail or user ID) | The API accepts the key (`auth_method` `api_key_user` or `api_key_service_account`). A 401 is `invalid_api_key`; no key, or the launcher's exit 78, is `missing_api_key`. |
 
 Each check is `ok`, `expiring_soon`, `auth_required` or `unverified`
 (`executable_not_found` or `probe_failed`: output a future CLI changed).
@@ -1061,18 +1157,22 @@ never runs it:
 | `claude` or a custom launcher | `<launcher> auth login --claudeai` | the active `CLAUDE_CONFIG_DIR` (`~/.claude` when unset) |
 | `codex-<acct>` | `codex-<acct>-login` when it sits next to the launcher (or on `PATH` for a bare name), else `codex-<acct> login --device-auth` with `CODEX_HOME=~/.codex-<acct>` | `~/.codex-<acct>/auth.json` on this host only |
 | `codex` or a custom launcher | `<launcher> login --device-auth` | `~/.codex/auth.json` (or `$CODEX_HOME`) on this host only |
+| `cursor-<acct>` | `hostctl secrets set --ref cursor-<acct>-api-key --overwrite --attended`, with a new user API key created in the Cursor dashboard by that account | the launcher's key only; other accounts and the default `cursor-agent` login are untouched |
+| none (agentctl itself) | `export CURSOR_API_KEY=<new key>` (no `refresh_argv`) | agentctl's own environment |
 
 Every `guardrail` names what not to run instead: bare `claude auth login`
 (overwrites `~/.claude`), `claude-<acct>-login` or `claude setup-token`
 (they rotate the long-lived local OAuth token, not the cloud login), and
 bare `codex login` (overwrites `~/.codex/auth.json`). Never copy
 `auth.json` across Codex homes or hosts: copies share one refresh token
-and revoke each other.
+and revoke each other. Cursor guardrails forbid `cursor-agent login` (it
+changes the default account's login, not the key) and putting a key in
+config, request JSON, argv or a prompt.
 
 **Doctor.** Plain `config doctor` starts no cloud probe. `config doctor
 --live` adds `cloud_auth`
 ([schema](../schemas/cloud-auth-report.schema.json)): one entry per
-standalone `claude-cloud`/`codex-cloud` adapter (configured in `adapters`
+standalone `claude-cloud`/`codex-cloud`/`cursor-cloud` adapter (configured in `adapters`
 or named by `agent_preferences`) and per cloud pool candidate, with
 `scope`, `pool`, `account`, `executable`, `status`, `reason`,
 `auth_method`, `expires_at` and the refresh fields; each distinct

@@ -104,6 +104,7 @@ Verified against the installed CLIs on 2026-10-01, except where dated below.
 | Codex 0.159.0 | `interrupt_resume` through `codex exec resume <thread>` | The resumed thread kept the earlier context. `--sandbox` is carried as `-c sandbox_mode=...` because `resume` has no such flag. An argv with a flag `resume` does not accept is not steerable. |
 | Codex Cloud (`codex-cloud`) | none; completed-turn continuation through `codex exec resume --cloud --skip-git-repo-check --json <thread> -` | `exec --cloud` blocks until the cloud turn ends, and interrupting the local client is not verified to stop or keep the remote turn. On 2026-12-11, Codex 0.177.1 read the prompt from stdin for both `exec --cloud ... -` and `exec resume --cloud <thread> -`; `--env` and `-m` are omitted on resume, where the thread keeps its environment and model. A live follow-up cloud turn is not exercised by the test suite. |
 | Claude Cloud (`claude-cloud`) | none; follow-up turns through `claude -p --cloud <session_id> --output-format json <prompt>` | `claude --cloud` submits an asynchronous session and exits; no route to interrupt a running remote turn is verified. Claude Code 2.1.345 help documents `--cloud [description\|session_id\|url]` (create, or attach by session ID) and `--teleport [session]`. The follow-up shape and its `{ok, session_id, url}` JSON come from the 2026-12-11 m5-mbp investigation; the test suite exercises it only against a fake CLI. |
+| Cursor Cloud (`cursor-cloud`) | none; follow-up runs through `<launcher> --agentctl-cursor-cloud follow-up --agent <agent> -` after the run ends | The Cloud Agents API steer delivery is not mapped; `agentctl cancel` cancels the active run through the API |
 | Cursor 2026.09.23 | none | `--resume <chat>` after an interrupt answers without the interrupted turn's prompt, so the task would be lost. `cursor-agent acp` behaves the same after `session/cancel` and is not mapped. |
 | OMP 17.0.6 | none | A session interrupted during its first turn cannot be resumed. `--mode rpc` has a working `steer` command, and `omp acp` kept context across cancel and re-prompt; this adapter maps neither. |
 | Devin ACP, Devin cloud ACP | none | Session loading after completed turns is implemented and verified live for both. Cancel plus reprompt steering has not been verified against real Devin; no steering route is advertised. |
@@ -121,14 +122,14 @@ can only re-deliver a message through a channel it attached itself. Use
 `--prompt-file` or `--prompt-stdin`.
 
 Cloud follow-ups use the supplied prompt without the first-turn handoff footer.
-For `codex-cloud`, prefer `--detach` then `agentctl await <id> --content` because
-the launcher blocks until the cloud turn ends. For `claude-cloud`, both
+For `codex-cloud` and `cursor-cloud`, prefer `--detach` then `agentctl await <id> --content` because
+the launcher blocks until the cloud turn or run ends. For `claude-cloud`, both
 `delegate --wait` and `continue --wait` can exit 0 as soon as submission succeeds.
 The warning `claude_cloud_async_submission` and `collection=async_cloud_session`
 identify that receipt. Watch the session's branch with
 `agentctl await <id> --watch-remote --until done` and inspect the reported status.
 
-A `continue` turn on `codex-cloud` or `claude-cloud` reruns the frozen
+A `continue` turn on `codex-cloud`, `claude-cloud` or `cursor-cloud` reruns the frozen
 launcher, so it checks that launcher's cloud login first (never with
 `--plan`): a signed-out account refuses the turn with exit 7 and its
 launcher-scoped refresh command, without journaling it. See

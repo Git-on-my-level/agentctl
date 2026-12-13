@@ -672,6 +672,8 @@ func writeContinuePlan(renderer output.Renderer, source ids.ExecutionID, binding
 		result["lifecycle"].(map[string]any)["collection"] = claudeCloudCollection
 	case "codex-cloud":
 		result["lifecycle"].(map[string]any)["collection"] = codexCloudCollection
+	case "cursor-cloud":
+		result["lifecycle"].(map[string]any)["collection"] = cursorCloudCollection
 	}
 	if native != nil {
 		result["native"] = native

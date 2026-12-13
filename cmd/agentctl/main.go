@@ -17,6 +17,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/anxrun"
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
+	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
 	"github.com/Git-on-my-level/agentctl/internal/diagnostic"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/knowledgecmd"
@@ -37,7 +38,10 @@ const (
 
 type app struct {
 	// Tests inject worker creation/receipt faults without launching a native CLI.
-	startDetachedWorker   func(*exec.Cmd) error
+	startDetachedWorker func(*exec.Cmd) error
+	// cursorSnapshot reads a cursor-cloud run for await --watch-remote; nil
+	// runs the launcher's snapshot helper.
+	cursorSnapshot        cursorSnapshotFunc
 	queuedWorkerOwner     func(int) *model.LaunchIdentity
 	openCodeRecoveryDelay func(attempt int, retryAfterMS int64) time.Duration
 	// nativeEventWriter injects storage faults in lifecycle tests; nil uses the journal.
@@ -73,6 +77,9 @@ type common struct {
 }
 
 func main() {
+	// A cursor-cloud native invocation runs agentctl's Cloud Agents API
+	// helper and exits; it never reaches the command parser.
+	cursorcloud.MaybeRunHelper()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(newApp().run(ctx, os.Args[1:]))

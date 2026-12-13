@@ -93,6 +93,11 @@ func CheckLaunchRecipes(profile Profile) LaunchRecipeReport {
 			environments, fallback, err = CloudAdapterEnvironments(profile, harness)
 			input.Environment = anyCloudEnvironment(environments, fallback)
 		}
+		if err == nil && harness == "cursor-cloud" {
+			// The target repository and branch come from the delegating
+			// checkout; any valid pair checks the rest of the recipe.
+			input.Repo, input.Branch = "owner/repo", "main"
+		}
 		if err == nil {
 			var recipe launchrecipe.Recipe
 			recipe, err = launchrecipe.Build(input)

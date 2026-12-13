@@ -113,7 +113,7 @@ func CheckEntries(ctx context.Context, entries []Entry, lookPath func(string) (s
 		}
 		if entry.Harness == "cursor-cloud" {
 			check.Status, check.DiagnosticCode = StatusUnverified, "catalog_unsupported"
-			check.Diagnostic = "model availability belongs to the host CloudAgent tool"
+			check.Diagnostic = "model availability belongs to the Cursor Cloud Agents API (GET /v1/models) and is checked when the agent is created"
 			report.Checks = append(report.Checks, check)
 			continue
 		}

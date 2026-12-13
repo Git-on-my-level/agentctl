@@ -74,6 +74,7 @@ var steerRoutes = map[string]steerRoute{
 	"devin":        {resume: acpResumeArgv, unavailable: "devin ACP cancel plus reprompt steering has not been verified against the real CLI; print mode does not report its session id"},
 	"codex-cloud":  {resume: codexCloudResumeArgv, unavailable: "codex exec --cloud blocks until the cloud turn ends; interrupting the local client is not verified to stop or keep the remote turn, so only completed-turn continuation is supported"},
 	"claude-cloud": {resume: claudeCloudResumeArgv, unavailable: "claude --cloud submits an asynchronous cloud session and exits; follow-up turns are queued to the session with agentctl continue, and there is no verified route to interrupt a running remote turn"},
+	"cursor-cloud": {resume: cursorCloudResumeArgv, unavailable: "agentctl does not map the Cloud Agents steer delivery; send a follow-up run with agentctl continue after the run ends, or cancel it"},
 	"devin-cloud":  {resume: acpResumeArgv, unavailable: "devin cloud ACP cancel plus reprompt steering has not been verified against the real service"},
 	"multica":      {unavailable: "Multica owns run input; no verified steering route exists for the current CLI", unresumable: "Multica owns issue and run continuation"},
 }
@@ -233,8 +234,11 @@ func ContinuationArgv(adapterName string, base []string, promptDelivery, session
 // FailedContinuationArgv requires verified failed-turn persistence, either for
 // interruption or specifically for exited clients. A route verified only after
 // successful completion is insufficient; exited recovery need not allow steer.
+// A cursor-cloud agent lives in Cursor, not in the client: the Cloud Agents API
+// accepts a follow-up run on any agent whose run has ended (ERROR, EXPIRED or
+// CANCELLED included) and refuses one with agent_busy while a run is active.
 func FailedContinuationArgv(adapterName string, base []string, promptDelivery, sessionID string) ([]string, error) {
-	if !steerRoutes[adapterName].interruptible && adapterName != "zcode" && adapterName != "opencode" {
+	if !steerRoutes[adapterName].interruptible && adapterName != "zcode" && adapterName != "opencode" && adapterName != "cursor-cloud" {
 		return nil, capabilityError(CapabilityResume, "adapter has no verified failed-turn session recovery route")
 	}
 	return ContinuationArgv(adapterName, base, promptDelivery, sessionID)

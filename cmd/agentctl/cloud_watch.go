@@ -334,6 +334,8 @@ type remoteWatchEvent struct {
 	CommitSHA      string    `json:"commit_sha"`
 	CommitSubject  string    `json:"commit_subject,omitempty"`
 	AgentctlStatus string    `json:"agentctl_status,omitempty"`
+	RunStatus      string    `json:"run_status,omitempty"`
+	PRURL          string    `json:"pr_url,omitempty"`
 	ObservedAt     time.Time `json:"observed_at"`
 }
 
@@ -353,6 +355,10 @@ type remoteWatchResult struct {
 	CommitSubject  string             `json:"commit_subject,omitempty"`
 	AgentctlStatus string             `json:"agentctl_status,omitempty"`
 	Correlation    string             `json:"correlation,omitempty"`
+	RunID          string             `json:"run_id,omitempty"`
+	RunStatus      string             `json:"run_status,omitempty"`
+	AgentStatus    string             `json:"agent_status,omitempty"`
+	PRURL          string             `json:"pr_url,omitempty"`
 	StallReason    string             `json:"stall_reason,omitempty"`
 	BaselineStatus string             `json:"baseline_status"`
 	Polls          int                `json:"polls"`
@@ -621,6 +627,9 @@ func (a *app) awaitWatchRemote(ctx context.Context, renderer output.Renderer, c 
 	if problem != nil {
 		return a.fail(renderer, problem)
 	}
+	if execution, ok := a.cursorCloudExecution(ctx, c, id); ok {
+		return a.awaitWatchCursorCloud(ctx, renderer, c, execution, opts)
+	}
 	execution, problem := a.awaitCloudReceipt(ctx, c, id)
 	if problem != nil {
 		return a.fail(renderer, problem)
@@ -675,6 +684,18 @@ func (a *app) awaitWatchRemote(ctx context.Context, renderer output.Renderer, c 
 	return 0
 }
 
+// cursorCloudExecution reports a cursor-cloud execution, which is watched
+// through the Cloud Agents API rather than Git pushes.
+func (a *app) cursorCloudExecution(ctx context.Context, c common, id ids.ExecutionID) (model.Execution, bool) {
+	journal, problem := a.openReadContext(ctx, c)
+	if problem != nil {
+		return model.Execution{}, false
+	}
+	defer journal.Close()
+	execution, err := journal.GetExecution(ctx, id)
+	return execution, err == nil && execution.Adapter == "cursor-cloud"
+}
+
 // awaitCloudReceipt reads the execution until its launch has a receipt. A
 // claude-cloud launch settles within its PTY handshake bound.
 func (a *app) awaitCloudReceipt(ctx context.Context, c common, id ids.ExecutionID) (model.Execution, *output.Error) {
@@ -690,7 +711,7 @@ func (a *app) awaitCloudReceipt(ctx context.Context, c common, id ids.ExecutionI
 			return model.Execution{}, mapStoreError("read awaited execution", err)
 		}
 		if execution.Adapter != "claude-cloud" || execution.RemoteForwarded() {
-			return execution, output.NewError(output.CodeCapabilityUnavailable, "--watch-remote watches a local claude-cloud session's Git pushes", false).WithDetail("execution_id", id.String()).WithDetail("adapter", execution.Adapter).WithDetail("diagnostic_code", "watch_remote_unavailable")
+			return execution, output.NewError(output.CodeCapabilityUnavailable, "--watch-remote watches a local claude-cloud session's Git pushes or a cursor-cloud agent's run", false).WithDetail("execution_id", id.String()).WithDetail("adapter", execution.Adapter).WithDetail("diagnostic_code", "watch_remote_unavailable")
 		}
 		switch execution.State {
 		case model.StateCompleted:
