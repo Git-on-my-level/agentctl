@@ -102,7 +102,9 @@ func TestCursorCloudDelegatePlanStaysOffline(t *testing.T) {
 
 func TestCursorCloudDelegateWaitReturnsReplyAndReceipt(t *testing.T) {
 	f := newCursorCloudTest(t, true)
-	f.api.RunningPolls, f.api.Branch, f.api.PRURL = 2, "cursor/fix-1234", "https://github.com/owner/project/pull/7"
+	f.api.Set(func(api *testutil.CursorAPI) {
+		api.RunningPolls, api.Branch, api.PRURL = 2, "cursor/fix-1234", "https://github.com/owner/project/pull/7"
+	})
 	f.selectRequest(t, `{"pool":"cloud"}`)
 	code, answer := f.invoke("PRIVATE PROMPT", "--wait", "--content")
 	if code != 0 || answer != "FINAL ANSWER" {
@@ -140,7 +142,7 @@ func TestCursorCloudDelegateWaitReturnsReplyAndReceipt(t *testing.T) {
 
 func TestCursorCloudContinueSendsFollowUpRun(t *testing.T) {
 	f := newCursorCloudTest(t, false)
-	f.api.Results = []string{"first reply", "second reply"}
+	f.api.Set(func(api *testutil.CursorAPI) { api.Results = []string{"first reply", "second reply"} })
 	code, out := f.invoke("PRIVATE PROMPT", "--wait")
 	if code != 0 {
 		t.Fatalf("launch %d %s", code, out)
@@ -221,12 +223,14 @@ func TestCursorCloudAccountLauncherSuppliesTheKey(t *testing.T) {
 
 func TestCursorCloudRuntimeFailuresAreTyped(t *testing.T) {
 	f := newCursorCloudTest(t, false)
-	f.api.CreateErrors = []testutil.CursorAPIError{{Status: 400, Code: "repository_access", Message: "Cursor cannot access owner/project"}}
+	f.api.Set(func(api *testutil.CursorAPI) {
+		api.CreateErrors = []testutil.CursorAPIError{{Status: 400, Code: "repository_access", Message: "Cursor cannot access owner/project"}}
+	})
 	code, out := f.invoke("task", "--wait")
 	if code == 0 || !strings.Contains(out, `"code":"cursor_cloud_repo_not_connected"`) {
 		t.Fatalf("repo refusal %d %s", code, out)
 	}
-	f.api.FinalStatus = "ERROR"
+	f.api.Set(func(api *testutil.CursorAPI) { api.FinalStatus = "ERROR" })
 	f.selectRequest(t, `{"harness":"cursor-cloud","model":"fixture-model"}`)
 	code, out = f.command(t, "task", "delegate", "--cwd", f.root, "--request-json", `{"schema_version":1,"request_key":"errored","selector":{"harness":"cursor-cloud","model":"fixture-model"}}`, "--prompt-stdin", "--wait")
 	if code == 0 || !strings.Contains(out, `"code":"cursor_cloud_run_failed"`) {
@@ -240,14 +244,16 @@ func TestCursorCloudRuntimeFailuresAreTyped(t *testing.T) {
 
 func TestCursorCloudCancellationStopsTheRemoteRun(t *testing.T) {
 	f := newCursorCloudTest(t, false)
-	f.api.RunningPolls = 100000
+	f.api.Set(func(api *testutil.CursorAPI) { api.RunningPolls = 100000 })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	f.api.OnRunPoll = func(poll int) {
-		if poll == 3 {
-			cancel()
+	f.api.Set(func(api *testutil.CursorAPI) {
+		api.OnRunPoll = func(poll int) {
+			if poll == 3 {
+				cancel()
+			}
 		}
-	}
+	})
 	var stdout, stderr bytes.Buffer
 	a := testApp(&stdout, &stderr)
 	a.stdin = strings.NewReader("task")
@@ -285,7 +291,9 @@ func (f cursorCloudTest) watch(t *testing.T, id string, flags ...string) (int, c
 
 func TestCursorCloudWatchRemote(t *testing.T) {
 	f := newCursorCloudTest(t, false)
-	f.api.Branch, f.api.PRURL = "cursor/fix", "https://github.com/owner/project/pull/9"
+	f.api.Set(func(api *testutil.CursorAPI) {
+		api.Branch, api.PRURL = "cursor/fix", "https://github.com/owner/project/pull/9"
+	})
 	code, out := f.invoke("task", "--wait")
 	if code != 0 {
 		t.Fatalf("launch %d %s", code, out)
@@ -297,20 +305,22 @@ func TestCursorCloudWatchRemote(t *testing.T) {
 	}
 
 	// The account key stops working: the watch names the key replacement.
-	f.api.Key = "rotated"
+	f.api.Set(func(api *testutil.CursorAPI) { api.Key = "rotated" })
 	if code, doc := f.watch(t, id); code != 7 || doc.Error.Details["diagnostic_code"] != "cursor_cloud_auth_required" {
 		t.Fatalf("auth watch %d %+v", code, doc)
 	}
-	f.api.Key = cursorTestKey
+	f.api.Set(func(api *testutil.CursorAPI) { api.Key = cursorTestKey })
 
 	// An unreadable API trips --stall-timeout.
-	f.api.ReadError = &testutil.CursorAPIError{Status: 503, Code: "upstream_error", Message: "down"}
+	f.api.Set(func(api *testutil.CursorAPI) {
+		api.ReadError = &testutil.CursorAPIError{Status: 503, Code: "upstream_error", Message: "down"}
+	})
 	if code, doc := f.watch(t, id, "--stall-timeout", "300ms"); code != 9 || doc.Error.Details["diagnostic_code"] != "cloud_watch_stall_timeout" {
 		t.Fatalf("stall watch %d %+v", code, doc)
 	}
-	f.api.ReadError = nil
+	f.api.Set(func(api *testutil.CursorAPI) { api.ReadError = nil })
 
-	f.api.FinalStatus = "ERROR"
+	f.api.Set(func(api *testutil.CursorAPI) { api.FinalStatus = "ERROR" })
 	code, out = f.command(t, "task", "delegate", "--cwd", f.root, "--request-json", `{"schema_version":1,"request_key":"blocked","selector":{"harness":"cursor-cloud","model":"fixture-model"}}`, "--prompt-stdin", "--wait")
 	if code == 0 {
 		t.Fatalf("errored run succeeded: %s", out)
@@ -322,7 +332,7 @@ func TestCursorCloudWatchRemote(t *testing.T) {
 
 func TestCursorCloudWatchSeesAPushWhileTheRunWorks(t *testing.T) {
 	f := newCursorCloudTest(t, false)
-	f.api.RunningPolls, f.api.Branch = 100000, "cursor/live"
+	f.api.Set(func(api *testutil.CursorAPI) { api.RunningPolls, api.Branch = 100000, "cursor/live" })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan string, 1)
@@ -403,5 +413,30 @@ func TestConfigDoctorLiveCursorCloudAuth(t *testing.T) {
 	}
 	if f.api.Count(http.MethodGet, "/v1/me") != 2 || f.api.Count(http.MethodPost, "/v1/agents") != 0 {
 		t.Fatalf("doctor requests %+v", f.api.Requests())
+	}
+}
+
+// --until update stops on a branch or PR change, never on a run-status change.
+func TestCursorCloudWatchUpdateIgnoresStatusOnlyChanges(t *testing.T) {
+	for name, tc := range map[string]struct {
+		snapshots []cursorSnapshot
+		state     string
+		polls     int
+	}{
+		"branch appears": {[]cursorSnapshot{{RunStatus: "CREATING"}, {RunStatus: "RUNNING"}, {RunStatus: "RUNNING", Branch: "cursor/a"}}, watchFirstPush, 3},
+		"pr opens": {[]cursorSnapshot{{RunStatus: "CREATING", Branch: "cursor/a"}, {RunStatus: "RUNNING", Branch: "cursor/a"},
+			{RunStatus: "WAITING_FOR_BACKGROUND_WORK", Branch: "cursor/a"}, {RunStatus: "RUNNING", Branch: "cursor/a", PRURL: "https://github.com/o/r/pull/1"}}, watchCommitUpdate, 4},
+	} {
+		polls := 0
+		snapshot := func(context.Context, []string, string) (cursorSnapshot, *cursorcloud.Event, error) {
+			current := tc.snapshots[min(polls, len(tc.snapshots)-1)]
+			polls++
+			return current, nil, nil
+		}
+		var result remoteWatchResult
+		opts := remoteWatchOptions{pollInterval: time.Millisecond, firstPushTimeout: time.Minute, stallTimeout: time.Minute, until: "update"}
+		if failure := watchCursorRun(context.Background(), snapshot, nil, "", opts, &result); failure != nil || result.WatchState != tc.state || polls != tc.polls {
+			t.Errorf("%s: state %q after %d polls (%+v)", name, result.WatchState, polls, failure)
+		}
 	}
 }

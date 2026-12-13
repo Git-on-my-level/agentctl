@@ -206,11 +206,15 @@ func TestHelperFollowUpStartsOneNewRun(t *testing.T) {
 		t.Fatalf("follow-up body %v", body)
 	}
 
-	api.FollowUpError = &testutil.CursorAPIError{Status: 409, Code: "agent_busy", Message: "busy"}
+	api.Set(func(api *testutil.CursorAPI) {
+		api.FollowUpError = &testutil.CursorAPIError{Status: 409, Code: "agent_busy", Message: "busy"}
+	})
 	if run := runHelper(t, context.Background(), api, testKey, "again", OpFollowUp, "--agent", agent, "-"); run.code != 1 || run.last().DiagnosticCode != DiagnosticAgentBusy {
 		t.Fatalf("busy %d %+v", run.code, run.events)
 	}
-	api.FollowUpError = &testutil.CursorAPIError{Status: 502, Code: "upstream_error", Message: "lost"}
+	api.Set(func(api *testutil.CursorAPI) {
+		api.FollowUpError = &testutil.CursorAPIError{Status: 502, Code: "upstream_error", Message: "lost"}
+	})
 	if run := runHelper(t, context.Background(), api, testKey, "again", OpFollowUp, "--agent", agent, "-"); run.code != 1 || run.last().DiagnosticCode != DiagnosticFollowUpUncertain || api.Count(http.MethodPost, "/runs") != 3 {
 		t.Fatalf("ambiguous follow-up must not be resent %d %+v", run.code, run.events)
 	}

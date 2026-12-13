@@ -218,7 +218,7 @@ func watchCursorRun(ctx context.Context, snapshot cursorSnapshotFunc, argv []str
 			case current.Branch != lastBranch || current.PRURL != lastPR:
 				state = watchCommitUpdate
 			}
-			changed := initial != nil && (current.Branch != initial.Branch || current.PRURL != initial.PRURL || current.RunStatus != initial.RunStatus)
+			changed := initial != nil && (current.Branch != initial.Branch || current.PRURL != initial.PRURL)
 			if initial == nil {
 				copied := current
 				initial = &copied

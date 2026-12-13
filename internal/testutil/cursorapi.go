@@ -89,6 +89,14 @@ func (api *CursorAPI) Count(method, fragment string) int {
 	return count
 }
 
+// Set changes the fake's script under its lock. Use it once the server has
+// handled a request; the test and handler goroutines otherwise race.
+func (api *CursorAPI) Set(change func(api *CursorAPI)) {
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	change(api)
+}
+
 // AgentIDs lists created agents.
 func (api *CursorAPI) AgentIDs() []string {
 	api.mu.Lock()
