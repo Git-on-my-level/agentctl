@@ -137,9 +137,13 @@ func (a *app) awaitWatchCursorCloud(ctx context.Context, renderer output.Rendere
 			dir = *execution.CWD
 		}
 	}
-	snapshot := a.cursorSnapshot
-	if snapshot == nil {
-		snapshot = runCursorSnapshot
+	read := a.cursorSnapshot
+	if read == nil {
+		read = runCursorSnapshot
+	}
+	snapshot := read
+	if runID == "" && !execution.State.Terminal() {
+		snapshot = a.pinCursorRun(c, id, read, plan.Recipe()[0], agentID)
 	}
 	started := time.Now()
 	failure := watchCursorRun(ctx, snapshot, argv, dir, opts, &result)
@@ -265,6 +269,42 @@ func watchCursorRun(ctx context.Context, snapshot cursorSnapshotFunc, argv []str
 			return nil
 		case <-timer.C:
 		}
+	}
+}
+
+// pinCursorRun guards a watch on a turn that is still running with no run ID
+// in its receipt. A continuation journals the reused agent before its
+// follow-up POST lands, so the agent's latest run can still be the previous,
+// ended one. Until the journal names this turn's run, or the turn ends without
+// one, a terminal snapshot carries no run status; afterwards snapshots read
+// the pinned run.
+func (a *app) pinCursorRun(c common, id ids.ExecutionID, read cursorSnapshotFunc, executable, agentID string) cursorSnapshotFunc {
+	settled := false
+	var pinned []string
+	return func(ctx context.Context, argv []string, dir string) (cursorSnapshot, *cursorcloud.Event, error) {
+		if !settled {
+			if journal, problem := a.openReadContext(ctx, c); problem == nil {
+				execution, err := journal.GetExecution(ctx, id)
+				_ = journal.Close()
+				if err == nil {
+					if receipt := execution.CloudReceipt; receipt != nil && cursorcloud.ValidRunID(receipt.RunID) {
+						pinned, settled = adapter.CursorCloudSnapshotArgv(executable, agentID, receipt.RunID), true
+					} else if execution.State.Terminal() {
+						settled = true
+					}
+				}
+			}
+		}
+		if pinned != nil {
+			argv = pinned
+		}
+		current, failure, err := read(ctx, argv, dir)
+		if !settled && failure == nil && err == nil && cursorcloud.RunTerminal(current.RunStatus) {
+			// The branch and PR belong to the agent; the run's status may not.
+			current.RunID, current.RunStatus = "", ""
+			return current, nil, nil
+		}
+		return current, failure, err
 	}
 }
 

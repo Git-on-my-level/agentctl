@@ -777,6 +777,13 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 				// An interrupted cloud turn keeps its thread ID: the thread can still hold work.
 				if id := stringData(last.Data, "session_id"); id != "" && launchrecipe.CloudLaunch(execution.Adapter) {
 					cancelled.Data = map[string]any{"session_id": id}
+					// A cursor-cloud run keeps its run and what Cursor said to
+					// the cancel, so an unconfirmed remote cancel stays visible.
+					for _, key := range []string{"session_url", "run_id", "run_status", "remote_cancel", "branch", "pr_url"} {
+						if value := stringData(last.Data, key); value != "" && execution.Adapter == "cursor-cloud" {
+							cancelled.Data[key] = value
+						}
+					}
 				}
 				last = cancelled
 			}
@@ -925,7 +932,11 @@ func interruptedRunError(err error, execution model.Execution) *output.Error {
 		return problem.WithDetail("execution_id", execution.ID.String()).WithDetail("state", execution.State)
 	}
 	if errors.Is(err, context.Canceled) {
-		return withExecution(output.Wrap(output.CodeExecutionCancelled, "run interrupted", false, err))
+		problem := withExecution(output.Wrap(output.CodeExecutionCancelled, "run interrupted", false, err))
+		if receipt := execution.CloudReceipt; receipt != nil && receipt.RemoteCancel != "" {
+			problem = problem.WithDetail("remote_cancel", receipt.RemoteCancel)
+		}
+		return problem
 	}
 	return withExecution(output.Wrap(output.CodeTimeout, "run deadline elapsed", true, err))
 }
@@ -2383,6 +2394,7 @@ func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journ
 			if execution.Adapter == "cursor-cloud" {
 				execution.CloudReceipt.RunID = stringData(result.Data, "run_id")
 				execution.CloudReceipt.RunStatus = stringData(result.Data, "run_status")
+				execution.CloudReceipt.RemoteCancel = stringData(result.Data, "remote_cancel")
 				execution.CloudReceipt.Branch = stringData(result.Data, "branch")
 				execution.CloudReceipt.PRURL = stringData(result.Data, "pr_url")
 			}

@@ -44,10 +44,21 @@ type CursorAPI struct {
 	CreateErrors []CursorAPIError
 	// DropCreateResponse applies the first create but fails its response.
 	DropCreateResponse bool
+	// CreateBody, when set, applies the next create and answers 201 with
+	// this raw body instead of the documented JSON.
+	CreateBody *string
 	// ReadError refuses every agent and run read.
 	ReadError *CursorAPIError
 	// FollowUpError refuses follow-ups.
 	FollowUpError *CursorAPIError
+	// CancelError refuses run cancellation.
+	CancelError *CursorAPIError
+	// HoldFollowUp applies a follow-up, then holds its response until the
+	// client goes away, as a POST that was cut off after Cursor accepted it.
+	HoldFollowUp bool
+	// FollowUpGate, when set, holds each follow-up before Cursor applies it
+	// until the channel closes.
+	FollowUpGate chan struct{}
 	// OnRunPoll runs after each run read with the poll count.
 	OnRunPoll func(poll int)
 }
@@ -139,11 +150,15 @@ func (api *CursorAPI) serve(w http.ResponseWriter, r *http.Request) {
 		case r.Method == http.MethodGet && len(parts) == 3:
 			writeJSON(w, http.StatusOK, api.agentJSON(agent))
 		case r.Method == http.MethodPost && len(parts) == 4 && parts[3] == "runs":
-			api.followUp(w, agent)
+			api.followUp(w, r, agent)
 		case r.Method == http.MethodGet && len(parts) == 5 && parts[3] == "runs":
 			api.readRun(w, agent, parts[4])
 		case r.Method == http.MethodPost && len(parts) == 6 && parts[3] == "runs" && parts[5] == "cancel":
 			run := agent.run(parts[4])
+			if api.CancelError != nil {
+				apiError(w, *api.CancelError)
+				return
+			}
 			if run == nil || terminal(run.status) {
 				apiError(w, CursorAPIError{http.StatusConflict, "run_not_cancellable", "run is not active"})
 				return
@@ -177,6 +192,12 @@ func (api *CursorAPI) create(w http.ResponseWriter, body map[string]any) {
 	agent := &cursorAgent{id: id}
 	agent.runs = append(agent.runs, &cursorRun{id: "run-1", status: "CREATING"})
 	api.agents[id] = agent
+	if body := api.CreateBody; body != nil {
+		api.CreateBody = nil
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, *body)
+		return
+	}
 	if api.DropCreateResponse {
 		api.DropCreateResponse = false
 		apiError(w, CursorAPIError{http.StatusBadGateway, "upstream_error", "gateway lost the response"})
@@ -185,7 +206,12 @@ func (api *CursorAPI) create(w http.ResponseWriter, body map[string]any) {
 	writeJSON(w, http.StatusCreated, map[string]any{"agent": api.agentJSON(agent), "run": map[string]any{"id": "run-1", "agentId": id, "status": "CREATING"}})
 }
 
-func (api *CursorAPI) followUp(w http.ResponseWriter, agent *cursorAgent) {
+func (api *CursorAPI) followUp(w http.ResponseWriter, r *http.Request, agent *cursorAgent) {
+	if gate := api.FollowUpGate; gate != nil {
+		api.mu.Unlock()
+		<-gate
+		api.mu.Lock()
+	}
 	if api.FollowUpError != nil {
 		apiError(w, *api.FollowUpError)
 		return
@@ -197,6 +223,12 @@ func (api *CursorAPI) followUp(w http.ResponseWriter, agent *cursorAgent) {
 	run := &cursorRun{id: fmt.Sprintf("run-%d", len(agent.runs)+1), status: "CREATING"}
 	agent.runs = append(agent.runs, run)
 	agent.polls = 0
+	if api.HoldFollowUp {
+		api.mu.Unlock()
+		<-r.Context().Done()
+		api.mu.Lock()
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"run": map[string]any{"id": run.id, "agentId": agent.id, "status": run.status}})
 }
 

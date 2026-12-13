@@ -65,8 +65,11 @@ const (
 	// statusFailureBudget bounds how long run status may stay unreadable.
 	statusFailureBudget = 10 * time.Minute
 	// cancelBound keeps remote cancellation inside the owner's 5s grace.
-	cancelBound    = 3 * time.Second
-	createAttempts = 4
+	cancelBound = 3 * time.Second
+	// followUpCancelLookup bounds resolving an interrupted follow-up POST;
+	// with cancelBound it stays inside the owner's 5s cancellation grace.
+	followUpCancelLookup = 1500 * time.Millisecond
+	createAttempts       = 4
 	// MaxPromptBytes matches agentctl's prompt bound.
 	MaxPromptBytes = 8 << 20
 )
@@ -450,8 +453,24 @@ func (h *Helper) launch(ctx context.Context, client *Client, repo Repo, model *M
 			return h.cancelCreate(client, agentID)
 		}
 	}
+	var failure *APIError
+	switch {
+	case err == nil && created.Agent.ID == "":
+		// An accepted create with an unusable body (empty, say): read the
+		// agent by the ID this launch chose.
+		created, err = h.recoverCreated(ctx, client, agentID)
+	case errors.As(err, &failure) && failure.Ambiguous:
+		// Cursor may have accepted the create; adopt it if it exists.
+		if recovered, readErr := h.recoverCreated(ctx, client, agentID); readErr == nil {
+			created, err = recovered, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return h.cancelCreate(client, agentID)
+	}
 	if err != nil {
-		return h.fail(err, "create agent")
+		// Name the chosen ID: an uncertain create may still have started it.
+		return h.fail(err, "create agent "+agentID)
 	}
 	// A receipt is fresh only when it names the agent this launch chose.
 	if created.Agent.ID != agentID || !ValidRunID(created.Run.ID) {
@@ -500,7 +519,13 @@ func (h *Helper) followUp(ctx context.Context, client *Client, agentID, prompt s
 		if !errors.As(err, &failure) || !failure.Ambiguous {
 			return h.fail(err, "send follow-up")
 		}
-		check, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		// Cancellation leaves the owner's grace (5s) for this read plus the
+		// remote cancel in follow, so it gets a short budget.
+		budget := 30 * time.Second
+		if ctx.Err() != nil {
+			budget = followUpCancelLookup
+		}
+		check, cancel := context.WithTimeout(context.Background(), budget)
 		after, readErr := client.GetAgent(check, agentID)
 		cancel()
 		if readErr != nil || after.LatestRunID == before.LatestRunID || !ValidRunID(after.LatestRunID) {

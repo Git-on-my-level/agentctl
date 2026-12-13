@@ -155,7 +155,7 @@ func (a *app) cancelThroughOwner(ctx context.Context, renderer output.Renderer, 
 		if problem == nil {
 			execution = latest
 			if execution.State == model.StateCancelled {
-				return true, writeExecution(renderer, execution, "cancel")
+				return true, writeExecution(renderer, execution, "cancel", remoteCancelWarnings(execution)...)
 			}
 			if execution.State.Terminal() {
 				if pending != "" {
@@ -230,4 +230,20 @@ func parseCancel(args []string) (ref string, orphanIfGone bool, timeout time.Dur
 		return "", false, 0, usage
 	}
 	return ref, orphanIfGone, timeout, nil
+}
+
+// remoteCancelWarnings flags a cursor-cloud run whose remote cancellation
+// Cursor did not confirm: the local execution is cancelled, but the cloud
+// run may still be working.
+func remoteCancelWarnings(execution model.Execution) []output.Warning {
+	receipt := execution.CloudReceipt
+	if execution.Adapter != "cursor-cloud" || receipt == nil || receipt.RunID == "" {
+		return nil
+	}
+	switch receipt.RemoteCancel {
+	case "requested", "already_ended":
+		return nil
+	}
+	return []output.Warning{{Code: "cursor_cloud_cancel_unconfirmed", Message: "the execution is cancelled locally, but Cursor did not confirm the run's cancellation; it may still be working. Check it with agentctl await " + execution.ID.String() + " --watch-remote",
+		Details: map[string]any{"session_id": receipt.SessionID, "run_id": receipt.RunID, "remote_cancel": receipt.RemoteCancel}}}
 }

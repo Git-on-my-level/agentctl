@@ -234,8 +234,11 @@ func ContinuationArgv(adapterName string, base []string, promptDelivery, session
 // FailedContinuationArgv requires verified failed-turn persistence, either for
 // interruption or specifically for exited clients. A route verified only after
 // successful completion is insufficient; exited recovery need not allow steer.
+// A cursor-cloud agent lives in Cursor, not in the client: the Cloud Agents API
+// accepts a follow-up run on any agent whose run has ended (ERROR, EXPIRED or
+// CANCELLED included) and refuses one with agent_busy while a run is active.
 func FailedContinuationArgv(adapterName string, base []string, promptDelivery, sessionID string) ([]string, error) {
-	if !steerRoutes[adapterName].interruptible && adapterName != "zcode" && adapterName != "opencode" {
+	if !steerRoutes[adapterName].interruptible && adapterName != "zcode" && adapterName != "opencode" && adapterName != "cursor-cloud" {
 		return nil, capabilityError(CapabilityResume, "adapter has no verified failed-turn session recovery route")
 	}
 	return ContinuationArgv(adapterName, base, promptDelivery, sessionID)

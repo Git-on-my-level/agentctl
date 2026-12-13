@@ -189,8 +189,11 @@ type CloudReceipt struct {
 	// request the agent pushed, when it pushed one.
 	RunID     string `json:"run_id,omitempty"`
 	RunStatus string `json:"run_status,omitempty"`
-	Branch    string `json:"branch,omitempty"`
-	PRURL     string `json:"pr_url,omitempty"`
+	// RemoteCancel is what Cursor said when agentctl cancelled the run:
+	// requested, already_ended or failed. Empty when no cancel was sent.
+	RemoteCancel string `json:"remote_cancel,omitempty"`
+	Branch       string `json:"branch,omitempty"`
+	PRURL        string `json:"pr_url,omitempty"`
 }
 
 // DelegationNativePlan is private operational metadata retained with the admitted request.

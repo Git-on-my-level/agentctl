@@ -242,14 +242,16 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return c.responseError(response, data)
 	}
+	// A 2xx the client cannot read was still accepted: callers must treat the
+	// outcome as unknown, never as a refusal.
 	if len(data) > responseLimit {
-		return &APIError{Status: response.StatusCode, Code: "response_too_large", Message: "response exceeds 8 MiB"}
+		return &APIError{Status: response.StatusCode, Code: "response_too_large", Message: "response exceeds 8 MiB", Ambiguous: true}
 	}
 	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return nil
 	}
 	if err := json.Unmarshal(data, out); err != nil {
-		return &APIError{Status: response.StatusCode, Code: "invalid_response", Message: "response is not the documented JSON"}
+		return &APIError{Status: response.StatusCode, Code: "invalid_response", Message: "response is not the documented JSON", Ambiguous: true}
 	}
 	return nil
 }

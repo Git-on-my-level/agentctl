@@ -112,6 +112,28 @@ func TestHelperCreateRetryNeverDuplicatesAnAgent(t *testing.T) {
 	}
 }
 
+// A create Cursor accepted but answered unreadably is recovered by the
+// launch's own agent ID, never left running untracked or created twice.
+func TestHelperRecoversAnUnreadableCreateReceipt(t *testing.T) {
+	for name, body := range map[string]string{"empty": "", "garbled": "{not json", "html": "<html>gateway</html>"} {
+		api := testutil.NewCursorAPI(t, testKey)
+		api.CreateBody = &body
+		run := runHelper(t, context.Background(), api, testKey, "task", launchArgs...)
+		if run.code != 0 || len(api.AgentIDs()) != 1 || run.events[0].Type != "thread.started" || run.events[0].ThreadID != api.AgentIDs()[0] || run.last().Type != "turn.completed" {
+			t.Errorf("%s: %d %+v agents=%v", name, run.code, run.events, api.AgentIDs())
+		}
+	}
+	// When the agent cannot be read back, the failure names the chosen ID.
+	api := testutil.NewCursorAPI(t, testKey)
+	body := ""
+	api.CreateBody = &body
+	api.ReadError = &testutil.CursorAPIError{Status: 503, Code: "upstream_error", Message: "down"}
+	run := runHelper(t, context.Background(), api, testKey, "task", launchArgs...)
+	if run.code == 0 || len(api.AgentIDs()) != 1 || !strings.Contains(run.last().Message, api.AgentIDs()[0]) {
+		t.Fatalf("unrecoverable create %d %+v", run.code, run.events)
+	}
+}
+
 func TestHelperClassifiesAPIRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		failure testutil.CursorAPIError
@@ -217,6 +239,29 @@ func TestHelperFollowUpStartsOneNewRun(t *testing.T) {
 	})
 	if run := runHelper(t, context.Background(), api, testKey, "again", OpFollowUp, "--agent", agent, "-"); run.code != 1 || run.last().DiagnosticCode != DiagnosticFollowUpUncertain || api.Count(http.MethodPost, "/runs") != 3 {
 		t.Fatalf("ambiguous follow-up must not be resent %d %+v", run.code, run.events)
+	}
+}
+
+// Cancelling during a follow-up POST Cursor already accepted still finds the
+// new run and cancels it inside the owner's 5s grace.
+func TestHelperCancelledFollowUpCancelsTheAcceptedRun(t *testing.T) {
+	api := testutil.NewCursorAPI(t, testKey)
+	agent := runHelper(t, context.Background(), api, testKey, "task", launchArgs...).events[0].ThreadID
+	api.Set(func(api *testutil.CursorAPI) { api.HoldFollowUp, api.RunningPolls = true, 1000 })
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for api.Count(http.MethodPost, "/runs") == 0 {
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
+	started := time.Now()
+	run := runHelper(t, ctx, api, testKey, "next", OpFollowUp, "--agent", agent, "-")
+	if elapsed := time.Since(started); elapsed > 4500*time.Millisecond {
+		t.Fatalf("cancellation took %s", elapsed)
+	}
+	if run.code != 130 || run.last().RemoteCancel != "requested" || run.last().RunID != "run-2" || api.Count(http.MethodPost, "/run-2/cancel") != 1 {
+		t.Fatalf("cancelled follow-up %d %+v", run.code, run.events)
 	}
 }
 

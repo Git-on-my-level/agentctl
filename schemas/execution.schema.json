@@ -209,6 +209,7 @@
         "watch": {"$ref": "#/$defs/cloud_watch"},
         "run_id": {"type": "string", "pattern": "^run-[A-Za-z0-9-]{1,128}$", "description": "cursor-cloud: the run this turn created on the agent."},
         "run_status": {"type": "string", "pattern": "^[A-Z_]{1,64}$", "description": "One of CREATING, RUNNING, WAITING_FOR_BACKGROUND_WORK, FINISHED, ERROR, CANCELLED or EXPIRED (the API is in beta; a new value passes through). cursor-cloud: the run's last observed status; FINISHED for a completed execution."},
+        "remote_cancel": {"enum": ["requested", "already_ended", "failed"], "description": "cursor-cloud: Cursor's answer when agentctl cancelled the run. failed means the remote run may still be working; requested and already_ended confirm it stops or had stopped."},
         "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "cursor-cloud: the branch the agent pushed, when it pushed one."},
         "pr_url": {"type": "string", "format": "uri", "description": "cursor-cloud: the pull request the agent opened, when it opened one."}
       },

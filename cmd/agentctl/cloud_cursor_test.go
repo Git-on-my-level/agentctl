@@ -236,37 +236,59 @@ func TestCursorCloudRuntimeFailuresAreTyped(t *testing.T) {
 	if code == 0 || !strings.Contains(out, `"code":"cursor_cloud_run_failed"`) {
 		t.Fatalf("run error %d %s", code, out)
 	}
-	execution := f.execution(t, executionIDFromError(t, out))
+	failed := executionIDFromError(t, out)
+	execution := f.execution(t, failed)
 	if execution.CloudReceipt == nil || execution.CloudReceipt.RunStatus != "ERROR" || !cursorcloud.ValidAgentID(execution.CloudReceipt.SessionID) {
 		t.Fatalf("failed run keeps its receipt: %+v", execution.CloudReceipt)
+	}
+	// The agent outlives its failed run: a follow-up run continues it.
+	f.api.Set(func(api *testutil.CursorAPI) { api.FinalStatus, api.Results = "FINISHED", []string{"recovered"} })
+	code, answer := f.command(t, "retry", "continue", failed, "--request-key", "after-error", "--prompt-stdin", "--wait", "--content")
+	if code != 0 || answer != "recovered" || f.api.Count(http.MethodPost, "/v1/agents/"+execution.CloudReceipt.SessionID+"/runs") != 1 {
+		t.Fatalf("continue after ERROR %d %q %+v", code, answer, f.api.Requests())
 	}
 }
 
 func TestCursorCloudCancellationStopsTheRemoteRun(t *testing.T) {
-	f := newCursorCloudTest(t, false)
-	f.api.Set(func(api *testutil.CursorAPI) { api.RunningPolls = 100000 })
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	f.api.Set(func(api *testutil.CursorAPI) {
-		api.OnRunPoll = func(poll int) {
-			if poll == 3 {
-				cancel()
+	for name, tc := range map[string]struct {
+		refuse  *testutil.CursorAPIError
+		outcome string
+		warned  bool
+	}{
+		"accepted": {nil, "requested", false},
+		"refused":  {&testutil.CursorAPIError{Status: 401, Code: "error", Message: "Invalid API key"}, "failed", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCursorCloudTest(t, false)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f.api.Set(func(api *testutil.CursorAPI) {
+				api.RunningPolls, api.CancelError = 100000, tc.refuse
+				api.OnRunPoll = func(poll int) {
+					if poll == 3 {
+						cancel()
+					}
+				}
+			})
+			var stdout, stderr bytes.Buffer
+			a := testApp(&stdout, &stderr)
+			a.stdin = strings.NewReader("task")
+			code := a.run(ctx, []string{"--config", f.config, "--journal", f.journal, "--output", "json", "delegate", "--cwd", f.root, "--request-file", f.request, "--prompt-stdin", "--wait"})
+			if code == 0 || !strings.Contains(stdout.String(), `"remote_cancel":"`+tc.outcome+`"`) {
+				t.Fatalf("cancelled run %d %s", code, stdout.String())
 			}
-		}
-	})
-	var stdout, stderr bytes.Buffer
-	a := testApp(&stdout, &stderr)
-	a.stdin = strings.NewReader("task")
-	code := a.run(ctx, []string{"--config", f.config, "--journal", f.journal, "delegate", "--cwd", f.root, "--request-file", f.request, "--prompt-stdin", "--wait"})
-	if code == 0 {
-		t.Fatalf("cancelled run succeeded: %s", stdout.String())
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for f.api.Count(http.MethodPost, "/cancel") == 0 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if f.api.Count(http.MethodPost, "/cancel") != 1 {
-		t.Fatalf("remote run was not cancelled: %+v", f.api.Requests())
+			if f.api.Count(http.MethodPost, "/cancel") != 1 {
+				t.Fatalf("remote run was not cancelled: %+v", f.api.Requests())
+			}
+			execution := f.execution(t, executionIDFromError(t, stdout.String()))
+			receipt := execution.CloudReceipt
+			if execution.State != model.StateCancelled || receipt == nil || receipt.RemoteCancel != tc.outcome || receipt.RunID != "run-1" || !cursorcloud.ValidAgentID(receipt.SessionID) {
+				t.Fatalf("cancel receipt %s %+v", execution.State, receipt)
+			}
+			if warned := len(remoteCancelWarnings(execution)) == 1; warned != tc.warned {
+				t.Fatalf("unconfirmed-cancel warning %v want %v", warned, tc.warned)
+			}
+		})
 	}
 }
 
@@ -438,5 +460,68 @@ func TestCursorCloudWatchUpdateIgnoresStatusOnlyChanges(t *testing.T) {
 		if failure := watchCursorRun(context.Background(), snapshot, nil, "", opts, &result); failure != nil || result.WatchState != tc.state || polls != tc.polls {
 			t.Errorf("%s: state %q after %d polls (%+v)", name, result.WatchState, polls, failure)
 		}
+	}
+}
+
+// A continuation journals its reused agent before the follow-up POST lands;
+// the agent's latest run is then still the previous, finished one, which the
+// watch must not report as this turn's done.
+func TestCursorCloudWatchWaitsForTheContinuationsOwnRun(t *testing.T) {
+	f := newCursorCloudTest(t, false)
+	f.api.Set(func(api *testutil.CursorAPI) { api.Results = []string{"first", "second"} })
+	code, out := f.invoke("task", "--wait")
+	if code != 0 {
+		t.Fatalf("launch %d %s", code, out)
+	}
+	first := resultID(t, out)
+	gate := make(chan struct{})
+	f.api.Set(func(api *testutil.CursorAPI) { api.FollowUpGate = gate })
+	continued := make(chan string, 1)
+	go func() {
+		_, answer := f.command(t, "next", "continue", first, "--request-key", "turn-2", "--prompt-stdin", "--wait", "--content")
+		continued <- answer
+	}()
+	var id string
+	for deadline := time.Now().Add(10 * time.Second); id == "" && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if journal, err := store.Open(f.journal, store.Options{ReadOnly: true}); err == nil {
+			executions, _ := journal.ListExecutions(context.Background(), true)
+			journal.Close()
+			for _, execution := range executions {
+				if execution.ID.String() != first && !execution.State.Terminal() && cursorcloud.ValidAgentID(nativeSessionID(execution)) {
+					id = execution.ID.String()
+				}
+			}
+		}
+	}
+	if id == "" {
+		close(gate)
+		t.Fatal("the continuation never journaled its agent")
+	}
+	type watched struct {
+		code int
+		doc  cursorWatchDocument
+	}
+	result := make(chan watched, 1)
+	go func() {
+		code, doc := f.watch(t, id, "--until", "done")
+		result <- watched{code, doc}
+	}()
+	reads := f.api.Count(http.MethodGet, "/runs/run-1")
+	for deadline := time.Now().Add(10 * time.Second); f.api.Count(http.MethodGet, "/runs/run-1") < reads+3 && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case got := <-result:
+		close(gate)
+		t.Fatalf("watch ended on the previous run: %d %+v", got.code, got.doc)
+	default:
+	}
+	close(gate)
+	got := <-result
+	if got.code != 0 || got.doc.Result.WatchState != watchDone || got.doc.Result.RunID != "run-2" || got.doc.Result.RunStatus != "FINISHED" {
+		t.Fatalf("continuation watch %d %+v", got.code, got.doc)
+	}
+	if answer := <-continued; answer != "second" {
+		t.Fatalf("continuation answer %q", answer)
 	}
 }

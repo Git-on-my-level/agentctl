@@ -1035,8 +1035,10 @@ error text.
 client-chosen `agentId` (`bc-<uuid>`), retrying a transport failure, 5xx or
 rate limit up to four times with the same ID: a repeat returns
 `409 agent_id_conflict` and the helper adopts the agent it created, so a
-retry never makes a second agent. The receipt is fresh only when the
-response names that ID and a run. The agent ID is journaled as the native
+retry never makes a second agent. A `2xx` whose body is empty or not the
+documented JSON counts as accepted-but-unknown: the helper reads the agent
+back by its chosen ID, and if it cannot, the failure message names that ID.
+The receipt is fresh only when the response names that ID and a run. The agent ID is journaled as the native
 session as soon as the agent exists, so `status` and `await --watch-remote`
 see it while the run works. The helper then reads the run every 10 seconds
 until it is `FINISHED`, `ERROR`, `CANCELLED` or `EXPIRED`, tolerating
@@ -1063,7 +1065,9 @@ reply is `result --content` and `--wait --content`.
 | `cursor_cloud_agent_busy` | A follow-up while a run is still active |
 | `cursor_cloud_follow_up_uncertain` | A follow-up failed ambiguously and no new run was confirmed |
 
-A failed run keeps its receipt, so the agent can be opened or continued.
+A failed run keeps its receipt, so the agent can be opened or continued:
+the API accepts a follow-up run on an agent whose run ended `ERROR`,
+`EXPIRED` or `CANCELLED`.
 
 **Continue, cancel, steer.** `agentctl continue <id>` runs
 `<launcher> --agentctl-cursor-cloud follow-up --agent <agent> -` with the
@@ -1071,7 +1075,12 @@ frozen launcher, so a pooled agent stays on its account. A follow-up is not
 idempotent: after an ambiguous failure the helper reads the agent's latest
 run instead of resending. `agentctl cancel <id>` (or an interrupted
 `--wait`) stops the helper, which cancels the active run within 3 seconds
-and records `remote_cancel` (`requested`, `already_ended` or `failed`).
+and records `remote_cancel` (`requested`, `already_ended` or `failed`) in
+the cancelled execution's `cloud_receipt` and the interrupted `--wait`
+error. When Cursor did not confirm the cancel, `agentctl cancel` adds the
+warning `cursor_cloud_cancel_unconfirmed`: the run may still be working.
+A cancel that lands during a follow-up POST reads the new run back within
+1.5 seconds and cancels it.
 Steering is unavailable: the API's steer delivery is not mapped.
 
 **Watching.** `agentctl await <id> --watch-remote` waits for the agent ID,
@@ -1084,8 +1093,12 @@ then reads the agent's run through the execution's own launcher
 (`correlation: "cursor_agent_api"`, `baseline_status: "not_applicable"`).
 An active run is progress: `--stall-timeout` trips only when no snapshot
 succeeds for that long, `--first-push-timeout` applies only to `--until
-first-push`, and `--cwd` is ignored. An auth refusal returns the
-`cursor_cloud_auth_required` key guidance.
+first-push`, and `--cwd` is ignored. A run-status change alone is not a
+`commit_update`. While a turn runs with no `run_id` in its receipt, a
+continuation's agent can still point at the previous, ended run, so a
+terminal status counts only once the journal names this turn's run (or the
+turn ends). An auth refusal returns the `cursor_cloud_auth_required` key
+guidance.
 
 ### Cloud login readiness
 
