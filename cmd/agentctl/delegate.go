@@ -571,8 +571,8 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		autoCompactWindow = request.Selector.Settings.AutoCompactWindow
 		environment = request.Selector.Settings.Environment
 		branch = request.Selector.Settings.Branch
-		if request.Selector.Settings.Repo != "" && !launchrecipe.SupportsCloudEnvironment(selected.Harness) {
-			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_repo_unavailable", "selector.settings.repo picks a codex-cloud or claude-cloud saved environment; other harnesses refuse it").WithDetail("resolved_harness", selected.Harness))
+		if request.Selector.Settings.Repo != "" && !launchrecipe.CloudLaunch(selected.Harness) {
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_repo_unavailable", "selector.settings.repo targets a codex-cloud, claude-cloud or cursor-cloud repository; other harnesses refuse it").WithDetail("resolved_harness", selected.Harness))
 		}
 		if request.Selector.Settings.HandoffContract != "" && !launchrecipe.SupportsCloudEnvironment(selected.Harness) {
 			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_handoff_contract_unavailable", "selector.settings.handoff_contract requires codex-cloud or claude-cloud").WithDetail("resolved_harness", selected.Harness))
@@ -587,8 +587,9 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	}
 	var cloud *model.CloudTarget
 	cloudCLI := launchrecipe.SupportsCloudEnvironment(selected.Harness)
-	handoff := selected.Harness == "cursor-cloud"
-	if cloudCLI || handoff {
+	cursorCloud := selected.Harness == "cursor-cloud"
+	repo := ""
+	if cloudCLI || cursorCloud {
 		if selector.Harness != selected.Harness && selector.Pool == "" {
 			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_harness_required", "name the cloud harness or a pool explicitly to delegate to a pushed remote").WithDetail("resolved_harness", selected.Harness))
 		}
@@ -648,16 +649,24 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 			}
 		}
 		// The saved Codex Cloud environment owns its repository and ref, so only
-		// cursor-cloud reads the local checkout's target.
-		if handoff {
-			cloud, problem = resolveCloudTarget(cwd, branch)
+		// cursor-cloud reads the local checkout's target: its GitHub origin and
+		// the pushed branch the agent starts from.
+		if cursorCloud {
+			requested := ""
+			if cloudRequest.repoSource == "selector.settings.repo" {
+				requested = cloudRequest.repo
+			}
+			cloud, problem = resolveCloudTarget(cwd, branch, requested)
 			if problem != nil {
 				return recoverAdmission(problem)
 			}
-			branch = cloud.Branch
+			if pool.capacity != nil {
+				cloud.Account = pool.capacity.Account
+			}
+			repo, branch = cloud.Repo, cloud.Branch
 		}
 	}
-	recipe, err := launchrecipe.Build(launchrecipe.Input{Harness: selected.Harness, Model: selected.Model, Speed: selected.Speed, Effort: selected.Effort, Executable: executable, CursorWorkspaceTrust: trust, Access: access, UnattendedCodingPermissions: codingGrant, AutoCompactWindow: autoCompactWindow, Environment: environment, Branch: branch})
+	recipe, err := launchrecipe.Build(launchrecipe.Input{Harness: selected.Harness, Model: selected.Model, Speed: selected.Speed, Effort: selected.Effort, Executable: executable, CursorWorkspaceTrust: trust, Access: access, UnattendedCodingPermissions: codingGrant, AutoCompactWindow: autoCompactWindow, Environment: environment, Branch: branch, Repo: repo})
 	if err != nil {
 		problem := delegateError(output.CodeCapabilityUnavailable, "delegate_recipe_unavailable", err.Error())
 		var issue *launchrecipe.Error
@@ -699,10 +708,6 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		if problem := resolveZCodeEffort(&binding.Resolved.Settings, recipe.Env, selected.Effort, cwd); problem != nil {
 			return recoverAdmission(problem)
 		}
-	}
-	if handoff {
-		binding.NativePlan = nil
-		return writeCursorCloudHandoff(renderer, *binding, *cloud, prompt, opts)
 	}
 	if !opts.plan {
 		// Plans stay offline; a real launch checks the chosen launcher's
@@ -926,6 +931,8 @@ func writeDelegatePlan(renderer output.Renderer, binding model.DelegationBinding
 	}
 	if binding.Resolved.Harness == "claude-cloud" {
 		result["lifecycle"].(map[string]any)["collection"] = claudeCloudCollection
+	} else if binding.Resolved.Harness == "cursor-cloud" {
+		result["lifecycle"].(map[string]any)["collection"] = cursorCloudCollection
 	} else if launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
 		if codexCloudExecPlan(binding, receipt) {
 			result["lifecycle"].(map[string]any)["collection"] = codexCloudCollection
@@ -938,7 +945,7 @@ func writeDelegatePlan(renderer output.Renderer, binding model.DelegationBinding
 	}
 	if len(replay) != 0 && failedResultReplay(replay[0], true) {
 		result["replayed"] = true
-		if !launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
+		if !launchrecipe.CloudLaunch(binding.Resolved.Harness) {
 			actions = append(actions, retryWithNewKeyAction(replay[0]))
 		}
 	}
@@ -955,12 +962,6 @@ func (opts delegateOptions) needsResultContent() bool {
 }
 
 func validateDelegateRoute(harness string, opts delegateOptions) *output.Error {
-	if harness == "cursor-cloud" && opts.sshForwarded {
-		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_host_unavailable", "cursor-cloud handoff must run on the calling host")
-	}
-	if harness == "cursor-cloud" && opts.needsResultContent() {
-		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_content_unavailable", "cursor-cloud delegation returns a handoff; collect task content from the host CloudAgent tool")
-	}
 	if harness == "claude-cloud" && opts.needsResultContent() {
 		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_content_unavailable", "claude-cloud returns a cloud session receipt, not an answer; watch the session's pushes with agentctl await <id> --watch-remote")
 	}
@@ -996,7 +997,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 		}
 		if problem != nil && failedResultReplay(execution, reused) {
 			problem.WithDetail("replayed", true).WithDetail("reused", true)
-			if !launchrecipe.SupportsCloudEnvironment(execution.Adapter) {
+			if !launchrecipe.CloudLaunch(execution.Adapter) {
 				problem.WithActions(retryWithNewKeyAction(execution))
 			}
 		}
@@ -1075,7 +1076,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 		execution = latest
 	}
 	var outcome *model.Outcome
-	cloudCLI := launchrecipe.SupportsCloudEnvironment(execution.Adapter)
+	cloudCLI := launchrecipe.CloudLaunch(execution.Adapter)
 	if opts.wait {
 		armWaiter()
 		if execution.Observation.Integrity == model.IntegrityConflicted {
@@ -1199,7 +1200,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 				// The first Claude action watches the local receipt's journal.
 				actions[0].Argv = append(actions[0].Argv, "--journal", absoluteJournalPath(c.journalPath))
 			}
-			if execution.State == model.StateCompleted && execution.CloudReceipt != nil && adapter.IsCodexCloudThreadID(execution.CloudReceipt.SessionID) {
+			if execution.State == model.StateCompleted && execution.CloudReceipt != nil && (adapter.IsCodexCloudThreadID(execution.CloudReceipt.SessionID) || execution.Adapter == "cursor-cloud") {
 				actions = append([]output.NextAction{{Label: "Retrieve the cloud turn's final answer", Argv: []string{"agentctl", "result", execution.ID.String(), "--content"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}}}, actions...)
 			}
 			if !execution.State.Terminal() {

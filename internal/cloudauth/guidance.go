@@ -23,12 +23,13 @@ var (
 	claudeCloudLauncher = regexp.MustCompile(`^claude-([A-Za-z0-9][A-Za-z0-9._-]*)-cloud$`)
 	claudeLocalLauncher = regexp.MustCompile(`^claude-([A-Za-z0-9][A-Za-z0-9._-]*)$`)
 	codexAccountLaunch  = regexp.MustCompile(`^codex-([A-Za-z0-9][A-Za-z0-9._-]*)$`)
+	cursorAccountLaunch = regexp.MustCompile(`^cursor-([A-Za-z0-9][A-Za-z0-9._-]*)$`)
 	shellBare           = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`)
 )
 
 // Account names the account a launcher is scoped to: the <acct> of
-// claude-<acct>-cloud, claude-<acct> or codex-<acct>, or "" for a bare or
-// generic launcher (claude, claude-cloud, codex, codex-cloud, ...).
+// claude-<acct>-cloud, claude-<acct>, codex-<acct> or cursor-<acct>, or ""
+// for a bare or generic launcher (claude, claude-cloud, codex, agentctl, ...).
 func Account(harness, executable string) string {
 	base := filepath.Base(executable)
 	switch harness {
@@ -41,8 +42,19 @@ func Account(harness, executable string) string {
 		}
 	case CodexCloud:
 		return codexAccount(base)
+	case CursorCloud:
+		return cursorAccount(base)
 	}
 	return ""
+}
+
+// cursorAccount is the <acct> of a hostctl cursor-<acct> launcher.
+func cursorAccount(base string) string {
+	match := cursorAccountLaunch.FindStringSubmatch(base)
+	if match == nil || match[1] == "agent" || match[1] == "account" || strings.HasPrefix(match[1], "account-") {
+		return ""
+	}
+	return match[1]
 }
 
 // genericSuffixes are launcher names that carry no account.
@@ -80,8 +92,28 @@ func RefreshGuidance(harness, executable string) Guidance {
 			exe = "codex"
 		}
 		return codexGuidance(exe)
+	case CursorCloud:
+		return cursorGuidance(exe)
 	}
 	return Guidance{Argv: []string{}}
+}
+
+// cursorGuidance names how to replace a Cursor user API key. Cursor has no
+// interactive CLI login for the Cloud Agents API: a key is created in the
+// dashboard and stored where the account launcher reads it.
+func cursorGuidance(exe string) Guidance {
+	never := " Create the key at https://cursor.com/dashboard (API Keys) while signed in to that account. Never put the key in agentctl config, request JSON, argv or a prompt, and do NOT run `cursor-agent login` (it changes the default account's login, not the key)."
+	if account := cursorAccount(filepath.Base(exe)); account != "" {
+		ref := "cursor-" + account + "-api-key"
+		g := Guidance{Argv: []string{"hostctl", "secrets", "set", "--ref", ref, "--overwrite", "--attended"}, IsolatedTarget: "hostctl secret " + ref}
+		g.Guardrail = "replaces only the cursor-" + account + " launcher's API key (hostctl secret " + ref + "); other accounts and the default cursor-agent login are untouched." + never
+		g.Command = shellCommand(g.Argv)
+		return g
+	}
+	g := Guidance{Argv: []string{}, IsolatedTarget: "CURSOR_API_KEY"}
+	g.Guardrail = "set CURSOR_API_KEY in the environment agentctl runs in, or configure the account's launcher (cursor-<acct>) as the cursor-cloud executable." + never
+	g.Command = "export CURSOR_API_KEY=<new key>"
+	return g
 }
 
 func claudeGuidance(exe string) Guidance {

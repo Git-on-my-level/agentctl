@@ -119,7 +119,8 @@ type CarryForwardResult struct {
 }
 
 // CloudTarget is the cloud target resolved at delegate preflight. cursor-cloud
-// records the repository and branch of the local checkout. codex-cloud records
+// records the GitHub repository and starting branch of the local checkout and
+// the pool account. codex-cloud records
 // the target repository when one was known, the saved environment that runs
 // it, the configured key that chose that environment, and the pool account.
 //
@@ -183,6 +184,13 @@ type CloudReceipt struct {
 	Collection string      `json:"collection,omitempty"`
 	RunTag     string      `json:"run_tag,omitempty"`
 	Watch      *CloudWatch `json:"watch,omitempty"`
+	// RunID, RunStatus, Branch and PRURL describe a cursor-cloud run: the
+	// run this turn created, its terminal status, and the branch and pull
+	// request the agent pushed, when it pushed one.
+	RunID     string `json:"run_id,omitempty"`
+	RunStatus string `json:"run_status,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+	PRURL     string `json:"pr_url,omitempty"`
 }
 
 // DelegationNativePlan is private operational metadata retained with the admitted request.

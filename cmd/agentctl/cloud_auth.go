@@ -80,13 +80,23 @@ func cloudAuthDetails(target cloudAuthTarget, check cloudauth.Check, guidance cl
 }
 
 func cloudAuthRefreshAction(guidance cloudauth.Guidance) output.NextAction {
+	if len(guidance.Argv) == 0 {
+		// cursor-cloud without a launcher: the key belongs in agentctl's
+		// environment, which no command here can set.
+		return output.NextAction{Label: "Provide CURSOR_API_KEY to agentctl, or configure the account launcher as the cursor-cloud executable", Argv: []string{"agentctl", "help", "delegate"}, SideEffectClass: output.ReadOnly,
+			Preconditions: []string{"a Cursor user API key created by the account owner"}}
+	}
 	return output.NextAction{Label: "Sign the launcher's own account in again (interactive; never copy credentials)", Argv: append([]string{}, guidance.Argv...), Mutates: true,
 		SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"interactive sign-in by the account owner"}}
 }
 
 func cloudAuthRequiredError(target cloudAuthTarget, check cloudauth.Check, guidance cloudauth.Guidance) *output.Error {
 	code := adapter.CloudAuthRequiredCode(target.harness)
-	problem := output.NewError(output.CodeAuthenticationRequired, target.harness+" launcher needs a fresh sign-in; nothing was launched and no other account was tried. Run `"+guidance.Command+"` interactively: "+guidance.Guardrail, false)
+	message := target.harness + " launcher needs a fresh sign-in; nothing was launched and no other account was tried. Run `" + guidance.Command + "` interactively: " + guidance.Guardrail
+	if target.harness == cloudauth.CursorCloud {
+		message = "cursor-cloud has no valid CURSOR_API_KEY for this launcher's account; nothing was launched and no other account was tried. Replace the key with `" + guidance.Command + "`: " + guidance.Guardrail
+	}
+	problem := output.NewError(output.CodeAuthenticationRequired, message, false)
 	problem.WithDetail("diagnostic_code", code)
 	for key, value := range cloudAuthDetails(target, check, guidance) {
 		problem.WithDetail(key, value)
@@ -148,7 +158,7 @@ func cloudAuthActions(report cloudauth.Report) []output.NextAction {
 	seen := map[string]bool{}
 	var actions []output.NextAction
 	for _, entry := range report.Targets {
-		if entry.Status != cloudauth.StatusAuthRequired || seen[entry.RefreshCommand] {
+		if entry.Status != cloudauth.StatusAuthRequired || seen[entry.RefreshCommand] || len(entry.RefreshArgv) == 0 {
 			continue
 		}
 		seen[entry.RefreshCommand] = true

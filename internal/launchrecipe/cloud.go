@@ -2,6 +2,7 @@ package launchrecipe
 
 import (
 	"encoding/json"
+	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
 	"regexp"
 	"strings"
 )
@@ -17,6 +18,14 @@ var claudeCloudEnvironmentPattern = regexp.MustCompile(`^env_[A-Za-z0-9]{8,64}$`
 // saved, account-scoped environment ID: codex-cloud and claude-cloud.
 func SupportsCloudEnvironment(harness string) bool {
 	return harness == "codex-cloud" || harness == "claude-cloud"
+}
+
+// CloudLaunch reports a harness whose launcher starts remote cloud work and
+// records a cloud receipt: codex-cloud, claude-cloud and cursor-cloud. The
+// remote work can outlive or hold state beyond the local process, so a
+// failed launch is never retried under a new request key automatically.
+func CloudLaunch(harness string) bool {
+	return SupportsCloudEnvironment(harness) || harness == "cursor-cloud"
 }
 
 // ValidCloudEnvironment is the harness-neutral shape check of a stored
@@ -128,10 +137,7 @@ func buildCloud(in Input, harness, model, speed, effort string) (Recipe, error) 
 		return buildClaudeCloud(in, model)
 	}
 	if harness == "cursor-cloud" {
-		if in.Executable != "" {
-			return Recipe{}, fail("cloud_executable_unavailable", "cursor-cloud uses the host CloudAgent tool")
-		}
-		return Recipe{}, nil
+		return buildCursorCloud(in, model)
 	}
 	if RuntimeEnvironmentID(in.Environment) {
 		return Recipe{}, fail("cloud_runtime_environment", "ccarenv_ IDs name a cloud task's runtime; use the saved environment ID <owner>~asenvcfg_<hex>")
@@ -170,4 +176,27 @@ func buildClaudeCloud(in Input, model string) (Recipe, error) {
 func ClaudeCloudSettings(environment string) string {
 	body, _ := json.Marshal(map[string]any{"remote": map[string]string{"defaultEnvironmentId": environment}})
 	return string(body)
+}
+
+// buildCursorCloud runs agentctl's Cloud Agents API helper, directly or
+// through the account launcher that exports CURSOR_API_KEY:
+// `<launcher> --agentctl-cursor-cloud launch --repo https://github.com/OWNER/REPO
+// --ref BRANCH --model MODEL -`. The prompt arrives on stdin, as for a
+// follow-up run.
+func buildCursorCloud(in Input, model string) (Recipe, error) {
+	if !ValidCloudRepo(in.Repo) || !strings.Contains(in.Repo, "/") {
+		return Recipe{}, fail("cloud_repository_unavailable", "cursor-cloud requires the GitHub owner/repo of the target checkout")
+	}
+	if !ValidCloudBranch(in.Branch) {
+		return Recipe{}, fail("invalid_cloud_branch", "cursor-cloud requires a valid starting branch")
+	}
+	if _, err := cursorcloud.ParseModel(model); err != nil {
+		return Recipe{}, fail("invalid_model", err.Error())
+	}
+	exe, err := resolveExecutable("cursor-cloud", in.Executable)
+	if err != nil {
+		return Recipe{}, err
+	}
+	argv := []string{exe, cursorcloud.HelperFlag, cursorcloud.OpLaunch, "--repo", cursorcloud.RepoURL(in.Repo), "--ref", in.Branch, "--model", model, "-"}
+	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryStdin}, nil
 }

@@ -1,5 +1,5 @@
-// Package cloudauth checks whether a cloud launcher (claude-cloud or
-// codex-cloud) holds a usable login, and names the launcher-scoped command
+// Package cloudauth checks whether a cloud launcher (claude-cloud,
+// codex-cloud or cursor-cloud) holds a usable login, and names the launcher-scoped command
 // that refreshes one without touching another account's credentials.
 //
 // The probe runs the native CLI's own status command with no stdin, a 5s
@@ -14,10 +14,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
 	"github.com/Git-on-my-level/agentctl/internal/diagnostic"
 )
 
@@ -25,6 +27,7 @@ import (
 const (
 	ClaudeCloud = "claude-cloud"
 	CodexCloud  = "codex-cloud"
+	CursorCloud = "cursor-cloud"
 )
 
 // Check statuses.
@@ -41,6 +44,8 @@ const (
 	ReasonWrongAuthMethod        = "wrong_auth_method"
 	ReasonUnsupportedOAuthMethod = "wrong_auth_method_oauth_token"
 	ReasonUnsupportedAPIMethod   = "wrong_auth_method_api_key"
+	ReasonMissingAPIKey          = "missing_api_key"
+	ReasonInvalidAPIKey          = "invalid_api_key"
 	ReasonExpired                = "expired"
 	ReasonExpiringSoon           = "expiring_soon"
 	ReasonExecutableNotFound     = "executable_not_found"
@@ -69,7 +74,9 @@ type Check struct {
 }
 
 // Supported reports whether harness has a cloud login this package checks.
-func Supported(harness string) bool { return harness == ClaudeCloud || harness == CodexCloud }
+func Supported(harness string) bool {
+	return harness == ClaudeCloud || harness == CodexCloud || harness == CursorCloud
+}
 
 // Probe asks executable for its login state. An unsupported harness or a
 // probe that cannot decide returns StatusUnverified, never StatusOK.
@@ -87,6 +94,10 @@ func ProbeInDir(ctx context.Context, harness, executable, dir string, now time.T
 		args = []string{"auth", "status", "--json"}
 	case CodexCloud:
 		args = []string{"login", "status"}
+	case CursorCloud:
+		// agentctl's own API helper, through the account launcher when one
+		// is configured: GET /v1/me with the key the launcher exports.
+		args = []string{cursorcloud.HelperFlag, cursorcloud.OpAuthStatus}
 	default:
 		return check
 	}
@@ -94,20 +105,75 @@ func ProbeInDir(ctx context.Context, harness, executable, dir string, now time.T
 		check.Reason = ReasonExecutableNotFound
 		return check
 	}
-	stdout, stderr, exitCode, notFound := run(ctx, executable, dir, args)
+	var env []string
+	if harness == CursorCloud {
+		executable, env = CursorCloudInvocation(executable)
+	}
+	stdout, stderr, exitCode, notFound := run(ctx, executable, dir, env, args)
 	if notFound {
 		check.Reason = ReasonExecutableNotFound
 		return check
 	}
-	if harness == ClaudeCloud {
+	switch harness {
+	case ClaudeCloud:
 		return classifyClaude(check, stdout, exitCode, now)
+	case CursorCloud:
+		return classifyCursor(check, stdout, exitCode)
 	}
 	return classifyCodex(check, append(stdout, stderr...), exitCode)
 }
 
+// CursorCloudInvocation resolves a cursor-cloud executable: agentctl itself
+// for the self sentinel, else the account launcher, which execs
+// $CURSOR_ACCOUNT_REAL (this agentctl) after exporting CURSOR_API_KEY.
+func CursorCloudInvocation(executable string) (string, []string) {
+	self, err := os.Executable()
+	if err != nil || self == "" {
+		self = cursorcloud.SelfExecutable
+	}
+	if executable == "" || executable == cursorcloud.SelfExecutable {
+		executable = self
+	}
+	return executable, []string{cursorcloud.RealEnv + "=" + self}
+}
+
+// classifyCursor reads the helper's one auth.status line. Only fixed words
+// are read; the key and its owner are never printed by the helper.
+func classifyCursor(check Check, stdout []byte, exitCode int) Check {
+	var status struct {
+		Type    string `json:"type"`
+		Status  string `json:"status"`
+		Reason  string `json:"reason"`
+		KeyKind string `json:"key_kind"`
+	}
+	decoded := false
+	for line := range bytes.SplitSeq(bytes.TrimSpace(stdout), []byte("\n")) {
+		if json.Unmarshal(bytes.TrimSpace(line), &status) == nil && status.Type == "auth.status" {
+			decoded = true
+		}
+	}
+	switch {
+	case decoded && status.Status == StatusOK && exitCode == 0:
+		check.Status, check.Reason, check.AuthMethod = StatusOK, "", "api_key"
+		if kind := safeWord(status.KeyKind); kind != "" {
+			check.AuthMethod = "api_key_" + kind
+		}
+	case decoded && status.Status == StatusAuthRequired && status.Reason == ReasonInvalidAPIKey:
+		check.Status, check.Reason = StatusAuthRequired, ReasonInvalidAPIKey
+	case decoded && status.Status == StatusAuthRequired:
+		check.Status, check.Reason = StatusAuthRequired, ReasonMissingAPIKey
+	case !decoded && exitCode == exitConfigError:
+		// The hostctl cursor-account launcher exits 78 without its key file.
+		check.Status, check.Reason = StatusAuthRequired, ReasonMissingAPIKey
+	default:
+		check.Status, check.Reason = StatusUnverified, ReasonProbeFailed
+	}
+	return check
+}
+
 // run starts executable with no stdin and bounded output. exitCode is -1
 // when the process did not exit normally (start failure, timeout, signal).
-func run(ctx context.Context, executable, dir string, args []string) (stdout, stderr []byte, exitCode int, notFound bool) {
+func run(ctx context.Context, executable, dir string, env, args []string) (stdout, stderr []byte, exitCode int, notFound bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -118,6 +184,9 @@ func run(ctx context.Context, executable, dir string, args []string) (stdout, st
 		cmd.Dir = dir
 	}
 	cmd.Stdin = nil
+	if len(env) != 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	// A launcher whose child keeps the pipes open must not hold the probe.
 	cmd.WaitDelay = time.Second
 	out := &boundedBuffer{limit: probeOutputLimit}

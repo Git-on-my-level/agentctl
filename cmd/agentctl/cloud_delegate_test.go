@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
+	"github.com/Git-on-my-level/agentctl/internal/testutil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -264,36 +266,6 @@ func TestCodexCloudPreflightRequiresEnvironment(t *testing.T) {
 	}
 }
 
-func TestCursorCloudHandoffNeverStartsAProcess(t *testing.T) {
-	f := cloudFixture(t, "cursor-cloud", "https://github.com/owner/project.git", "exit 5", true)
-	f.selectRequest(t, `{"pool":"cloud","settings":{"branch":"review/one"}}`)
-	// Git itself is unavailable after setup. Handoff must only read metadata.
-	t.Setenv("PATH", t.TempDir())
-	for _, flags := range [][]string{{"--plan"}, nil, {"--detach"}, {"--wait"}} {
-		code, out := f.invoke("PRIVATE PROMPT", flags...)
-		for _, want := range []string{`"launch_status":"handoff"`, `"host_tool":"CloudAgent"`, `"model":"fixture-model"`, `"repo":"owner/project"`, `"branch":"review/one"`, `"prompt_stdin":true`, `"next_actions":[]`, `"pool":"cloud"`} {
-			if code != 0 || !strings.Contains(out, want) {
-				t.Fatalf("handoff %v exit %d missing %s: %s", flags, code, want, out)
-			}
-		}
-		if strings.Contains(out, "PRIVATE PROMPT") {
-			t.Fatalf("prompt leaked into handoff: %s", out)
-		}
-	}
-	if _, err := os.Stat(f.journal); !os.IsNotExist(err) {
-		t.Fatalf("handoff created a journal or stat failed: %v", err)
-	}
-	prompt := filepath.Join(f.root, "task.txt")
-	if err := os.WriteFile(prompt, []byte("PRIVATE PROMPT"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	f.selectRequest(t, `{"harness":"cursor-cloud","model":"fixture-model"}`)
-	code, out := f.command(t, "", "delegate", "--cwd", f.root, "--request-file", f.request, "--prompt-file", prompt)
-	if code != 0 || !strings.Contains(out, `"prompt_path":`) || !strings.Contains(out, `"branch":"fixture/main"`) || strings.Contains(out, "prompt_stdin") {
-		t.Fatalf("file handoff %d: %s", code, out)
-	}
-}
-
 func TestCloudDelegationRejectsInvalidTargets(t *testing.T) {
 	for _, harness := range []string{"codex-cloud", "cursor-cloud"} {
 		t.Run(harness, func(t *testing.T) {
@@ -357,11 +329,17 @@ func TestCloudDelegateMaintenanceOnlyRunsForLaunch(t *testing.T) {
 		harness, selector string
 		pool, maintenance bool
 	}{
-		{"cursor-cloud", `{"pool":"cloud"}`, true, false},
-		{"cursor-cloud", `{"harness":"cursor-cloud","model":"fixture-model"}`, false, false},
+		{"cursor-cloud", `{"pool":"cloud"}`, true, true},
+		{"cursor-cloud", `{"harness":"cursor-cloud","model":"fixture-model"}`, false, true},
 		{"codex-cloud", `{"harness":"codex-cloud","model":"fixture-model"}`, false, true},
 	} {
 		t.Run(tc.selector, func(t *testing.T) {
+			if tc.harness == "cursor-cloud" {
+				api := testutil.NewCursorAPI(t, cursorTestKey)
+				t.Setenv(cursorcloud.KeyEnv, cursorTestKey)
+				t.Setenv(cursorcloud.BaseURLEnv, api.Server.URL)
+				t.Setenv(cursorcloud.PollEnv, "10ms")
+			}
 			f := cloudFixture(t, tc.harness, "git@github.com:owner/project", codexCloudJSONL, tc.pool)
 			f.selectRequest(t, tc.selector)
 			var stdout, stderr bytes.Buffer

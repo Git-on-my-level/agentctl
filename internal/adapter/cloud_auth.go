@@ -19,6 +19,8 @@ func CloudAuthRequiredCode(harness string) string {
 		return ClaudeCloudAuthRequired
 	case cloudauth.CodexCloud:
 		return CodexCloudAuthRequired
+	case cloudauth.CursorCloud:
+		return CursorCloudAuthRequired
 	}
 	return ""
 }
@@ -81,4 +83,7 @@ func ApplyCloudAuthGuidance(result *Result, harness, executable string) {
 		result.Data["account"] = account
 	}
 	result.Error = harness + " needs a fresh sign-in for this launcher's account: run `" + guidance.Command + "` interactively; " + guidance.Guardrail
+	if harness == cloudauth.CursorCloud {
+		result.Error = "cursor-cloud has no valid CURSOR_API_KEY for this launcher's account: replace it with `" + guidance.Command + "`; " + guidance.Guardrail
+	}
 }

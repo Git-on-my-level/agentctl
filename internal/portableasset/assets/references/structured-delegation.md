@@ -108,16 +108,25 @@ message. Set `selector.settings.handoff_contract` to `none` to opt out.
 `--plan` shows the contract and any footer. Neither cloud CLI adds a footer
 on `continue`.
 
-For Cursor, push the GitHub branch first and use `selector.settings.branch`
-to override it. Codex Cloud `delegate --wait` returns the cloud thread ID and
+Codex Cloud `delegate --wait` returns the cloud thread ID and
 the turn's final answer after the cloud turn ends; `--content` and
 `result --content` return the answer. Continue the thread with
-`agentctl continue <id>`, which keeps the account. Content flags are
-unavailable for Cursor Cloud. Cursor Cloud handoff runs
-on the calling host, including when selected by a pool. When
-`launch_status=handoff`, call the host native CloudAgent tool with the
-handoff model, repo, branch and original prompt only when launching.
-Deduplicate host calls by request key.
+`agentctl continue <id>`, which keeps the account.
+
+**Cursor Cloud also blocks until the run ends.** `cursor-cloud` creates an
+agent through the Cursor Cloud Agents API on the checkout's GitHub `origin`.
+Push the branch first; `selector.settings.branch` overrides the current one,
+and `selector.settings.repo` must match the origin. The pool candidate's
+`executable` is the account launcher (`cursor-<acct>`) that supplies
+`CURSOR_API_KEY`. `--wait` returns `cloud_receipt` (agent `session_id`,
+`session_url`, `run_id`, `run_status`, `branch`, `pr_url`) and `--content`
+the run's final reply; prefer `--detach` then `agentctl await <id> --content`.
+`agentctl await <id> --watch-remote [--until first-push|update|done]` reads
+the run from the API while it works, `agentctl continue <id>` sends a
+follow-up run to the same agent and account (`cursor_cloud_agent_busy` while
+a run is active), and `agentctl cancel <id>` cancels the remote run.
+Failures are typed: `cursor_cloud_repo_not_connected`,
+`cursor_cloud_quota_exhausted`, `cursor_cloud_run_failed` and others.
 
 `claude-cloud` runs from a checkout whose GitHub `origin` is the target (a
 different `selector.settings.repo` is refused) with an Anthropic-hosted
@@ -144,10 +153,10 @@ original `Agentctl-Run` and final `Agentctl-Status: done` or `blocked` trailers
 unless the initial request opted out. Preview it in `native.handoff_reminder`
 with `--plan`. Watch the follow-up ID for new pushes.
 
-Before a real `codex-cloud`/`claude-cloud` launch or `continue` (never
+Before a real `codex-cloud`/`claude-cloud`/`cursor-cloud` launch or `continue` (never
 `--plan`), agentctl asks the chosen launcher for its login state. Signed
-out, expired or wrong method: exit 7, `diagnostic_code`
-`codex_cloud_auth_required`/`claude_cloud_auth_required`, nothing
+out, expired, wrong method or a missing or revoked Cursor key: exit 7, `diagnostic_code`
+`codex_cloud_auth_required`/`claude_cloud_auth_required`/`cursor_cloud_auth_required`, nothing
 journaled, no failover to another pool account. Do not retry or switch
 accounts; report `details.refresh_command` and `details.guardrail` to the
 account owner, who runs it interactively. Never run bare `claude auth

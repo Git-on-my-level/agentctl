@@ -562,9 +562,30 @@ exactly one account's configuration; otherwise delegate refuses with
 `delegate_cloud_environment_account_unmatched` or
 `delegate_cloud_environment_account_ambiguous`, and an inferred pool never
 falls back to the default account. `config doctor` reports each cloud
-candidate's configured keys as `capacity.pool.NAME.candidate.N.environments`. Cursor accepts `selector.settings.branch` and
-defaults to the current Git branch. Push the branch before launch and
-configure the native provider to access it. Cursor uses the host native
-CloudAgent tool for the resolved repository and branch.
-A model flag records the requested model. Cloud model availability and
-effective model are unverified by agentctl.
+candidate's configured keys as `capacity.pool.NAME.candidate.N.environments`.
+
+`cursor-cloud` has no saved environment: agentctl creates the agent through
+the Cursor Cloud Agents API on the checkout's GitHub `origin`, starting from
+`selector.settings.branch` or the current branch (push it first; Cursor's
+GitHub integration must reach the repository). The API key comes from the
+candidate's or adapter's `executable`, an account launcher such as the
+hostctl `cursor-<acct>` link that exports `CURSOR_API_KEY` from its own secret
+and execs `$CURSOR_ACCOUNT_REAL` (agentctl sets it to itself). Without an
+executable, agentctl uses `CURSOR_API_KEY` from its own environment. The key
+never appears in config, argv, output or the journal. `windows` names the
+capacity-facts windows the model draws on: Grok on Cursor bills the
+first-party `cursor` window.
+
+```json
+{
+  "capacity": {"pools": {"cloud-cursor": {"candidates": [
+    {"harness": "cursor-cloud", "model": "grok-4.7", "account": "cursor-2", "executable": "/abs/cursor-2", "windows": ["cursor"]},
+    {"harness": "cursor-cloud", "model": "grok-4.7", "account": "cursor-1", "executable": "/abs/cursor-1", "windows": ["cursor"]}
+  ]}}}
+}
+```
+
+The model is a Cloud Agents model ID (`GET /v1/models`), optionally with
+`[key=value,...]` parameters (`grok-4.7[effort=high]`), which agentctl sends
+as `model.params`. A model flag records the requested model. Cloud model
+availability and effective model are unverified by agentctl.

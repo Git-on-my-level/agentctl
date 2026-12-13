@@ -74,6 +74,7 @@ var steerRoutes = map[string]steerRoute{
 	"devin":        {resume: acpResumeArgv, unavailable: "devin ACP cancel plus reprompt steering has not been verified against the real CLI; print mode does not report its session id"},
 	"codex-cloud":  {resume: codexCloudResumeArgv, unavailable: "codex exec --cloud blocks until the cloud turn ends; interrupting the local client is not verified to stop or keep the remote turn, so only completed-turn continuation is supported"},
 	"claude-cloud": {resume: claudeCloudResumeArgv, unavailable: "claude --cloud submits an asynchronous cloud session and exits; follow-up turns are queued to the session with agentctl continue, and there is no verified route to interrupt a running remote turn"},
+	"cursor-cloud": {resume: cursorCloudResumeArgv, unavailable: "agentctl does not map the Cloud Agents steer delivery; send a follow-up run with agentctl continue after the run ends, or cancel it"},
 	"devin-cloud":  {resume: acpResumeArgv, unavailable: "devin cloud ACP cancel plus reprompt steering has not been verified against the real service"},
 	"multica":      {unavailable: "Multica owns run input; no verified steering route exists for the current CLI", unresumable: "Multica owns issue and run continuation"},
 }

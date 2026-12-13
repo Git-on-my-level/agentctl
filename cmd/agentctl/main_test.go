@@ -18,6 +18,7 @@ import (
 
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
+	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
@@ -28,6 +29,8 @@ import (
 // Tests that omit --journal must never contend with or mutate the operator's
 // live journal. Individual tests can still select a fixture with t.Setenv.
 func TestMain(m *testing.M) {
+	// Tests launch this binary as the cursor-cloud helper.
+	cursorcloud.MaybeRunHelper()
 	root, err := os.MkdirTemp("", "agentctl-cli-tests-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

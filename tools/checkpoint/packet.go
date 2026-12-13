@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
+	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
 	"github.com/Git-on-my-level/agentctl/internal/model"
@@ -247,18 +248,20 @@ func fromStatus(r io.Reader, n notes, now time.Time) (packet, error) {
 	}
 	s := snapshot{Authority: e.Authority, Revision: e.Revision, State: e.State, Liveness: e.Liveness, Observed: o.ObservedAt,
 		Updated: e.UpdatedAt, ExecutionDeadline: e.DeadlineAt, FreshFor: o.FreshForSeconds}
-	if e.State == model.StateCompleted && launchrecipe.SupportsCloudEnvironment(e.Adapter) && e.CloudReceipt == nil {
+	if e.State == model.StateCompleted && launchrecipe.CloudLaunch(e.Adapter) && e.CloudReceipt == nil {
 		return packet{}, invalid
 	}
 	if c := e.CloudReceipt; c != nil {
 		thread := adapter.IsCodexCloudThreadID(c.SessionID)
-		if e.Authority != model.AuthorityNative || !launchrecipe.SupportsCloudEnvironment(e.Adapter) ||
-			(!thread && !legacyCloudID.MatchString(c.SessionID)) || (c.Collection != "" && c.Collection != model.CloudCollectionAsyncSession) {
+		cursorAgent := e.Adapter == "cursor-cloud" && cursorcloud.ValidAgentID(c.SessionID)
+		if e.Authority != model.AuthorityNative || !launchrecipe.CloudLaunch(e.Adapter) || (e.Adapter == "cursor-cloud" && !cursorAgent) ||
+			(!thread && !cursorAgent && !legacyCloudID.MatchString(c.SessionID)) || (c.Collection != "" && c.Collection != model.CloudCollectionAsyncSession) {
 			return packet{}, invalid
 		}
-		// Only modern Codex thread receipts establish a completed remote turn.
-		// Older task receipts and Claude sessions establish submission alone.
-		s.SubmissionOnly = e.Adapter != "codex-cloud" || !thread || c.Collection == model.CloudCollectionAsyncSession
+		// Modern Codex thread receipts and Cursor agent runs establish a
+		// completed remote turn. Older task receipts and Claude sessions
+		// establish submission alone.
+		s.SubmissionOnly = !cursorAgent && (e.Adapter != "codex-cloud" || !thread || c.Collection == model.CloudCollectionAsyncSession)
 		s.ReceiptDigest = digest(c)
 		if s.SubmissionOnly && len(n.OpenWork) == 0 {
 			return packet{}, invalid

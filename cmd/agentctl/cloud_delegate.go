@@ -17,13 +17,20 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/output"
 )
 
-// resolveCloudTarget reads the cursor-cloud handoff target. Codex Cloud has no
-// local target: its saved environment pins repository and ref.
-func resolveCloudTarget(cwd, branch string) (*model.CloudTarget, *output.Error) {
+// resolveCloudTarget reads the cursor-cloud target: the checkout's GitHub
+// origin and the branch the agent starts from (selector.settings.branch, else
+// the checked-out branch), which must already be pushed. A requested
+// selector.settings.repo must name that origin. Codex Cloud has no local
+// target: its saved environment pins repository and ref.
+func resolveCloudTarget(cwd, branch, requested string) (*model.CloudTarget, *output.Error) {
 	remote, head := localCloudGit(cwd)
 	repo, ok := githubRepository(remote)
-	if !ok || strings.Contains("/"+repo+"/", "/../") || strings.Contains("/"+repo+"/", "/./") {
-		return nil, delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_repository_unavailable", "cloud delegation requires a GitHub origin with the target branch already pushed")
+	if !ok || strings.Contains("/"+repo+"/", "/../") || strings.Contains("/"+repo+"/", "/./") || !launchrecipe.ValidCloudRepo(repo) {
+		return nil, delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_repository_unavailable", "cursor-cloud starts from the local checkout's GitHub origin: run from a Git checkout whose origin is a GitHub repository, with the base branch already pushed")
+	}
+	if requested != "" && !sameCloudRepo(repo, requested) {
+		return nil, delegateError(output.CodeUsage, "delegate_cloud_repo_mismatch", "selector.settings.repo names a different repository than the checkout's GitHub origin; run from a checkout of the requested repository").
+			WithDetail("repo", requested).WithDetail("checkout_repo", repo)
 	}
 	if branch == "" {
 		var attached bool
@@ -106,32 +113,6 @@ func localOrigin(path string) string {
 	return ""
 }
 
-type cursorCloudHandoff struct {
-	model.CloudTarget
-	HostTool    string `json:"host_tool"`
-	Model       string `json:"model"`
-	PromptPath  string `json:"prompt_path,omitempty"`
-	PromptStdin bool   `json:"prompt_stdin,omitempty"`
-}
-
-func writeCursorCloudHandoff(renderer output.Renderer, binding model.DelegationBinding, target model.CloudTarget, prompt *promptPayload, opts delegateOptions) *output.Error {
-	handoff := cursorCloudHandoff{CloudTarget: target, HostTool: "CloudAgent", Model: binding.Resolved.Model, PromptPath: prompt.Path, PromptStdin: opts.promptStdin}
-	result := map[string]any{
-		"plan": opts.plan, "requested": binding.Requested, "resolved": binding.Resolved, "launch_status": "handoff", "handoff": handoff,
-		"provenance":     map[string]any{"configuration_sha256": binding.ConfigurationSHA256, "defaulted": binding.Defaulted},
-		"request_sha256": binding.RequestSHA256, "side_effect_class": output.ReadOnly, "reused": false,
-	}
-	if binding.Capacity != nil {
-		result["capacity"] = binding.Capacity
-	}
-	if err := renderer.Success(output.Success{Result: result, NextActions: []output.NextAction{}, Lines: []output.Line{{Lead: "delegate.handoff", Fields: []output.Field{
-		{Name: "host_tool", Value: handoff.HostTool}, {Name: "model", Value: handoff.Model}, {Name: "repo", Value: handoff.Repo}, {Name: "branch", Value: handoff.Branch}, {Name: "next", Value: "Invoke the host native CloudAgent tool with the handoff parameters and original prompt. Deduplicate calls by request key."},
-	}}}}); err != nil {
-		return output.Wrap(output.CodeInternal, "write cloud handoff", false, err)
-	}
-	return nil
-}
-
 func cloudPromptValid(prompt []byte) bool {
 	return utf8.Valid(prompt) && bytes.IndexByte(prompt, 0) < 0
 }
@@ -158,6 +139,11 @@ func cloudHandoffFooter(harness string, cloud model.CloudTarget) string {
 // exits when the cloud turn ends, so the receipt arrives with the turn outcome
 // and the turn's last agent_message is the answer.
 const codexCloudCollection = "cloud receipt and final answer after the cloud turn ends; continue the thread with agentctl continue"
+
+// cursorCloudCollection describes the cursor-cloud receipt: agentctl's API
+// helper polls the run until it ends, so the receipt arrives with the run
+// outcome and the run's final reply is the answer.
+const cursorCloudCollection = "cloud receipt (agent, run, branch and PR) and the run's final reply after the cloud run ends; continue the agent with agentctl continue, watch it with agentctl await <id> --watch-remote"
 
 const legacyCodexCloudCollection = "submission receipt only; use provider task status for remote completion"
 

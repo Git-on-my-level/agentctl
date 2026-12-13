@@ -15,7 +15,8 @@ func TestCloudAdapterConfiguration(t *testing.T) {
 		// A stored runtime ID stays loadable so set-profile --replace can migrate it; launch refuses it.
 		{"codex-cloud", "", "ccarenv_0324feaeb2ec8191b416637bb88d72fe", true},
 		{"codex", "/bin/codex", "env", false},
-		{"cursor-cloud", "/bin/cursor", "", false},
+		{"cursor-cloud", "/bin/cursor-1", "", true},
+		{"cursor-cloud", "/bin/cursor-1", "env", false},
 	} {
 		cfg := Config{SchemaVersion: 1, Profiles: map[string]Profile{"cloud": {
 			Adapters: map[string]Adapter{tc.harness: {Executable: tc.executable, Environment: tc.environment}},

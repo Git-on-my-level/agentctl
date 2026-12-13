@@ -187,6 +187,12 @@ type cloudStream struct {
 // output of any size and are dropped as they are read, so memory stays bounded
 // by one line of at most cloudAnswerLineLimit bytes.
 func readCloudStream(r io.Reader, limit int) cloudStream {
+	return readCloudStreamObserved(r, limit, nil)
+}
+
+// readCloudStreamObserved is readCloudStream that also hands each kept
+// lifecycle line to observe as it arrives.
+func readCloudStreamObserved(r io.Reader, limit int, observe func([]byte)) cloudStream {
 	reader := bufio.NewReaderSize(r, cloudLifecycleLineLimit)
 	var stream cloudStream
 	var kept bytes.Buffer
@@ -209,7 +215,9 @@ func readCloudStream(r io.Reader, limit int) cloudStream {
 				stream.observeOversized(large.data)
 				large = nil
 			} else if len(line) > 0 {
-				stream.observe(line, &kept, limit)
+				if stream.observe(line, &kept, limit) && observe != nil {
+					observe(line)
+				}
 				line = line[:0]
 			}
 		}
@@ -286,7 +294,8 @@ func (s *cloudStream) observeOversized(shape []byte) {
 	}
 }
 
-func (s *cloudStream) observe(line []byte, kept *bytes.Buffer, limit int) {
+// observe records one line and reports whether it was kept as lifecycle.
+func (s *cloudStream) observe(line []byte, kept *bytes.Buffer, limit int) bool {
 	var event struct {
 		Type string `json:"type"`
 		Item struct {
@@ -295,7 +304,7 @@ func (s *cloudStream) observe(line []byte, kept *bytes.Buffer, limit int) {
 		} `json:"item"`
 	}
 	if json.Unmarshal(line, &event) != nil {
-		return
+		return false
 	}
 	switch event.Type {
 	case "turn.started":
@@ -308,18 +317,19 @@ func (s *cloudStream) observe(line []byte, kept *bytes.Buffer, limit int) {
 			s.answerPending = true
 			s.answer, s.answerTruncated = boundedCloudAnswer(event.Item.Text, cloudAnswerLimit)
 		}
-		return
+		return false
 	}
 	switch event.Type {
 	case "thread.started", "turn.started", "turn.completed", "turn.failed", "error":
 		if len(line) <= cloudLifecycleLineLimit && kept.Len()+len(line)+1 <= limit {
 			kept.Write(line)
 			kept.WriteByte('\n')
-		} else {
-			// A skipped start or failure can invalidate an earlier completion.
-			s.lifecycleDropped = true
+			return true
 		}
+		// A skipped start or failure can invalidate an earlier completion.
+		s.lifecycleDropped = true
 	}
+	return false
 }
 
 // boundedCloudAnswer preserves exact text (including surrounding whitespace and

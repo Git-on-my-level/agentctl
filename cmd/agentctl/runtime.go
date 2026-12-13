@@ -23,6 +23,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/callback"
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
+	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
 	"github.com/Git-on-my-level/agentctl/internal/diagnostic"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
@@ -177,7 +178,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			WithDetail("diagnostic_code", "cursor_plan_result_unreliable").
 			WithActions(output.NextAction{Label: "Use default Cursor agent mode", Argv: []string{"agentctl", "help", "run"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{"omit Cursor --plan and --mode plan"}})
 	}
-	if !opts.allowMissingResult && !opts.noStoreResult && !launchrecipe.SupportsCloudEnvironment(runtime.Name()) {
+	if !opts.allowMissingResult && !opts.noStoreResult && !launchrecipe.CloudLaunch(runtime.Name()) {
 		invocation := adapter.NegotiateInvocation(runtime.Manifest(), opts.argv, adapter.CapabilityResultContent, adapter.InvocationPrompt{Delivery: promptDelivery, Bytes: len(promptBytes)})
 		if problem := requireRunCapability(adapter.ProbeResult{Capabilities: []adapter.Capability{invocation}}, adapter.CapabilityResultContent); problem != nil {
 			problem.Message = "exact invocation cannot reliably return result content"
@@ -238,7 +239,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	if problem := requireRunCapability(probe, adapter.CapabilityLaunch); problem != nil {
 		return problem.WithDetail("adapter", runtime.Name())
 	}
-	if !opts.allowMissingResult && !opts.noStoreResult && !launchrecipe.SupportsCloudEnvironment(runtime.Name()) {
+	if !opts.allowMissingResult && !opts.noStoreResult && !launchrecipe.CloudLaunch(runtime.Name()) {
 		if problem := requireRunCapability(probe, adapter.CapabilityResultContent); problem != nil {
 			problem.Message = "adapter cannot reliably return result content"
 			problem.NextActions = append(problem.NextActions, output.NextAction{Label: "Inspect adapter viability", Argv: []string{"agentctl", "capabilities", runtime.Name(), "--require", "launch,result_content"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
@@ -774,7 +775,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 				}
 				cancelled := adapter.Result{Success: false, State: adapter.StateCancelled, Error: message, SessionRef: launch.Session.Ref}
 				// An interrupted cloud turn keeps its thread ID: the thread can still hold work.
-				if id := stringData(last.Data, "session_id"); id != "" && launchrecipe.SupportsCloudEnvironment(execution.Adapter) {
+				if id := stringData(last.Data, "session_id"); id != "" && launchrecipe.CloudLaunch(execution.Adapter) {
 					cancelled.Data = map[string]any{"session_id": id}
 				}
 				last = cancelled
@@ -1727,7 +1728,7 @@ func inferConfiguredAdapter(executable string, configured map[string]config.Adap
 				continue
 			}
 		}
-		if launchrecipe.SupportsCloudEnvironment(harness) {
+		if launchrecipe.CloudLaunch(harness) {
 			continue
 		}
 		if harness == "claude-code" {
@@ -2109,6 +2110,8 @@ func (a *app) runtimeAdapter(c common, name, issue, run string) (adapter.Adapter
 		return adapter.NewCodexCloud(), "", nil
 	case "claude-cloud":
 		return adapter.NewClaudeCloud(), "", nil
+	case "cursor-cloud":
+		return adapter.NewCursorCloud(), "", nil
 	case "devin-cloud":
 		return adapter.NewDevinCloud(), "", nil
 	case "process", "generic", "generic-process":
@@ -2374,9 +2377,15 @@ func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journ
 		execution.SourceState = &sourceState
 	}
 	recordNativeSession(&execution, result.SessionRef)
-	if launchrecipe.SupportsCloudEnvironment(execution.Adapter) {
+	if launchrecipe.CloudLaunch(execution.Adapter) {
 		if id := stringData(result.Data, "session_id"); id != "" {
 			execution.CloudReceipt = &model.CloudReceipt{SessionID: id, SessionURL: stringData(result.Data, "session_url")}
+			if execution.Adapter == "cursor-cloud" {
+				execution.CloudReceipt.RunID = stringData(result.Data, "run_id")
+				execution.CloudReceipt.RunStatus = stringData(result.Data, "run_status")
+				execution.CloudReceipt.Branch = stringData(result.Data, "branch")
+				execution.CloudReceipt.PRURL = stringData(result.Data, "pr_url")
+			}
 			if execution.Delegation != nil && execution.Delegation.NativePlan != nil && execution.Delegation.NativePlan.Cloud != nil {
 				target := execution.Delegation.NativePlan.Cloud
 				execution.CloudReceipt.EnvironmentID, execution.CloudReceipt.Repo, execution.CloudReceipt.Account = target.EnvironmentID, target.Repo, target.Account
@@ -2691,9 +2700,20 @@ func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, provid
 		return diagnosticCode, "timeout", "", true
 	case "macos_login_keychain_locked":
 		return diagnosticCode, "authentication", "", true
-	case adapter.ClaudeCloudAuthRequired, adapter.CodexCloudAuthRequired:
+	case adapter.ClaudeCloudAuthRequired, adapter.CodexCloudAuthRequired, adapter.CursorCloudAuthRequired:
 		// Only the account owner's interactive sign-in clears it.
 		return diagnosticCode, "authentication", "", false
+	case cursorcloud.DiagnosticRepoNotConnected, cursorcloud.DiagnosticAccessUnavailable, cursorcloud.DiagnosticModelInvalid, cursorcloud.DiagnosticRequestInvalid, cursorcloud.DiagnosticReceiptMismatch, cursorcloud.DiagnosticAgentUnavailable:
+		return diagnosticCode, "configuration", "", false
+	case cursorcloud.DiagnosticQuotaExhausted:
+		return diagnosticCode, "quota", "", true
+	case cursorcloud.DiagnosticRateLimited:
+		return diagnosticCode, "capacity", "capacity", true
+	case cursorcloud.DiagnosticUpstreamError, cursorcloud.DiagnosticStatusUnavailable:
+		return diagnosticCode, "network", "", true
+	case cursorcloud.DiagnosticRunFailed, cursorcloud.DiagnosticRunCancelled, cursorcloud.DiagnosticAgentBusy, cursorcloud.DiagnosticFollowUpUncertain, cursorcloud.DiagnosticAPIError:
+		// The remote run or agent holds the outcome; inspect it before retrying.
+		return diagnosticCode, "provider", "provider", false
 	case "zcode_read_only_unavailable", "zcode_read_only_project_config_present", "zcode_read_only_dotenv_present", "zcode_read_only_slot_held":
 		return diagnosticCode, "configuration", "", false
 	}
