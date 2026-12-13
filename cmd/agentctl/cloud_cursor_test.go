@@ -465,63 +465,88 @@ func TestCursorCloudWatchUpdateIgnoresStatusOnlyChanges(t *testing.T) {
 
 // A continuation journals its reused agent before the follow-up POST lands;
 // the agent's latest run is then still the previous, finished one, which the
-// watch must not report as this turn's done.
+// watch must not report as this turn's outcome.
 func TestCursorCloudWatchWaitsForTheContinuationsOwnRun(t *testing.T) {
-	f := newCursorCloudTest(t, false)
-	f.api.Set(func(api *testutil.CursorAPI) { api.Results = []string{"first", "second"} })
-	code, out := f.invoke("task", "--wait")
-	if code != 0 {
-		t.Fatalf("launch %d %s", code, out)
+	for _, refused := range []bool{false, true} {
+		t.Run(map[bool]string{false: "run lands", true: "follow-up refused"}[refused], func(t *testing.T) {
+			f := newCursorCloudTest(t, false)
+			f.api.Set(func(api *testutil.CursorAPI) { api.Results = []string{"first", "second"} })
+			code, out := f.invoke("task", "--wait")
+			if code != 0 {
+				t.Fatalf("launch %d %s", code, out)
+			}
+			first := resultID(t, out)
+			gate := make(chan struct{})
+			f.api.Set(func(api *testutil.CursorAPI) { api.FollowUpGate = gate })
+			continued := make(chan string, 1)
+			go func() {
+				_, answer := f.command(t, "next", "continue", first, "--request-key", "turn-2", "--prompt-stdin", "--wait", "--content")
+				continued <- answer
+			}()
+			id := f.waitForContinuation(t, first, gate)
+			type watched struct {
+				code int
+				doc  cursorWatchDocument
+			}
+			result := make(chan watched, 1)
+			go func() {
+				code, doc := f.watch(t, id, "--until", "done")
+				result <- watched{code, doc}
+			}()
+			reads := f.api.Count(http.MethodGet, "/runs/run-1")
+			for deadline := time.Now().Add(10 * time.Second); f.api.Count(http.MethodGet, "/runs/run-1") < reads+3 && time.Now().Before(deadline); {
+				time.Sleep(20 * time.Millisecond)
+			}
+			select {
+			case got := <-result:
+				close(gate)
+				t.Fatalf("watch ended on the previous run: %d %+v", got.code, got.doc)
+			default:
+			}
+			if refused {
+				f.api.Set(func(api *testutil.CursorAPI) {
+					api.FollowUpError = &testutil.CursorAPIError{Status: 409, Code: "agent_busy", Message: "busy"}
+				})
+			}
+			close(gate)
+			got := <-result
+			answer := <-continued
+			if refused {
+				if got.code == 0 || got.doc.Error.Details["diagnostic_code"] != diagnosticCursorRunUnrecorded {
+					t.Fatalf("refused continuation watch %d %+v", got.code, got.doc)
+				}
+				// A watch started after the turn ended refuses the same way.
+				if code, doc := f.watch(t, id); code == 0 || doc.Error.Details["diagnostic_code"] != diagnosticCursorRunUnrecorded {
+					t.Fatalf("ended continuation watch %d %+v", code, doc)
+				}
+				return
+			}
+			if got.code != 0 || got.doc.Result.WatchState != watchDone || got.doc.Result.RunID != "run-2" || got.doc.Result.RunStatus != "FINISHED" {
+				t.Fatalf("continuation watch %d %+v", got.code, got.doc)
+			}
+			if answer != "second" {
+				t.Fatalf("continuation answer %q", answer)
+			}
+		})
 	}
-	first := resultID(t, out)
-	gate := make(chan struct{})
-	f.api.Set(func(api *testutil.CursorAPI) { api.FollowUpGate = gate })
-	continued := make(chan string, 1)
-	go func() {
-		_, answer := f.command(t, "next", "continue", first, "--request-key", "turn-2", "--prompt-stdin", "--wait", "--content")
-		continued <- answer
-	}()
-	var id string
-	for deadline := time.Now().Add(10 * time.Second); id == "" && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+}
+
+// waitForContinuation returns the running continuation of first once it has
+// journaled its agent.
+func (f cursorCloudTest) waitForContinuation(t *testing.T, first string, gate chan struct{}) string {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if journal, err := store.Open(f.journal, store.Options{ReadOnly: true}); err == nil {
 			executions, _ := journal.ListExecutions(context.Background(), true)
 			journal.Close()
 			for _, execution := range executions {
 				if execution.ID.String() != first && !execution.State.Terminal() && cursorcloud.ValidAgentID(nativeSessionID(execution)) {
-					id = execution.ID.String()
+					return execution.ID.String()
 				}
 			}
 		}
 	}
-	if id == "" {
-		close(gate)
-		t.Fatal("the continuation never journaled its agent")
-	}
-	type watched struct {
-		code int
-		doc  cursorWatchDocument
-	}
-	result := make(chan watched, 1)
-	go func() {
-		code, doc := f.watch(t, id, "--until", "done")
-		result <- watched{code, doc}
-	}()
-	reads := f.api.Count(http.MethodGet, "/runs/run-1")
-	for deadline := time.Now().Add(10 * time.Second); f.api.Count(http.MethodGet, "/runs/run-1") < reads+3 && time.Now().Before(deadline); {
-		time.Sleep(20 * time.Millisecond)
-	}
-	select {
-	case got := <-result:
-		close(gate)
-		t.Fatalf("watch ended on the previous run: %d %+v", got.code, got.doc)
-	default:
-	}
 	close(gate)
-	got := <-result
-	if got.code != 0 || got.doc.Result.WatchState != watchDone || got.doc.Result.RunID != "run-2" || got.doc.Result.RunStatus != "FINISHED" {
-		t.Fatalf("continuation watch %d %+v", got.code, got.doc)
-	}
-	if answer := <-continued; answer != "second" {
-		t.Fatalf("continuation answer %q", answer)
-	}
+	t.Fatal("the continuation never journaled its agent")
+	return ""
 }

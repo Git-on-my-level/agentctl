@@ -1096,8 +1096,9 @@ succeeds for that long, `--first-push-timeout` applies only to `--until
 first-push`, and `--cwd` is ignored. A run-status change alone is not a
 `commit_update`. While a turn runs with no `run_id` in its receipt, a
 continuation's agent can still point at the previous, ended run, so a
-terminal status counts only once the journal names this turn's run (or the
-turn ends). An auth refusal returns the `cursor_cloud_auth_required` key
+terminal status counts only once the journal names this turn's run. A turn
+that ended without recording a run of its own (a refused follow-up, say)
+has nothing to watch and fails with `cursor_cloud_run_unrecorded`. An auth refusal returns the `cursor_cloud_auth_required` key
 guidance.
 
 ### Cloud login readiness

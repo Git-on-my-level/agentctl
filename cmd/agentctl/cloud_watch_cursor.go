@@ -130,6 +130,11 @@ func (a *app) awaitWatchCursorCloud(ctx context.Context, renderer output.Rendere
 	} else if plan.Cloud != nil {
 		result.Repo = plan.Cloud.Repo
 	}
+	// Without this turn's run ID, the agent's latest run may be an earlier
+	// turn's: an ended turn that never recorded one has nothing to watch.
+	if runID == "" && execution.State.Terminal() {
+		return a.fail(renderer, cursorRunUnrecordedError(execution, result))
+	}
 	argv := adapter.CursorCloudSnapshotArgv(plan.Recipe()[0], agentID, runID)
 	dir := ""
 	if execution.CWD != nil {
@@ -142,7 +147,7 @@ func (a *app) awaitWatchCursorCloud(ctx context.Context, renderer output.Rendere
 		read = runCursorSnapshot
 	}
 	snapshot := read
-	if runID == "" && !execution.State.Terminal() {
+	if runID == "" {
 		snapshot = a.pinCursorRun(c, id, read, plan.Recipe()[0], agentID)
 	}
 	started := time.Now()
@@ -275,22 +280,21 @@ func watchCursorRun(ctx context.Context, snapshot cursorSnapshotFunc, argv []str
 // pinCursorRun guards a watch on a turn that is still running with no run ID
 // in its receipt. A continuation journals the reused agent before its
 // follow-up POST lands, so the agent's latest run can still be the previous,
-// ended one. Until the journal names this turn's run, or the turn ends without
-// one, a terminal snapshot carries no run status; afterwards snapshots read
-// the pinned run.
+// ended one. Until the journal names this turn's run, a terminal snapshot
+// carries no run status; afterwards snapshots read the pinned run. A turn that
+// ends without naming one fails the watch with cursor_cloud_run_unrecorded.
 func (a *app) pinCursorRun(c common, id ids.ExecutionID, read cursorSnapshotFunc, executable, agentID string) cursorSnapshotFunc {
-	settled := false
 	var pinned []string
 	return func(ctx context.Context, argv []string, dir string) (cursorSnapshot, *cursorcloud.Event, error) {
-		if !settled {
+		if pinned == nil {
 			if journal, problem := a.openReadContext(ctx, c); problem == nil {
 				execution, err := journal.GetExecution(ctx, id)
 				_ = journal.Close()
 				if err == nil {
 					if receipt := execution.CloudReceipt; receipt != nil && cursorcloud.ValidRunID(receipt.RunID) {
-						pinned, settled = adapter.CursorCloudSnapshotArgv(executable, agentID, receipt.RunID), true
+						pinned = adapter.CursorCloudSnapshotArgv(executable, agentID, receipt.RunID)
 					} else if execution.State.Terminal() {
-						settled = true
+						return cursorSnapshot{}, &cursorcloud.Event{Type: "error", DiagnosticCode: diagnosticCursorRunUnrecorded}, nil
 					}
 				}
 			}
@@ -299,7 +303,7 @@ func (a *app) pinCursorRun(c common, id ids.ExecutionID, read cursorSnapshotFunc
 			argv = pinned
 		}
 		current, failure, err := read(ctx, argv, dir)
-		if !settled && failure == nil && err == nil && cursorcloud.RunTerminal(current.RunStatus) {
+		if pinned == nil && failure == nil && err == nil && cursorcloud.RunTerminal(current.RunStatus) {
 			// The branch and PR belong to the agent; the run's status may not.
 			current.RunID, current.RunStatus = "", ""
 			return current, nil, nil
@@ -348,7 +352,20 @@ func (a *app) awaitCursorAgent(ctx context.Context, c common, id ids.ExecutionID
 
 // cursorWatchFailure reports an API refusal; an auth failure carries the
 // launcher-scoped key replacement guidance.
+// diagnosticCursorRunUnrecorded: the turn ended without a run of its own (a
+// follow-up refused or cancelled before Cursor created one).
+const diagnosticCursorRunUnrecorded = "cursor_cloud_run_unrecorded"
+
+func cursorRunUnrecordedError(execution model.Execution, result remoteWatchResult) *output.Error {
+	return output.NewError(output.CodeInvalidState, "this turn ended without recording a run on the cursor agent, so there is no run of its own to watch; the agent's latest run may belong to another turn", false).
+		WithDetail("execution_id", execution.ID.String()).WithDetail("diagnostic_code", diagnosticCursorRunUnrecorded).WithDetail("watch", result).
+		WithActions(output.NextAction{Label: "Inspect the execution", Argv: []string{"agentctl", "status", execution.ID.String()}, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
+}
+
 func cursorWatchFailure(execution model.Execution, failure cursorcloud.Event, result remoteWatchResult) *output.Error {
+	if failure.DiagnosticCode == diagnosticCursorRunUnrecorded {
+		return cursorRunUnrecordedError(execution, result)
+	}
 	if failure.DiagnosticCode == cursorcloud.DiagnosticAuthRequired {
 		if target, ok := cloudAuthTargetFor(cloudauth.CursorCloud, execution.Delegation); ok {
 			guidance := cloudauth.RefreshGuidance(target.harness, target.executable)
