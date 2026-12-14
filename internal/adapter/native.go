@@ -1138,6 +1138,12 @@ func (a *NativeAdapter) Probe(ctx context.Context, req ProbeRequest) (ProbeResul
 		defer cancel()
 		cmd := exec.CommandContext(probeCtx, probeArgs[0], probeArgs[1:]...)
 		cmd.Env = WithoutCallerDeclaration(os.Environ())
+		// A launcher shim can fork a helper that inherits stdout; killing only
+		// the direct child would leave Run waiting on that pipe past the probe
+		// deadline. Kill the whole group, and stop waiting on output shortly after.
+		prepareProcess(cmd)
+		cmd.Cancel = func() error { return killProcess(cmd) }
+		cmd.WaitDelay = 250 * time.Millisecond
 		var out bytes.Buffer
 		// os/exec serializes capture when both streams share the same writer.
 		// Separate wrappers around out would race on the buffer and its limit.
@@ -1145,6 +1151,11 @@ func (a *NativeAdapter) Probe(ctx context.Context, req ProbeRequest) (ProbeResul
 		cmd.Stderr = cmd.Stdout
 		probeStarted := time.Now()
 		cmdErr := cmd.Run()
+		// WaitDelay reports a clean exit whose output pipe a forked helper still
+		// holds as ErrWaitDelay; the version was already printed, so keep it.
+		if errors.Is(cmdErr, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+			cmdErr = nil
+		}
 		if cmdErr != nil {
 			if probeCtx.Err() != nil {
 				// A caller deadline (e.g. run --timeout) is reported as the caller's, not as the probe budget.

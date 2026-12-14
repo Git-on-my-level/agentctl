@@ -473,12 +473,12 @@ func (w *remoteWatcher) commit(ctx context.Context, ref, sha string) (remoteComm
 		return commit, true
 	}
 	commit, err := w.inspect(ctx, w.cwd, ref, sha)
-	if err != nil {
+	// A tip that moved between ls-remote and fetch (the by-ref fallback) is
+	// not this SHA: its trailers would be reported under the listed commit.
+	// The next poll lists the new tip and reads it under its own SHA.
+	if err != nil || commit.SHA != sha {
 		return remoteCommit{}, false
 	}
-	// A tip that moved between ls-remote and fetch is read as fetched; the
-	// next poll sees the new tip and keeps its own entry.
-	commit.SHA = sha
 	if len(w.commits) > 4*maxWatchRefs {
 		w.commits = map[string]remoteCommit{}
 	}
