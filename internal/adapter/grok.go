@@ -20,6 +20,21 @@ func NewGrok() Adapter {
 	return newNativeAdapter(nativeConfig{Manifest: manifest, Binary: "grok", Parser: grokParser{}, LaunchKind: "grok_session"})
 }
 
+// maxGrokArgBytes keeps the argv-delivered prompt under Linux's 128 KiB
+// single-argument limit (MAX_ARG_STRLEN) so the real launch cannot fail with
+// E2BIG after preflight and plan have accepted it. Grok's --prompt-file would
+// need a temp file whose lifecycle agentctl does not own across resume.
+const maxGrokArgBytes = 100 << 10
+
+func validateGrokPrompt(argv []string) error {
+	for _, arg := range argv {
+		if len(arg) > maxGrokArgBytes {
+			return &AdapterError{Code: ErrUsage, Message: fmt.Sprintf("grok takes its prompt as a command-line argument, limited to %d KiB", maxGrokArgBytes>>10), Details: map[string]any{"diagnostic_code": "grok_prompt_too_large"}}
+		}
+	}
+	return nil
+}
+
 func grokResumeArgv(base []string, sessionID, delivery string) ([]string, error) {
 	if delivery != PromptDeliveryArgv || len(base) < 2 || base[len(base)-1] != "-p" ||
 		argvHasFlag(base, "--continue", "-c", "--session-id", "-s", "--fork-session", "--prompt-file") {

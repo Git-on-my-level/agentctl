@@ -1,6 +1,8 @@
 package adapter
 
 import (
+	"fmt"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -61,4 +63,76 @@ func TestGrokContinuation(t *testing.T) {
 			t.Fatalf("accepted %q", id)
 		}
 	}
+}
+
+func grokFinished(t *testing.T, lines []string, exit int) *Result {
+	t.Helper()
+	p := &processRecord{parser: grokParser{}, ref: SourceRef{Adapter: "grok"}, maxOutput: 1 << 20, done: make(chan struct{})}
+	for _, line := range lines {
+		p.ingest([]byte(line), false)
+	}
+	p.mu.Lock()
+	obs := p.result
+	p.mu.Unlock()
+	if obs == nil {
+		t.Fatalf("no parsed result for %v", lines)
+	}
+	var err error
+	if exit != 0 {
+		err = fakeExitError(t, exit)
+	}
+	p.finish(err)
+	return p.result
+}
+
+func TestGrokExitReconcilesTerminalFrame(t *testing.T) {
+	ok := `{"type":"result","subtype":"success","session_id":"s","result":"answer"}`
+	if r := grokFinished(t, []string{ok}, 0); !r.Success || r.State != StateCompleted || r.ExitCode == nil || *r.ExitCode != 0 {
+		t.Fatalf("clean exit: %+v", r)
+	}
+	if r := grokFinished(t, []string{ok}, 3); r.Success || r.State != StateFailed || r.Content != "" || r.ExitCode == nil || *r.ExitCode != 3 {
+		t.Fatalf("nonzero exit after success frame: %+v", r)
+	}
+	r := grokFinished(t, []string{`{"type":"error","error":{"code":"rate_limit_exceeded","message":"private"}}`}, 1)
+	if r.Success || r.State != StateFailed || r.ExitCode == nil || *r.ExitCode != 1 || !strings.Contains(r.Error, "quota") {
+		t.Fatalf("structured failure lost its cause or exit code: %+v", r)
+	}
+}
+
+func TestGrokRejectsOversizedArgvPrompt(t *testing.T) {
+	small := []string{"grok", "-p", strings.Repeat("a", maxGrokArgBytes)}
+	if err := ValidateInvocationPrompt("grok", small, PromptDeliveryArgv, nil); err != nil {
+		t.Fatal(err)
+	}
+	big := []string{"grok", "-p", strings.Repeat("a", maxGrokArgBytes+1)}
+	if err := ValidateInvocationPrompt("grok", big, PromptDeliveryArgv, nil); err == nil || !strings.Contains(err.Error(), "limited to") {
+		t.Fatalf("accepted a prompt that would fail with E2BIG: %v", err)
+	}
+}
+
+func TestGrokResumeKeepsInlinePromptFlag(t *testing.T) {
+	argv := []string{"grok", "-m", "grok-4.7", "-p=--- brief"}
+	base, err := steerBaseArgv(argv, PromptDeliveryArgv, 1)
+	if err != nil || !reflect.DeepEqual(base, []string{"grok", "-m", "grok-4.7", "-p"}) {
+		t.Fatalf("%v %v", base, err)
+	}
+	if got := NegotiateResume(NewGrok().Manifest(), argv, PromptDeliveryArgv, 1); got.Status != CapabilitySupported {
+		t.Fatalf("dash-leading prompt lost resume: %+v", got)
+	}
+	// A prompt after -- (promptArgs 2) and an ordinary prompt keep their old handling.
+	if base, err := steerBaseArgv([]string{"grok", "-p", "--", "-x"}, PromptDeliveryArgv, 2); err != nil || !reflect.DeepEqual(base, []string{"grok", "-p"}) {
+		t.Fatalf("%v %v", base, err)
+	}
+	if base, err := steerBaseArgv([]string{"openclaw", "-m", "-p=x"}, PromptDeliveryArgv, 1); err != nil || !reflect.DeepEqual(base, []string{"openclaw", "-m"}) {
+		t.Fatalf("%v %v", base, err)
+	}
+}
+
+func fakeExitError(t *testing.T, code int) error {
+	t.Helper()
+	err := exec.Command("sh", "-c", fmt.Sprintf("exit %d", code)).Run()
+	if err == nil {
+		t.Fatal("expected a nonzero exit")
+	}
+	return err
 }

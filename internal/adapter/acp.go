@@ -749,6 +749,9 @@ func ValidateInvocationPrompt(adapterName string, argv []string, delivery string
 	if adapterName == "hermes" {
 		return validateHermesPrompt(delivery, prompt)
 	}
+	if adapterName == "grok" {
+		return validateGrokPrompt(argv)
+	}
 	if adapterName == "antigravity" {
 		if err := validateAntigravityPrompt(argv, delivery, len(prompt)); err != nil {
 			return err

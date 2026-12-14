@@ -33,6 +33,15 @@ printf '{"type":"result","session_id":"fixture-grok","subtype":"success","is_err
 	if code != 0 || !strings.Contains(out, "first answer") || strings.Contains(out, "--always-approve") {
 		t.Fatalf("delegate %d %s", code, out)
 	}
+	if !strings.Contains(out, "Send a follow-up turn to the same native session") {
+		t.Fatalf("dash-leading prompt hid the same-session follow-up action: %s", out)
+	}
+	if err := os.WriteFile(f.request, []byte(`{"schema_version":1,"request_key":"test-work-big","selector":{"family":"grok-xai","settings":{"access":"read_only"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := f.invoke(strings.Repeat("x", 101<<10), "--plan"); code == 0 || !strings.Contains(out, "grok_prompt_too_large") {
+		t.Fatalf("oversized argv prompt was admitted %d %s", code, out)
+	}
 	first := resultID(t, out)
 	code, plan := f.command(t, "next", "continue", first, "--request-key", "grok-2", "--prompt-stdin", "--plan")
 	if code != 0 || !strings.Contains(plan, `"-r","<native-session>","-p"`) || strings.Contains(plan, "fixture-grok") {
