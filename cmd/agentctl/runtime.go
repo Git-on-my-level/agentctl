@@ -140,7 +140,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			if !utf8.Valid(prompt.Bytes) || strings.IndexByte(string(prompt.Bytes), 0) >= 0 {
 				return output.NewError(output.CodeUsage, "argv prompt must be valid UTF-8 without NUL bytes", false)
 			}
-			// Antigravity print mode takes the prompt as the value of -p/--print/--prompt,
+			// Grok and Antigravity take the prompt as the value of -p,
 			// and claude-cloud as the value of --cloud. When a prompt starts with '-',
 			// inserting '--' would consume the option value slot, so bind it inline as
 			// <flag>=<prompt>.
@@ -1609,7 +1609,7 @@ func trailingAntigravityPrintFlag(adapterName string, argv []string) bool {
 	last := argv[len(argv)-1]
 	// claude --cloud [description] takes the new session's prompt as the
 	// option's value, so a leading '-' binds inline as --cloud=<prompt>.
-	if adapterName == "claude-cloud" && last == "--cloud" {
+	if (adapterName == "grok" && last == "-p") || (adapterName == "claude-cloud" && last == "--cloud") {
 		return true
 	}
 	if last != "-p" && last != "--print" && last != "--prompt" {
@@ -1682,6 +1682,8 @@ func inferAdapter(executable string) string {
 		return "hermes"
 	case "opencode":
 		return "opencode"
+	case "grok":
+		return "grok"
 	case "zcode":
 		return "zcode"
 	case "devin":
@@ -2113,6 +2115,8 @@ func (a *app) runtimeAdapter(c common, name, issue, run string) (adapter.Adapter
 		return adapter.NewHermes(), "", nil
 	case "opencode":
 		return adapter.NewOpenCode(), "", nil
+	case "grok":
+		return adapter.NewGrok(), "", nil
 	case "zcode":
 		return adapter.NewZCode(), "", nil
 	case "devin":

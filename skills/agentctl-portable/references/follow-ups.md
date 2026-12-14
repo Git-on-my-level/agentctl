@@ -4,6 +4,9 @@ Load this before `continue`, `steer`, a parked network or capacity turn, or carr
 
 ---
 
+Native xAI Grok Build (harness `grok`) resumes a completed turn with its recorded
+session ID. Use `continue` after completion. Live steering is unavailable.
+
 To send review feedback or the next step to an agent that has finished, use a
 follow-up turn instead of a new delegation. Only executions launched by
 `delegate` (and their follow-up turns) have the recorded launch plan that
@@ -127,6 +130,6 @@ For full metadata export, follow `next_cursor` with `--cursor`, preserving filte
 Cursors freeze creation cutoff, not live states or acknowledgements. Summary
 and export never read answers or acknowledge. Preflight failures are not counted.
 Harnesses can explicitly set `AGENTCTL_CALLER_HARNESS` (antigravity, hermes, claude-code, codex,
-cursor, omp, zcode, devin, other) on invocation; old/unset callers remain unknown.
+cursor, omp, grok, zcode, devin, other) on invocation; old/unset callers remain unknown.
 The declaration is stripped from inherited child environments; nested callers
 must identify themselves. `recent --caller unknown` finds unattributed records.

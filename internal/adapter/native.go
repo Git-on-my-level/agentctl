@@ -220,6 +220,13 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 	}
 	if stderr {
 		p.mu.Lock()
+		// A hook warning can precede Grok's actual failure. Prefer the first
+		// classified line, retaining only the original hash if none match.
+		if p.ref.Adapter == "grok" && p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "unclassified" {
+			if d := diagnostic.FromStderrLine(line, "grok"); d != nil && d.Code != "unclassified" {
+				p.stderrDiagnostic = d
+			}
+		}
 		if p.stderrDiagnostic == nil {
 			harness := firstNonEmpty(p.ref.Adapter, strings.TrimSuffix(p.parser.Name(), "-json"))
 			p.stderrDiagnostic = diagnostic.FromStderrLine(line, harness)
@@ -399,7 +406,7 @@ func (p *processRecord) ingestObservation(obs parsedObservation) {
 
 func nativePolicyFamily(name string) bool {
 	switch name {
-	case "antigravity", "codex", "codex-cloud", "claude-cloud", "cursor-cloud", "cursor", "claude-code", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
+	case "antigravity", "codex", "codex-cloud", "claude-cloud", "cursor-cloud", "cursor", "claude-code", "grok", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
 		return true
 	default:
 		return false

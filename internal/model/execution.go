@@ -296,6 +296,7 @@ const (
 	CallerCodex       CallerHarness = "codex"
 	CallerCursor      CallerHarness = "cursor"
 	CallerOMP         CallerHarness = "omp"
+	CallerGrok        CallerHarness = "grok"
 	CallerZCode       CallerHarness = "zcode"
 	CallerDevin       CallerHarness = "devin"
 	CallerOther       CallerHarness = "other"
@@ -314,7 +315,7 @@ type ExecutionCaller struct {
 
 func (c ExecutionCaller) Validate() error {
 	switch c.Harness {
-	case CallerAntigravity, CallerHermes, CallerClaudeCode, CallerCodex, CallerCursor, CallerOMP, CallerZCode, CallerDevin, CallerOther:
+	case CallerAntigravity, CallerHermes, CallerClaudeCode, CallerCodex, CallerCursor, CallerOMP, CallerGrok, CallerZCode, CallerDevin, CallerOther:
 	default:
 		return errors.New("invalid caller harness")
 	}

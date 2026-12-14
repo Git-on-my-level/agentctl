@@ -1,0 +1,76 @@
+package adapter
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/Git-on-my-level/agentctl/internal/diagnostic"
+)
+
+func NewGrok() Adapter {
+	content := resultContentDecl(CapabilitySupported, "result")
+	content.Constraints["required_output_mode"] = "json"
+	content.Constraints["required_argv"] = map[string]any{"flag": "--output-format", "kind": "value", "value": "json"}
+	manifest := baseManifest("grok", "0.1.0", "grok_session", "grok-json", []CapabilityDeclaration{
+		capDecl(CapabilityLaunch, CapabilitySupported), sameProcessDecl(CapabilityAttach, CapabilityDegraded),
+		sameProcessDecl(CapabilitySnapshot, CapabilityDegraded), sameProcessDecl(CapabilityEvents, CapabilitySupported),
+		sameProcessDecl(CapabilityResult, CapabilitySupported), content, liveOwnerDecl(CapabilityCancel, CapabilitySupported),
+		capDecl(CapabilityContextInjection, CapabilityDegraded),
+	})
+	return newNativeAdapter(nativeConfig{Manifest: manifest, Binary: "grok", Parser: grokParser{}, LaunchKind: "grok_session"})
+}
+
+func grokResumeArgv(base []string, sessionID, delivery string) ([]string, error) {
+	if delivery != PromptDeliveryArgv || len(base) < 2 || base[len(base)-1] != "-p" ||
+		argvHasFlag(base, "--continue", "-c", "--session-id", "-s", "--fork-session", "--prompt-file") {
+		return nil, fmt.Errorf("grok resume requires a single managed -p prompt and an exact session")
+	}
+	if strings.HasPrefix(sessionID, "-") || strings.ContainsAny(sessionID, " \t\r\n\x00") {
+		return nil, fmt.Errorf("invalid grok session id")
+	}
+	base = withoutSessionSelection(base[:len(base)-1], "-r", "--resume")
+	return append(base, "-r", sessionID, "-p"), nil
+}
+
+type grokParser struct{}
+
+func (grokParser) Name() string { return "grok-json" }
+
+func (grokParser) Parse(line []byte, stderr bool) parsedObservation {
+	// Grok can prefix JSON with hook warnings. Neither warnings nor stream
+	// messages (including tool results) are evidence of a finished turn.
+	obs := parsedObservation{Kind: "health", State: StateRunning, Liveness: LivenessAlive, SourceState: "grok.notice"}
+	value, ok := decodeLine(line)
+	if stderr || !ok {
+		return obs
+	}
+	typ := firstString(value, "type")
+	obs.SessionID = firstString(value, "session_id", "sessionId")
+	obs.Data = map[string]any{"family": "grok"}
+	if typ != "result" && typ != "error" {
+		obs.Kind, obs.SourceState = "progress", "grok.event"
+		return obs
+	}
+	obs.Kind, obs.SourceState, obs.Terminal, obs.Liveness = "terminal", "grok."+typ, true, LivenessExited
+	failed, _ := boolValue(value, "is_error", "error")
+	subtype := firstString(value, "subtype")
+	result := firstString(value, "result", "text")
+	if typ == "error" || failed || errorText(value) != "" || (subtype != "" && subtype != "success") {
+		obs.State = StateFailed
+		obs.Data["failure_structured"] = true
+		// Classify the provider envelope, but never retain raw failure text
+		// (it can include the prompt, credentials or request identifiers).
+		obs.Error = diagnostic.FromStderrLine(line, "grok").Message()
+		return obs
+	}
+	if strings.TrimSpace(result) == "" {
+		obs.State, obs.Error = StateFailed, "grok returned no answer"
+		obs.Data["diagnostic_code"] = "empty_terminal_result"
+		return obs
+	}
+	obs.State, obs.Success = StateCompleted, true
+	obs.Summary, obs.Content = boundedString(result, 2048), boundedUTF8Exact(result, 1<<20)
+	obs.ContentType, obs.ContentSource = "text/plain", "terminal_result"
+	obs.ContentTruncated = len(result) > len(obs.Content)
+	return obs
+}
