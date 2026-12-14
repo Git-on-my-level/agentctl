@@ -663,7 +663,10 @@ func parseAgentJSON(line []byte, stderr bool, family string, sessionKeys, termin
 		if status != "" {
 			switch status {
 			case "success", "succeeded", "completed", "complete", "done":
-				success = true
+				// A success word never overrides a structured error flag or
+				// error field: Claude reports API failures as subtype
+				// "success" with is_error true.
+				success = !isError
 			case "failed", "failure", "error", "cancelled", "canceled":
 				success = false
 			}

@@ -72,3 +72,33 @@ func TestRemoteWatchRejectsLateInspection(t *testing.T) {
 		}
 	})
 }
+
+// A status trailer without this run's tag ends a watch only on an inferred
+// branch; a trailer-correlated branch needs the tip's own Agentctl-Run.
+func TestRemoteWatchStatusNeedsRunTagOnTrailerBranch(t *testing.T) {
+	for _, tc := range []struct {
+		correlation, run, want string
+	}{
+		{correlationTrailer, "", watchCommitUpdate},
+		{correlationTrailer, "deadbeef", watchCommitUpdate},
+		{correlationTrailer, "abc12345", watchDone},
+		{correlationInferredSingle, "", watchDone},
+	} {
+		w := remoteWatcher{tag: "abc12345", correlation: tc.correlation}
+		event := w.event(watchCommitUpdate, remoteCommit{Run: tc.run, Status: "done"})
+		if event.WatchState != tc.want {
+			t.Errorf("%s run %q: state %s, want %s", tc.correlation, tc.run, event.WatchState, tc.want)
+		}
+	}
+}
+
+// A fetch that returns a tip other than the listed SHA is not attributed to
+// the listed SHA; the next poll reads the new tip under its own SHA.
+func TestRemoteWatchRefusesAMovedTip(t *testing.T) {
+	w := remoteWatcher{commits: map[string]remoteCommit{}, inspect: func(context.Context, string, string, string) (remoteCommit, error) {
+		return remoteCommit{SHA: "newer", Status: "done"}, nil
+	}}
+	if commit, ok := w.commit(t.Context(), "refs/heads/claude/fix", "listed"); ok {
+		t.Fatalf("moved tip attributed to the listed SHA: %+v", commit)
+	}
+}
