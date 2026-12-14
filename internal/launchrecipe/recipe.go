@@ -27,6 +27,7 @@ const (
 // Input carries the resolved harness tuple. Prompt text is supplied separately
 // through agentctl's prompt channel; it is never embedded in Recipe.Argv.
 type Input struct {
+	Cwd                         string
 	Harness                     string
 	Model                       string
 	Speed                       string
@@ -155,6 +156,8 @@ func Build(in Input) (Recipe, error) {
 		recipe, err = buildCloud(in, harness, model, speed, effort)
 	case "devin-cloud":
 		recipe, err = buildDevinCloud(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
+	case "grok":
+		recipe, err = buildGrok(in, model, speed, effort, access)
 	case "claude-code":
 		recipe, err = buildClaudeCode(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
 	default:
@@ -196,7 +199,7 @@ func requireReviewedAccess(harness, access string) error {
 		return nil
 	}
 	switch harness {
-	case "cursor", "codex", "zcode":
+	case "cursor", "codex", "zcode", "grok":
 		return nil
 	case "antigravity":
 		return fail("access_unavailable", "antigravity --mode plan does not enforce write restrictions; read_only access is unavailable")
@@ -229,7 +232,7 @@ func permissionLabel(harness, access string, grant bool) string {
 	switch harness {
 	case "cursor", "codex", "devin", "antigravity":
 		return PermissionsFull
-	case "claude-code":
+	case "claude-code", "grok":
 		// bypassPermissions skips prompts, unlike auto mode's classifier.
 		return PermissionsFull
 	default:
@@ -262,6 +265,8 @@ func CanonicalHarness(raw string) (string, error) {
 		return "hermes", nil
 	case "opencode":
 		return "opencode", nil
+	case "grok":
+		return "grok", nil
 	case "zcode":
 		return "zcode", nil
 	case "devin":
@@ -325,6 +330,8 @@ func defaultExecutable(harness string) string {
 		return "hermes"
 	case "opencode":
 		return "opencode"
+	case "grok":
+		return "grok"
 	case "zcode":
 		return "zcode"
 	case "devin", "devin-cloud":

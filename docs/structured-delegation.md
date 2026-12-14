@@ -104,7 +104,7 @@ Read-only Cursor delegation refuses before launch with `workspace_trust_required
 without this grant, even if the directory was previously trusted. A model alias or
 allowlist entry never grants it. Unattended coding permissions are a second
 grant: `delegation.unattended_coding_permissions: true` adds Cursor `--force`,
-Codex `--dangerously-bypass-approvals-and-sandbox`, Claude Code
+Codex `--dangerously-bypass-approvals-and-sandbox`, Claude Code and Grok Build
 `--permission-mode bypassPermissions`, OpenCode `--auto`, and grants Devin ACP
 one-operation permission approvals on coding launches (the default
 `settings.access`). `settings.access: "read_only"` uses Cursor `--mode ask`
@@ -394,6 +394,23 @@ recorded leaves the outcome unknown because a child may still be running.
 `--plan` reports a matching bucket and priority without opening the slot state.
 
 ## Native and Multica boundaries
+
+Use `{"harness":"grok","model":"grok-4.7","settings":{"access":"read_only"}}`
+for native xAI Grok Build with a matching preferred entry. A configured
+`family` such as `grok` can still select Cursor. Set `adapters.grok.executable`
+to override the executable. Agentctl passes the exact model with `-m`,
+optional `--reasoning-effort`, `--cwd` and `--output-format json`. It attaches
+the managed prompt as the value of `-p`, visible in the local process list.
+Explicit service speed is unavailable. Grok starts with `--no-memory` and
+`--no-subagents`. Read-only turns use `--permission-mode plan`, allow only
+`read_file,grep,list_dir` and explicitly exclude MCP meta-tools. This limits
+the model's tools. Native startup hooks and session storage remain under
+the host's control. Use a trusted CLI configuration and checkout.
+
+Only a terminal result supplies an answer. Hook warnings are ignored and
+`is_error: true` wins over a success subtype. Quota and rate limit failures
+map to `quota_exceeded`. Use `continue` after completion to resume the
+recorded session with `-r`. Live steering is unavailable.
 
 Cursor, Codex, and Claude Code have recipes for exact requested models and
 supported settings. Claude Code passes effort through `--effort` for `low`,

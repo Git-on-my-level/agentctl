@@ -11,7 +11,7 @@ import (
 )
 
 // Stderr contains no source text. Hash is the first 96 bits of SHA-256 over the
-// first nonempty scanner line (without its newline); Bytes is its full length.
+// selected scanner line (without its newline); Bytes is its full length.
 type Stderr struct {
 	Code  string `json:"code"`
 	Hash  string `json:"hash"`
@@ -28,6 +28,8 @@ func AuthenticationRequired(message string) bool {
 	return containsAny(strings.ToLower(message), "authentication required", "authentication failed", "auth required", "auth failed", "not authenticated", "unauthorized", "login required", "please login", "please log in", "sign in", "invalid refresh token", "oauthrefreshfailureerror",
 		"not logged in", "no login in", "token expired", "session expired", "re-authenticate", "refresh_token_reused", "401 unauthorized", "oauth token")
 }
+
+var grokHTTP429 = regexp.MustCompile(`(^|[[:space:]:"])429([[:space:]}",:]|$)`)
 
 var hashPattern = regexp.MustCompile(`^sha256:[a-f0-9]{24}$`)
 
@@ -84,6 +86,8 @@ func FromStderrLine(line []byte, harnesses ...string) *Stderr {
 		code = "model_not_found"
 	case containsAny(text, "command not found", "executable file not found", "no such file or directory"):
 		code = "executable_not_found"
+	case harness == "grok" && (grokHTTP429.MatchString(text) || containsAny(text, "too many requests", "rate_limit", "rate-limit", "usage limit", "weekly limit", "resource_exhausted", "resource exhausted")):
+		code = "quota_exceeded"
 	case NetworkFailure(text):
 		code = "network"
 	case containsAny(text, "unknown flag", "unknown option", "unexpected argument", "unrecognized option"):

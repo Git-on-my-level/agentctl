@@ -666,7 +666,7 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 			repo, branch = cloud.Repo, cloud.Branch
 		}
 	}
-	recipe, err := launchrecipe.Build(launchrecipe.Input{Harness: selected.Harness, Model: selected.Model, Speed: selected.Speed, Effort: selected.Effort, Executable: executable, CursorWorkspaceTrust: trust, Access: access, UnattendedCodingPermissions: codingGrant, AutoCompactWindow: autoCompactWindow, Environment: environment, Branch: branch, Repo: repo})
+	recipe, err := launchrecipe.Build(launchrecipe.Input{Cwd: cwd, Harness: selected.Harness, Model: selected.Model, Speed: selected.Speed, Effort: selected.Effort, Executable: executable, CursorWorkspaceTrust: trust, Access: access, UnattendedCodingPermissions: codingGrant, AutoCompactWindow: autoCompactWindow, Environment: environment, Branch: branch, Repo: repo})
 	if err != nil {
 		problem := delegateError(output.CodeCapabilityUnavailable, "delegate_recipe_unavailable", err.Error())
 		var issue *launchrecipe.Error

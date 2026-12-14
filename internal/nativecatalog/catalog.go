@@ -83,6 +83,7 @@ var unprobed = map[string]string{
 	"devin-cloud":  "reading cloud options opens a remote session",
 	"antigravity":  "no reviewed native model catalog",
 	"claude-code":  "no reviewed native model catalog",
+	"grok":         "no reviewed native model catalog",
 	"zcode":        "no reviewed native model catalog",
 }
 

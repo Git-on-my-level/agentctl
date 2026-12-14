@@ -74,6 +74,7 @@ func DefaultRegistry() *Registry {
 	registerSingleton([]string{"omp"}, adapter.NewOMP())
 	registerSingleton([]string{"openclaw"}, adapter.NewOpenClaw())
 	registerSingleton([]string{"opencode"}, adapter.NewOpenCode())
+	registerSingleton([]string{"grok"}, adapter.NewGrok())
 	registerSingleton([]string{"zcode"}, adapter.NewZCode())
 	registerSingleton([]string{"devin"}, adapter.NewDevin())
 	registerSingleton([]string{"devin-cloud"}, adapter.NewDevinCloud())

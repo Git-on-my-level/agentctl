@@ -306,7 +306,7 @@
           "description": "Devin ACP requires a nonempty valid UTF-8 prompt through managed stdin, validated before probing, admission, or launch. Plans reject missing prompt evidence or argv/stream delivery. The adapter encodes the unchanged text in session/prompt."
         },
         "permissions": {
-          "description": "Reviewed permission recipe, not provider attestation. With the unattended coding grant, Claude Code uses --permission-mode bypassPermissions and reports full; OpenCode uses --auto and reports constrained because explicit denials remain enforced. Their read_only access is refused.",
+          "description": "Reviewed permission recipe, not provider attestation. With the unattended coding grant, Claude Code and Grok Build use --permission-mode bypassPermissions and report full; OpenCode uses --auto and reports constrained because explicit denials remain enforced. Claude Code and OpenCode refuse read_only. Grok uses plan mode with a read tool allowlist.",
           "enum": [
             "full",
             "constrained",

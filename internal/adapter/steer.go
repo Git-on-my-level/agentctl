@@ -63,6 +63,7 @@ type steerRoute struct {
 }
 
 var steerRoutes = map[string]steerRoute{
+	"grok":         {resume: grokResumeArgv, unavailable: "Grok supports continuation only after a completed turn"},
 	"antigravity":  {live: antigravityLiveProtocol, liveArgv: []string{"--input-format", "stream-json", "--output-format", "stream-json"}, resume: antigravityResumeArgv},
 	"claude-code":  {live: claudeLiveProtocol, liveArgv: []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages"}, resume: claudeResumeArgv, interruptible: true},
 	"hermes":       {resume: hermesResumeArgv, unavailable: "Hermes interrupt and resume has not been verified; continue only after a completed turn"},
@@ -296,6 +297,18 @@ func steerBaseArgv(argv []string, promptDelivery string, promptArgs int) ([]stri
 	}
 	if promptArgs < 1 || promptArgs >= len(argv) {
 		return nil, fmt.Errorf("argv prompt position is unknown")
+	}
+	if promptArgs == 1 {
+		// A dash-leading prompt was bound inline as <flag>=<prompt> (the flag
+		// owns the value slot), so removing the prompt must keep the flag.
+		last := argv[len(argv)-1]
+		if len(argv) >= 3 && argv[len(argv)-2] != "-m" && argv[len(argv)-2] != "--message" {
+			for _, flag := range []string{"-p", "--print", "--prompt", "--cloud"} {
+				if strings.HasPrefix(last, flag+"=") {
+					return append(append([]string(nil), argv[:len(argv)-1]...), flag), nil
+				}
+			}
+		}
 	}
 	return append([]string(nil), argv[:len(argv)-promptArgs]...), nil
 }

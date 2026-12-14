@@ -220,6 +220,13 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 	}
 	if stderr {
 		p.mu.Lock()
+		// A hook warning can precede Grok's actual failure. Prefer the first
+		// classified line, retaining only the original hash if none match.
+		if p.ref.Adapter == "grok" && p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "unclassified" {
+			if d := diagnostic.FromStderrLine(line, "grok"); d != nil && d.Code != "unclassified" {
+				p.stderrDiagnostic = d
+			}
+		}
 		if p.stderrDiagnostic == nil {
 			harness := firstNonEmpty(p.ref.Adapter, strings.TrimSuffix(p.parser.Name(), "-json"))
 			p.stderrDiagnostic = diagnostic.FromStderrLine(line, harness)
@@ -399,7 +406,7 @@ func (p *processRecord) ingestObservation(obs parsedObservation) {
 
 func nativePolicyFamily(name string) bool {
 	switch name {
-	case "antigravity", "codex", "codex-cloud", "claude-cloud", "cursor-cloud", "cursor", "claude-code", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
+	case "antigravity", "codex", "codex-cloud", "claude-cloud", "cursor-cloud", "cursor", "claude-code", "grok", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
 		return true
 	default:
 		return false
@@ -804,6 +811,29 @@ func (p *processRecord) finish(err error) {
 		if p.cancelled && !p.result.Success && p.result.State != StateCancelled {
 			p.result.State = StateCancelled
 			p.result.Error = "native process cancelled"
+		}
+	} else if p.parser != nil && p.parser.Name() == "grok-json" && p.result != nil {
+		// A structured failure keeps its classified cause; a success frame
+		// followed by a nonzero exit is not an answer.
+		p.result.ExitCode = p.exitCode
+		if p.cancelled || (p.exitCode != nil && *p.exitCode != 0) {
+			failedCause := ""
+			if !p.result.Success && p.result.State == StateFailed {
+				failedCause = p.result.Error
+			}
+			p.result.Success = false
+			p.result.Content = ""
+			p.result.Summary = ""
+			p.result.ContentType = ""
+			p.result.ContentTruncated = false
+			delete(p.result.Data, "result_content_source")
+			if p.cancelled {
+				p.result.State = StateCancelled
+				p.result.Error = "native process cancelled"
+			} else {
+				p.result.State = StateFailed
+				p.result.Error = firstNonEmpty(failedCause, p.stderrDiagnostic.Message(), p.result.Error, "native agent exited unsuccessfully")
+			}
 		}
 	} else if p.parser != nil && (p.parser.Name() == antigravityFormat || p.parser.Name() == "openclaw-json" || p.parser.Name() == "hermes-stream-json" || p.parser.Name() == "zcode-json" || p.parser.Name() == "cloud-receipt" || p.parser.Name() == claudeCloudReceiptParserName || p.parser.Name() == cursorCloudReceiptParserName) && p.result != nil {
 		p.result.ExitCode = p.exitCode

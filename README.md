@@ -64,6 +64,7 @@ force. See [child work and its coverage boundaries](docs/child-work.md).
 | Codex | `codex` |
 | Cursor | `cursor-agent` |
 | Devin | `devin` |
+| Grok Build (xAI) | `grok` |
 | Hermes | `hermes` |
 | ZCode | `zcode` |
 | OMP | `omp` |
