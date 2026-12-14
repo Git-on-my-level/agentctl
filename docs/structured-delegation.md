@@ -292,7 +292,11 @@ selects that account's launcher, which owns its authentication:
 }}}
 ```
 
-The default policy, `drain_before_reset`, checks every reported window. Its
+Both policies use only the windows named in each candidate's `windows` list
+for freshness, eligibility, exhaustion and ranking. An omitted or empty list
+includes all reported windows.
+
+The default policy, `drain_before_reset`, checks each included window. Its
 projected usage is the used ratio plus local launch debits plus `expected_cost`
 (default 0.01). The candidate is eligible when every projection is at or below
 `1 - epsilon` (default epsilon 0.03). Drain eligibility and pressure ties use
@@ -318,8 +322,8 @@ restore the legacy rule. A pool policy overrides the profile. The legacy rule
 uses the reset of the highest-pressure window (choosing the earlier reset when
 window pressures tie). It requires at least 5% headroom below the candidate's
 `switch_threshold`, the profile threshold, or the default of 0.95, so pressure
-up to 0.90 is eligible by default. Candidate `cutoff_exempt`, `switch_threshold`
-and `windows` apply to this legacy rule. The `epsilon` and `expected_cost`
+up to 0.90 is eligible by default. Candidate `cutoff_exempt` and `switch_threshold`
+apply only to this legacy rule. The `epsilon` and `expected_cost`
 settings are profile-wide. When the drain policy bypasses explicitly configured
 legacy limits, it warns `capacity_policy_overrides_limits` with the account and
 the affected settings. Keep the optional keys out of configs shared with
@@ -327,7 +331,7 @@ older binaries that reject unknown keys.
 
 If the facts path is unset or the file is missing, stale or invalid, the default
 policy uses `soonest_reset` for that launch and warns `capacity_facts_unusable`.
-Facts older than `max_age_seconds` (default 3600) are stale. A reported window
+Facts older than `max_age_seconds` (default 3600) are stale. An included window
 with a stale observation or one more than five minutes in the future also
 triggers legacy selection (`capacity_window_unusable`), which ignores that
 observation. A failed journal scan triggers legacy selection without launch
@@ -335,12 +339,10 @@ debits (`capacity_recent_launches_unread`). If every candidate is over its limit
 the account with the lowest maximum pressure runs with reason `all_over_threshold`
 and warning `capacity_all_over_threshold`.
 
-Paid credits are a fallback. An account with any fresh reported window at
-`used_ratio` 1.0 or more, including a window outside the candidate's `windows`
-list, is exhausted. An exhausted account never wins while another candidate is
-eligible: `cutoff_exempt` keeps it eligible only when no other account is, and
-its `considered` entry then reports `eligible: false`. Among candidates that are
-all over their limits, accounts that are not exhausted rank first, so launch
+Paid credits are a fallback. A fresh included window at `used_ratio` 1.0 or more
+marks the account exhausted. While another account has room and is eligible,
+the exhausted account reports `eligible: false` even with `cutoff_exempt`.
+When all candidates are over their limits, accounts with room rank first, so launch
 debits cannot push work onto an exhausted account. The refusals are an unknown pool name
 (`delegate_unknown_pool`) and no candidate matching the allowlist
 (`delegate_pool_no_candidate`).

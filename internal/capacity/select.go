@@ -72,8 +72,8 @@ type Evaluation struct {
 	Exempt         bool
 	Eligible       bool
 	RecentLaunches int
-	// Exhausted means a fresh observation reports a window at or past its
-	// limit, where further work can spend paid credits.
+	// Exhausted means a fresh observation reports a limiting window at or
+	// past its limit, where further work can spend paid credits.
 	Exhausted       bool
 	pressure        float64
 	drainPressure   *big.Rat
@@ -105,7 +105,7 @@ func Select(input Input) Choice {
 	evaluations := evaluateCandidates(input, mode)
 	if mode == ModeDrainBeforeReset && slices.ContainsFunc(evaluations, func(e Evaluation) bool { return e.unusableWindow }) {
 		// A fresh snapshot can carry a stale observation for one window.
-		// Use the legacy rule if we cannot check every reported window.
+		// Use the legacy rule if we cannot check every limiting window.
 		mode = ModeSoonestReset
 		evaluations = evaluateCandidates(input, mode)
 	}
@@ -194,15 +194,15 @@ func evaluate(candidate Candidate, input Input, budget *drainBudget) Evaluation 
 				continue
 			}
 			for _, window := range account.Windows {
-				limiting := drain || limits(candidate.Windows, window.Name)
+				if !limits(candidate.Windows, window.Name) {
+					continue
+				}
 				observed := input.Facts.GeneratedAt
 				if window.ObservedAt != nil {
 					observed = *window.ObservedAt
 				}
 				if input.Now.Sub(observed) > input.MaxAge || observed.After(input.Now.Add(maxClockSkew)) {
-					if limiting {
-						evaluation.unusableWindow = true
-					}
+					evaluation.unusableWindow = true
 					continue
 				}
 				ratio, resets := window.UsedRatio, window.ResetsAt
@@ -213,13 +213,8 @@ func evaluate(candidate Candidate, input Input, budget *drainBudget) Evaluation 
 					}
 					resets = nil
 				}
-				// Any fresh window at its limit means further work may spend
-				// paid credits, whichever windows the candidate ranks by.
 				if ratio >= 1 {
 					evaluation.Exhausted = true
-				}
-				if !limiting {
-					continue
 				}
 				// A small tolerated clock skew must not erase reservations for
 				// launches that have not happened at selection time.

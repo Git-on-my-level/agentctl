@@ -302,7 +302,7 @@ func TestPoolDrainWarnsWhenLegacyLimitsAreConfigured(t *testing.T) {
 		t.Fatalf("capacity=%v warnings=%v", got, warnings)
 	}
 	details := warnings[0].(map[string]any)["details"].(map[string]any)
-	if details["account"] != "account-a" || details["pool"] != "work" || fmt.Sprint(details["fields"]) != "[switch_threshold cutoff_exempt windows]" {
+	if details["account"] != "account-a" || details["pool"] != "work" || fmt.Sprint(details["fields"]) != "[switch_threshold cutoff_exempt]" {
 		t.Fatalf("warning should identify the affected account and fields: %v", details)
 	}
 	f.updateCapacity(t, func(c map[string]any) { c["policy"] = "soonest_reset" })
