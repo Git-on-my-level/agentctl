@@ -1151,6 +1151,11 @@ func (a *NativeAdapter) Probe(ctx context.Context, req ProbeRequest) (ProbeResul
 		cmd.Stderr = cmd.Stdout
 		probeStarted := time.Now()
 		cmdErr := cmd.Run()
+		// WaitDelay reports a clean exit whose output pipe a forked helper still
+		// holds as ErrWaitDelay; the version was already printed, so keep it.
+		if errors.Is(cmdErr, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+			cmdErr = nil
+		}
 		if cmdErr != nil {
 			if probeCtx.Err() != nil {
 				// A caller deadline (e.g. run --timeout) is reported as the caller's, not as the probe budget.

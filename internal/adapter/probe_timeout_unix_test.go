@@ -23,3 +23,16 @@ func TestVersionProbeTimeoutStopsTheProcessGroup(t *testing.T) {
 		t.Fatalf("probe error = %#v", err)
 	}
 }
+
+// A probe that printed its version and exited cleanly keeps that version even
+// when a forked helper holds stdout open past WaitDelay.
+func TestVersionProbeKeepsVersionWhenHelperHoldsStdout(t *testing.T) {
+	path := fixtureExecutable(t, `if [ "${1:-}" = "--version" ]; then echo "omp 1.2.3"; sleep 2 & fi`)
+	result, err := NewOMP().Probe(context.Background(), ProbeRequest{Executable: path, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("probe error = %#v", err)
+	}
+	if result.BackendVersion == "" {
+		t.Fatalf("probe lost the printed version: %+v", result)
+	}
+}

@@ -73,13 +73,13 @@ func TestRemoteWatchRejectsLateInspection(t *testing.T) {
 	})
 }
 
-// A status trailer without this run's tag ends a watch only on an inferred
-// branch; a trailer-correlated branch needs the tip's own Agentctl-Run.
-func TestRemoteWatchStatusNeedsRunTagOnTrailerBranch(t *testing.T) {
+// A status trailer counts when the tip carries this run's tag or no run tag:
+// only this session pushes to a correlated branch. Another run's tag never ends it.
+func TestRemoteWatchStatusHonorsOnlyThisRunOrUntaggedTips(t *testing.T) {
 	for _, tc := range []struct {
 		correlation, run, want string
 	}{
-		{correlationTrailer, "", watchCommitUpdate},
+		{correlationTrailer, "", watchDone},
 		{correlationTrailer, "deadbeef", watchCommitUpdate},
 		{correlationTrailer, "abc12345", watchDone},
 		{correlationInferredSingle, "", watchDone},

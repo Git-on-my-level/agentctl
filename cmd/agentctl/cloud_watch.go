@@ -491,7 +491,7 @@ func (w *remoteWatcher) commit(ctx context.Context, ref, sha string) (remoteComm
 // watch inferred.
 func (w *remoteWatcher) event(state string, commit remoteCommit) *remoteWatchEvent {
 	status := ""
-	if commit.Run == w.tag || commit.Run == "" && w.correlation == correlationInferredSingle {
+	if commit.Run == w.tag || commit.Run == "" {
 		status = commit.Status
 	}
 	switch status {
