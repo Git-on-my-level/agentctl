@@ -45,7 +45,7 @@ func TestDrainChecksEveryWindowAtProjectedBoundary(t *testing.T) {
 	soon := testNow.Add(time.Hour)
 	a := weekly("a", .2)
 	a.Windows = append(a.Windows, Window{Name: "5h", UsedRatio: .94, ResetsAt: &soon})
-	in := drainInput(factsWith(a, weekly("b", .99)), Candidate{Account: "a", Windows: []string{"weekly"}, Exempt: true}, Candidate{Account: "b"})
+	in := drainInput(factsWith(a, weekly("b", .99)), Candidate{Account: "a", Exempt: true}, Candidate{Account: "b"})
 	in.Launches = []Launch{{Account: "a"}}
 	if got := Select(in); got.Index != 0 || !got.Evaluations[0].Eligible || got.Evaluations[0].Window != "5h" {
 		t.Fatalf("inclusive boundary (0.94 + 0.02 + 0.01): %+v", got)
@@ -104,5 +104,9 @@ func TestDrainUsesLegacyPolicyWhenAWindowIsStale(t *testing.T) {
 	in := drainInput(factsWith(a, weekly("b", .5)), Candidate{Account: "a", Threshold: .95}, Candidate{Account: "b", Threshold: .95})
 	if got := Select(in); got.Mode != ModeSoonestReset || got.Evaluations[0].Eligible || got.Index != 1 {
 		t.Fatalf("stale window should select with the legacy policy: %+v", got)
+	}
+	in.Candidates[0].Windows = []string{"weekly"}
+	if got := Select(in); got.Mode != ModeDrainBeforeReset || !got.Evaluations[0].Eligible {
+		t.Fatalf("excluded stale window triggered fallback: %+v", got)
 	}
 }

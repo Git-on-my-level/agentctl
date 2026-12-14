@@ -166,9 +166,6 @@ func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.P
 			if candidate.CutoffExempt {
 				fields = append(fields, "cutoff_exempt")
 			}
-			if len(candidate.Windows) > 0 {
-				fields = append(fields, "windows")
-			}
 			if len(fields) > 0 {
 				selection.warnings = append(selection.warnings, output.Warning{Code: "capacity_policy_overrides_limits",
 					Message: "configured capacity limits apply only with soonest_reset", Details: map[string]any{"pool": selector.Pool, "account": candidate.Account, "fields": fields}})
