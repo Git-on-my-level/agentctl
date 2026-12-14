@@ -119,6 +119,7 @@ func TestDiscoveredOrientAdaptersCoverEveryKnownNativeAdapter(t *testing.T) {
 		"codex":        "/fake/bin/codex",
 		"cursor-agent": "/fake/bin/cursor-agent",
 		"devin":        "/fake/bin/devin",
+		"grok":         "/fake/bin/grok",
 		"hermes":       "/fake/bin/hermes",
 		"omp":          "/fake/bin/omp",
 		"openclaw":     "/fake/bin/openclaw",
@@ -132,7 +133,7 @@ func TestDiscoveredOrientAdaptersCoverEveryKnownNativeAdapter(t *testing.T) {
 		return "", errors.New("executable not found")
 	}}
 	want := []struct{ name, executable string }{
-		{"antigravity", "agy"}, {"claude", "claude"}, {"codex", "codex"}, {"codex-cloud", "codex"}, {"claude-cloud", "claude"}, {"cursor-cloud", "agentctl"}, {"cursor", "cursor-agent"}, {"devin", "devin"}, {"devin-cloud", "devin"}, {"hermes", "hermes"}, {"omp", "omp"}, {"openclaw", "openclaw"}, {"opencode", "opencode"}, {"zcode", "zcode"},
+		{"antigravity", "agy"}, {"claude", "claude"}, {"codex", "codex"}, {"codex-cloud", "codex"}, {"claude-cloud", "claude"}, {"cursor-cloud", "agentctl"}, {"cursor", "cursor-agent"}, {"devin", "devin"}, {"devin-cloud", "devin"}, {"grok", "grok"}, {"hermes", "hermes"}, {"omp", "omp"}, {"openclaw", "openclaw"}, {"opencode", "opencode"}, {"zcode", "zcode"},
 	}
 	adapters := discoveredOrientAdapters(deps)
 	if len(adapters) != len(want) {
