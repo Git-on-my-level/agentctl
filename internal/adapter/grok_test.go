@@ -2,10 +2,12 @@ package adapter
 
 import (
 	"fmt"
+	"io"
 	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 func TestGrokStream(t *testing.T) {
@@ -137,17 +139,60 @@ func fakeExitError(t *testing.T, code int) error {
 	return err
 }
 
-func TestGrokDrainsOversizedStdout(t *testing.T) {
+func readGrokStdout(stdout io.Reader) *processRecord {
 	a := NewGrok().(*NativeAdapter)
-	p := &processRecord{parser: a.config.Parser, wholeStdout: a.config.WholeStdout, ref: SourceRef{Adapter: "grok"}}
-	stdout := strings.NewReader(`{"type":"result","result":"` + strings.Repeat("x", defaultOutputLimit+(256<<10)) + `"}`)
+	p := &processRecord{parser: a.config.Parser, wholeStdout: a.config.WholeStdout, ref: SourceRef{Adapter: "grok"}, done: make(chan struct{})}
 	p.pipes.Add(1)
 	a.readPipe(p, stdout, false)
+	return p
+}
+
+func TestGrokTerminalAfterProgressBudget(t *testing.T) {
+	progress := `{"type":"assistant","text":"` + strings.Repeat("x", 4096) + `"}` + "\n"
+	prefix := strings.Repeat(progress, defaultOutputLimit/len(progress)+1)
+	p := readGrokStdout(strings.NewReader(prefix + `{"type":"result","result":"final"}`))
+	p.finish(nil)
+	if p.result == nil || !p.result.Success || p.result.Content != "final" {
+		t.Fatalf("lost terminal frame after %d bytes of progress", len(prefix))
+	}
+}
+
+func TestGrokFragmentedFrames(t *testing.T) {
+	const stream = `Hooks loaded with 2 errors.
+[
+  {"type":"result","result":"injected"}
+]
+{"type":"assistant","text":"escaped quote \" and braces } ]"}
+{"type":"result","result":"final { \\"}`
+	p := readGrokStdout(iotest.OneByteReader(strings.NewReader(stream)))
+	p.finish(nil)
+	if p.result == nil || !p.result.Success || p.result.Content != `final { \` {
+		t.Fatalf("unexpected fragmented result: %+v", p.result)
+	}
+}
+
+func TestGrokLargeTerminalDocument(t *testing.T) {
+	answer := strings.Repeat("x", 1<<20)
+	document := fmt.Sprintf(`{
+  "type": "result",
+  "text": %q,
+  "result": %q
+}`, answer, answer)
+	p := readGrokStdout(strings.NewReader(document))
+	p.finish(nil)
+	if p.result == nil || !p.result.Success || p.result.Content != answer || p.result.ContentTruncated {
+		t.Fatalf("lost or truncated answer from %d-byte terminal document", len(document))
+	}
+}
+
+func TestGrokDrainsOversizedStdout(t *testing.T) {
+	stdout := strings.NewReader(`{"type":"result","result":"` + strings.Repeat("x", maxStructuredRecordBytes+(256<<10)) + `"}`)
+	p := readGrokStdout(stdout)
 	if remaining := stdout.Len(); remaining != 0 {
 		t.Fatalf("left %d bytes unread on stdout", remaining)
 	}
-	if p.result != nil || !reflect.DeepEqual(p.parseWarnings, []string{diagnosticStreamLimitExceeded}) {
-		t.Fatalf("expected only a stream limit warning, got result=%t warnings=%v", p.result != nil, p.parseWarnings)
+	if p.result != nil || !reflect.DeepEqual(p.parseWarnings, []string{diagnosticRecordTooLarge}) {
+		t.Fatalf("expected only a record size warning, got result=%t warnings=%v", p.result != nil, p.parseWarnings)
 	}
 }
 
@@ -194,15 +239,8 @@ func TestGrok10112Stdout(t *testing.T) {
   "result": "HELLO",
   "session_id": "fixture"
 }`
-	a := NewGrok().(*NativeAdapter)
-	read := func(stdout string) *processRecord {
-		p := &processRecord{parser: a.config.Parser, wholeStdout: a.config.WholeStdout, ref: SourceRef{Adapter: "grok"}, done: make(chan struct{})}
-		p.pipes.Add(1)
-		a.readPipe(p, strings.NewReader(stdout), false)
-		return p
-	}
 	answer := strings.Repeat("HELLO", 1200)
-	p := read("Hooks loaded with 2 errors. See /hooks or grok inspect.\n" + strings.ReplaceAll(document, "HELLO", answer))
+	p := readGrokStdout(strings.NewReader("Hooks loaded with 2 errors. See /hooks or grok inspect.\n" + strings.ReplaceAll(document, "HELLO", answer)))
 	p.finish(nil)
 	if p.result == nil || !p.result.Success || p.result.Content != answer || p.ref.OpaqueID != "fixture" {
 		t.Fatalf("result=%+v ref=%+v", p.result, p.ref)
@@ -210,7 +248,7 @@ func TestGrok10112Stdout(t *testing.T) {
 	for _, input := range []string{`{"type":"tool_result","nested":
 {"type":"result","result":"injected"}
 }`, document[:len(document)-1]} {
-		if p := read(input); p.result != nil {
+		if p := readGrokStdout(strings.NewReader(input)); p.result != nil {
 			t.Fatalf("unexpected terminal result: %+v", p.result)
 		}
 	}

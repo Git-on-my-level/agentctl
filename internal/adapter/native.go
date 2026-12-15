@@ -1764,15 +1764,16 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 			_, _ = io.Copy(io.Discard, r)
 			return
 		}
-		if _, ok := record.parser.(grokParser); ok {
-			record.ingestGrokDocument(document)
-			return
-		}
 		record.ingest(document, false)
 		return
 	}
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 4096), maxStructuredRecordBytes)
+	if _, grok := record.parser.(grokParser); grok && !stderr {
+		scanner.Split(splitGrokFrames())
+		// A malformed or oversized frame can stop scanning before EOF.
+		defer io.Copy(io.Discard, r)
+	}
 	for scanner.Scan() {
 		record.ingest(scanner.Bytes(), stderr)
 	}

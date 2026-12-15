@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -19,7 +20,7 @@ func NewGrok() Adapter {
 		sameProcessDecl(CapabilityResult, CapabilitySupported), content, liveOwnerDecl(CapabilityCancel, CapabilitySupported),
 		capDecl(CapabilityContextInjection, CapabilityDegraded),
 	})
-	return newNativeAdapter(nativeConfig{Manifest: manifest, Binary: "grok", Parser: grokParser{}, WholeStdout: true, LaunchKind: "grok_session"})
+	return newNativeAdapter(nativeConfig{Manifest: manifest, Binary: "grok", Parser: grokParser{}, LaunchKind: "grok_session"})
 }
 
 // maxGrokArgBytes keeps the argv-delivered prompt under Linux's 128 KiB
@@ -49,29 +50,50 @@ func grokResumeArgv(base []string, sessionID, delivery string) ([]string, error)
 	return append(base, "-r", sessionID, "-p"), nil
 }
 
-// Grok 1.0.112 pretty-prints its result. Keep top-level values intact so
-// a nested tool result can never become a terminal frame. Hook notices
-// remain line-oriented, and older compact JSON frames still work.
-func (p *processRecord) ingestGrokDocument(document []byte) {
-	for len(document) > 0 {
-		document = bytes.TrimLeft(document, " \r\n\t")
-		if len(document) == 0 {
-			return
+// Grok 1.0.112 pretty-prints JSON amid line-oriented hook notices.
+// Track nesting across scanner reads so each byte is examined once and
+// nested results never become independent frames. The scanner bounds each
+// frame, while ingest applies the cumulative progress budget.
+func splitGrokFrames() bufio.SplitFunc {
+	var scanned, depth int
+	var quoted, escaped bool
+	return func(data []byte, atEOF bool) (int, []byte, error) {
+		if scanned == 0 {
+			body := bytes.TrimLeft(data, " \t\r\n")
+			if len(body) == 0 {
+				return len(data), nil, nil
+			}
+			if body[0] != '{' && body[0] != '[' {
+				return bufio.ScanLines(data, atEOF)
+			}
+			scanned = len(data) - len(body)
 		}
-		if document[0] != '{' && document[0] != '[' {
-			line, rest, _ := bytes.Cut(document, []byte("\n"))
-			p.ingest(line, false)
-			document = rest
-			continue
+		for ; scanned < len(data); scanned++ {
+			c := data[scanned]
+			switch {
+			case escaped:
+				escaped = false
+			case quoted && c == '\\':
+				escaped = true
+			case c == '"':
+				quoted = !quoted
+			case quoted:
+				continue
+			case c == '{' || c == '[':
+				depth++
+			case c == '}' || c == ']':
+				depth--
+				if depth == 0 {
+					end := scanned + 1
+					scanned = 0
+					if !json.Valid(data[:end]) {
+						return 0, nil, bufio.ErrFinalToken
+					}
+					return end, data[:end], nil
+				}
+			}
 		}
-		dec := json.NewDecoder(bytes.NewReader(document))
-		var frame json.RawMessage
-		if err := dec.Decode(&frame); err != nil {
-			// Never resynchronize inside a broken or incomplete object.
-			return
-		}
-		p.ingest(frame, false)
-		document = document[dec.InputOffset():]
+		return 0, nil, nil
 	}
 }
 
