@@ -16,6 +16,8 @@ GOFLAGS ?= -trimpath -buildvcs=false
 LDFLAGS ?= -s -w -X main.version=$(VERSION)
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || printf '%s' dev)
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf '%s' unknown)
+CODESIGN_IDENTIFIER ?= io.agentctl.agentctl
+CODESIGN_IDENTITY ?= auto
 
 .PHONY: all ci pre-push hooks security vuln-check fmt fmt-check vet test test-race build check-ids check-schemas check-config-removals check-links check-scripts check-portable-assets check-distribution check-release-skew release check-release-security \
 	install uninstall clean
@@ -94,6 +96,7 @@ check-links:
 
 check-scripts:
 	@if command -v shellcheck >/dev/null 2>&1; then shellcheck $(SCRIPTS_DIR)/*.sh .githooks/*; else bash -n $(SCRIPTS_DIR)/*.sh .githooks/*; fi
+	$(PYTHON) -m unittest discover -s $(SCRIPTS_DIR) -p 'test_*.py'
 	tests/validators/test_go_hermetic.sh
 
 # Runs the previous release beside this tree across a real binary swap. Not part
@@ -115,6 +118,7 @@ check-distribution:
 
 release:
 	VERSION='$(VERSION)' COMMIT='$(COMMIT)' MAIN_PKG='$(MAIN_PKG)' \
+		CODESIGN_IDENTIFIER='$(CODESIGN_IDENTIFIER)' CODESIGN_IDENTITY='$(CODESIGN_IDENTITY)' \
 		$(SCRIPTS_DIR)/build-release.sh --output-dir '$(DIST_DIR)'
 
 # Scan the exact release binaries, including the standard library compiled
@@ -123,7 +127,9 @@ check-release-security:
 	@command -v '$(GOVULNCHECK)' >/dev/null 2>&1 || { \
 		echo 'govulncheck is required; install golang.org/x/vuln/cmd/govulncheck@v1.6.0' >&2; exit 1; \
 	}
-	GOVULNCHECK='$(GOVULNCHECK)' $(SCRIPTS_DIR)/check-release-security.sh '$(DIST_DIR)'
+	GOVULNCHECK='$(GOVULNCHECK)' PYTHON='$(PYTHON)' \
+		CODESIGN_IDENTIFIER='$(CODESIGN_IDENTIFIER)' CODESIGN_IDENTITY='$(CODESIGN_IDENTITY)' \
+		$(SCRIPTS_DIR)/check-release-security.sh '$(DIST_DIR)'
 
 install: build
 	$(SCRIPTS_DIR)/install.sh --binary '$(BIN)' --force

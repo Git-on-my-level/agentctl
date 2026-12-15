@@ -74,4 +74,34 @@ for kwargs in ({"existing": ("archive",), "mismatch": True}, {"corrupt": True}):
     assert code != 0 and not writes, (code, calls)
 code, calls, writes = run_case("listing-error")
 assert code != 0 and not writes, (code, calls)
-print("ok: release publication verifies bytes, preserves existing state, and uploads only missing assets")
+
+# Unsigned or non-Developer-ID macOS archives must be rejected before any gh write.
+with tempfile.TemporaryDirectory() as temp:
+    import io, tarfile
+    root = Path(temp)
+    dist, remote, binary = root / "dist", root / "remote", root / "bin"
+    for folder in (dist, remote, binary):
+        folder.mkdir()
+    tag = "v0.12.0"
+    stem = f"agentctl_{tag}_darwin_arm64"
+    archive_path = dist / f"{stem}.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as tar:
+        payload = b"#!/bin/sh\nexit 0\n"
+        info = tarfile.TarInfo(f"{stem}/agentctl")
+        info.size = len(payload)
+        info.mode = 0o755
+        tar.addfile(info, io.BytesIO(payload))
+    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    (dist / "SHA256SUMS").write_text(f"{digest}  {archive_path.name}\n")
+    gh = binary / "gh"
+    gh.write_text(FAKE_GH)
+    gh.chmod(0o700)
+    log = root / "calls.jsonl"
+    env = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"], GH_FIXTURE_MODE="absent",
+               GH_FIXTURE_REMOTE=str(remote), GH_FIXTURE_LOG=str(log))
+    result = subprocess.run([str(ROOT / "scripts/publish-release.sh"), tag, str(dist)], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    assert result.returncode != 0 and not calls, (result.returncode, result.stderr, calls)
+
+print("ok: release publication verifies bytes, enforces macOS Developer ID signatures, preserves existing state, and uploads only missing assets")

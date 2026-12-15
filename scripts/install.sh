@@ -16,6 +16,9 @@ SOURCE=
 FORCE=0
 DRY_RUN=0
 BINARY_ONLY=0
+REQUIRE_SIGNED=0
+ALLOW_SIGNATURE_DOWNGRADE=0
+CODESIGN_IDENTIFIER=${CODESIGN_IDENTIFIER:-io.agentctl.agentctl}
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 SUPERVISOR_INSTALLER="$SCRIPT_DIR/install-supervisor.sh"
@@ -24,12 +27,15 @@ die() { printf 'AGENTCTL_INSTALL_STAGE=%s\n' "$INSTALL_STAGE" >&2; printf 'error
 usage() {
   cat <<'EOF'
 usage: scripts/install.sh --binary PATH [--prefix DIR] [--force] [--dry-run]
-       [--binary-only]
+       [--binary-only] [--require-signed] [--allow-signature-downgrade]
 
 The default prefix is ~/.local. The destination is PREFIX/bin/agentctl;
 only the managed install manifest under PREFIX/share/agentctl is created.
 By default, the installed binary reconciles the portable skill in every
 detected harness root. Use --binary-only to skip that reconciliation.
+On macOS, replacing an existing Developer ID-signed executable with an
+unsigned, ad-hoc, or mismatched binary is refused unless
+--allow-signature-downgrade is supplied explicitly.
 EOF
 }
 
@@ -74,6 +80,8 @@ while [ "$#" -gt 0 ]; do
     --force) FORCE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --binary-only) BINARY_ONLY=1; shift ;;
+    --require-signed) REQUIRE_SIGNED=1; shift ;;
+    --allow-signature-downgrade) ALLOW_SIGNATURE_DOWNGRADE=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
@@ -126,6 +134,47 @@ if [ -e "$target" ] || [ -L "$target" ]; then
 fi
 if [ -e "$manifest" ] && ! grep -Fqx 'manifest_version=1' "$manifest" 2>/dev/null && [ "$FORCE" -ne 1 ]; then
   die "refusing to overwrite unmanaged manifest: $manifest"
+fi
+
+# On macOS, inspect Developer ID code-signing identity and prevent silent
+# substitution of an ad-hoc, unsigned, or mismatched build. Linux is unaffected.
+darwin_developer_id_identity() {
+  local candidate=$1 req meta id team dr
+  req='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+  /usr/bin/codesign --verify --strict "-R=$req" "$candidate" >/dev/null 2>&1 || return 1
+  meta=$(/usr/bin/codesign --display --verbose=2 "$candidate" 2>&1) || return 1
+  id=$(printf '%s\n' "$meta" | sed -n 's/^Identifier=//p' | head -n 1)
+  team=$(printf '%s\n' "$meta" | sed -n 's/^TeamIdentifier=//p' | head -n 1)
+  [ -n "$id" ] || return 1
+  case "$team" in
+    [A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]) ;;
+    *) return 1 ;;
+  esac
+  printf '%s\n' "$meta" | grep -Eq '^Timestamp=[^[:space:]]' || return 1
+  if printf '%s\n' "$meta" | grep -Eqi '^Timestamp=none$'; then
+    return 1
+  fi
+  printf '%s\n' "$meta" | grep -Eq 'flags=0x[0-9a-f]+\(([^)]*,)?runtime(,|\))' || return 1
+  dr=$(/usr/bin/codesign --display -r - "$candidate" 2>&1) || return 1
+  printf '%s\n' "$dr" | grep -Fq "identifier \"$id\"" || return 1
+  printf '%s\n' "$dr" | grep -Fq "certificate leaf[subject.OU] = $team" || return 1
+  if printf '%s\n' "$dr" | grep -Fqi 'cdhash'; then
+    return 1
+  fi
+  printf '%s %s\n' "$id" "$team"
+}
+
+if [ "$(uname -s)" = Darwin ]; then
+  if [ "$REQUIRE_SIGNED" -eq 1 ]; then
+    source_sig=$(darwin_developer_id_identity "$source_absolute") || die "refusing to install unsigned or non-Developer-ID macOS binary: $SOURCE"
+    [ "${source_sig%% *}" = "$CODESIGN_IDENTIFIER" ] || die "refusing macOS binary with unexpected code identifier (${source_sig%% *}, want $CODESIGN_IDENTIFIER): $SOURCE"
+  fi
+  if [ -f "$target" ] && target_sig=$(darwin_developer_id_identity "$target"); then
+    if [ "$ALLOW_SIGNATURE_DOWNGRADE" -ne 1 ]; then
+      source_sig=$(darwin_developer_id_identity "$source_absolute") || die "refusing to replace Developer ID-signed executable ($target_sig) with an unsigned or ad-hoc binary (use --allow-signature-downgrade only for intentional local testing)"
+      [ "$source_sig" = "$target_sig" ] || die "refusing to replace Developer ID-signed executable ($target_sig) with mismatched identity ($source_sig)"
+    fi
+  fi
 fi
 
 supervisor_required=0

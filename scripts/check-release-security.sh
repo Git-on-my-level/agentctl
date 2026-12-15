@@ -6,6 +6,9 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 DIST_DIR=${1:-"$ROOT/dist"}
 GOVULNCHECK=${GOVULNCHECK:-govulncheck}
+PYTHON=${PYTHON:-python3}
+CODESIGN_IDENTIFIER=${CODESIGN_IDENTIFIER:-io.agentctl.agentctl}
+CODESIGN_IDENTITY=${CODESIGN_IDENTITY:-auto}
 
 die() { printf 'error: %s\n' "$*" >&2; exit 2; }
 
@@ -53,6 +56,14 @@ while read -r _ archive_name; do
   done
   binary="$target/$name/agentctl"
   [ -f "$binary" ] || die "archive does not contain the expected agentctl binary: $archive_name"
+  case "$archive_name" in
+    *_darwin_*.tar.gz)
+      [ "$(uname -s)" = Darwin ] || die "cannot verify macOS Developer ID signature on $(uname -s): $archive_name"
+      "$PYTHON" "$ROOT/scripts/sign_darwin_release.py" \
+        --verify-only --identifier "$CODESIGN_IDENTIFIER" \
+        --identity="$CODESIGN_IDENTITY" "$binary"
+      ;;
+  esac
 	printf 'scanning %s\n' "$archive_name"
 	"$GOVULNCHECK" -mode=binary "$binary"
 done < "$dist_abs/SHA256SUMS"

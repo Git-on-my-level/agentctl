@@ -81,6 +81,35 @@ This automatic service upgrade contract applies to existing managed launchd
 services. It does not install a new service, change native/Multica task authority,
 or imply automatic systemd reconciliation.
 
+### macOS code-signing identity and downgrade protection
+
+macOS release binaries are built and signed on a macOS signing host before
+archiving and `SHA256SUMS` generation using `scripts/sign_darwin_release.py`
+with the stable identifier `io.agentctl.agentctl`, Developer ID Application
+identity (`CODESIGN_IDENTITY=auto` selects the latest-expiring valid identity
+from the local Keychain; keys are never exported), hardened runtime, and a
+secure timestamp. The resulting designated requirement binds the identifier and
+Apple Developer ID team (`subject.OU`) rather than a per-build CDHash, so
+upgrades keep one stable identity across versions.
+
+- `agentctl update` on macOS verifies the staged candidate's Developer ID
+  signature, identifier, hardened runtime, timestamp, non-CDHash designated
+  requirement, and (when already Developer ID-signed) matching team identifier
+  before executing the candidate or invoking `scripts/install.sh`. Invalid
+  candidates fail closed with `signature_invalid` and are never executed.
+- `scripts/install.sh` on macOS refuses to replace an existing Developer
+  ID-signed binary with an unsigned, ad-hoc, or mismatched-identity binary, even
+  under `--force`, unless `--allow-signature-downgrade` is passed explicitly.
+  Rolling back to a prior Developer ID-signed release with the same identifier
+  and team succeeds normally; transaction rollback restores the prior signed
+  binary bytes intact.
+- When migrating from an older ad-hoc (`Identifier=a.out`) binary to a signed
+  `io.agentctl.agentctl` release, macOS may require a one-time privacy grant
+  (for example Removable Volumes or Full Disk Access) for the new stable
+  identity. Signing stabilizes identity across subsequent upgrades; it does not
+  enroll or grant macOS TCC permissions.
+- Linux releases, updates, and installs are unaffected.
+
 ## Explicit launcher registration
 
 For an existing user-owned wrapper, first inspect a plan:

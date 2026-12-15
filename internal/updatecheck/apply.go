@@ -44,6 +44,9 @@ type ApplyOptions struct {
 	AllowLiveOwners bool
 	// JournalCompatEpoch is this release's store.CompatEpoch. Zero always guards.
 	JournalCompatEpoch int
+	// VerifySignature overrides release binary signature verification for tests.
+	// When nil, Darwin verifies Developer ID identity; Linux is a no-op.
+	VerifySignature func(ctx context.Context, installedPath, candidatePath string) error
 }
 
 type ApplyResult struct {
@@ -209,6 +212,13 @@ func Apply(ctx context.Context, options ApplyOptions) (ApplyResult, error) {
 	installer := filepath.Join(packageRoot, "scripts", "install.sh")
 	if !regularExecutable(binary) || !regularExecutable(installer) {
 		return result, recordApplyError(options.Check.StatePath, "archive_invalid", errors.New("release archive omitted executable binary or installer"))
+	}
+	verifySignature := options.VerifySignature
+	if verifySignature == nil {
+		verifySignature = verifyReleaseSignature
+	}
+	if err := verifySignature(ctx, executable, binary); err != nil {
+		return result, recordApplyError(options.Check.StatePath, "signature_invalid", err)
 	}
 	// Owners can start during the downloads; check again immediately before the binary is replaced.
 	if !candidateSharesJournal(ctx, binary, options.JournalCompatEpoch) {
@@ -598,6 +608,8 @@ func recordApplyError(path, code string, cause error) error {
 		if retryable {
 			state.CheckedOn = ""
 			state.LastAttemptAt = state.LastErrorAt
+		} else {
+			state.Pending = nil
 		}
 	})
 	return &ApplyError{Code: code, Stage: stage, ExitCode: exitCode, Retryable: retryable, SafeCause: safeApplyCause(code, cause), Cause: errors.Join(cause, err)}
@@ -641,6 +653,8 @@ func safeApplyCause(code string, cause error) string {
 		return "release staging could not be prepared"
 	case "archive_invalid":
 		return "release archive is invalid"
+	case "signature_invalid":
+		return "release binary signature verification failed"
 	case "install_failed":
 		return "packaged installer failed"
 	case "live_owners_deferred":
