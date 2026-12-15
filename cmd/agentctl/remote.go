@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/admission"
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
@@ -95,6 +96,29 @@ func (r sshResponse) receipt() (remoteReceipt, *output.Error) {
 	return receipt, r.problem(problem)
 }
 
+// scopeRemoteCloudAuthError rewrites forwarded remote cloud sign-in actions so
+// running them on the caller's host connects to destination instead of mutating
+// a local account's credentials.
+func scopeRemoteCloudAuthError(problem *output.Error, destination string) {
+	if problem == nil || destination == "" {
+		return
+	}
+	code, _ := problem.Details["diagnostic_code"].(string)
+	if code != adapter.ClaudeCloudAuthRequired && code != adapter.CodexCloudAuthRequired {
+		return
+	}
+	problem.WithDetail("remote_host", destination)
+	for i := range problem.NextActions {
+		action := &problem.NextActions[i]
+		if len(action.Argv) == 0 {
+			continue
+		}
+		action.Argv = []string{"ssh", "-t", "--", destination, remoteCommand(action.Argv...)}
+		action.Label = "Sign the launcher's own account in again on " + destination + " (interactive; never copy credentials)"
+		action.Preconditions = append(append([]string(nil), action.Preconditions...), "run on destination host "+destination)
+	}
+}
+
 func sshStep(ctx context.Context, destination, command string, stdin []byte) (sshResponse, *output.Error) {
 	binary := os.Getenv("AGENTCTL_SSH")
 	if binary == "" {
@@ -138,6 +162,7 @@ func sshStep(ctx context.Context, destination, command string, stdin []byte) (ss
 					if document.Error.Details == nil {
 						document.Error.Details = map[string]any{}
 					}
+					scopeRemoteCloudAuthError(document.Error, destination)
 					return sshResponse{}, annotate(document.Error)
 				}
 				return sshResponse{}, annotate(delegateError(output.CodeRemoteFailure, "delegate_remote_receipt_invalid", "remote command returned an invalid error receipt").WithDetail("remote_exit_code", exit.ExitCode()))
@@ -169,6 +194,8 @@ func remoteResult(body []byte) (json.RawMessage, *output.Error) {
 }
 
 type remoteReceipt struct {
+	HandoffContract string `json:"handoff_contract"`
+
 	CloudReceipt  *model.CloudReceipt         `json:"cloud_receipt"`
 	RecoveryChain []ids.ExecutionID           `json:"recovery_chain"`
 	Admission     *model.ProviderAdmission    `json:"admission"`
@@ -275,7 +302,8 @@ func (a *app) delegateRemote(ctx context.Context, renderer output.Renderer, c co
 	}
 	launch := a.remoteNativeCommand("agentctl", "delegate", "--output", "json", "--cwd", opts.cwd)
 	// mktemp creates a fresh 0700 directory; shared TMPDIR entries cannot
-	// redirect the request write. Only the remote request key provides replay.
+	// redirect the request write. Stage both file and inline JSON via stdin,
+	// never in the shell command. Only the remote request key provides replay.
 	stage, problem := sshStep(ctx, destination, `umask 077 && dir=$(mktemp -d "${TMPDIR:-/tmp}/agentctl-delegate.XXXXXXXXXX") && { cat > "$dir/request.json" && printf '%s\n' "$dir" || { rm -f -- "$dir/request.json"; rmdir -- "$dir"; exit 1; }; }`, requestBody)
 	if problem != nil {
 		return problem
@@ -396,6 +424,7 @@ func (a *app) recordRemote(ctx context.Context, renderer output.Renderer, c comm
 	resolved := receipt.Resolved
 	resolved.Host = host
 	binding := &model.DelegationBinding{RemotePlan: &model.DelegationRemotePlan{Host: host, SSHDestination: destination, ExecutionID: receipt.ID, OriginHostID: receipt.OriginHostID}, RequestSHA256: mutation.InputDigest, ConfigurationSHA256: receipt.Provenance.ConfigurationSHA256, Requested: requested, RequestKey: key, Resolved: resolved, Defaulted: append([]string{}, receipt.Provenance.Defaulted...), Capacity: receipt.Capacity, Continuation: receipt.Continuation}
+	binding.RemotePlan.HandoffContract = receipt.HandoffContract
 	if err := binding.Validate(); err != nil {
 		return body.problem(delegateError(output.CodeRemoteFailure, "delegate_remote_receipt_invalid", "remote resolution binding is invalid"))
 	}

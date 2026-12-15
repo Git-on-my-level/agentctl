@@ -17,6 +17,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/anxrun"
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
+	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
 	"github.com/Git-on-my-level/agentctl/internal/diagnostic"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/knowledgecmd"
@@ -37,7 +38,10 @@ const (
 
 type app struct {
 	// Tests inject worker creation/receipt faults without launching a native CLI.
-	startDetachedWorker   func(*exec.Cmd) error
+	startDetachedWorker func(*exec.Cmd) error
+	// cursorSnapshot reads a cursor-cloud run for await --watch-remote; nil
+	// runs the launcher's snapshot helper.
+	cursorSnapshot        cursorSnapshotFunc
 	queuedWorkerOwner     func(int) *model.LaunchIdentity
 	openCodeRecoveryDelay func(attempt int, retryAfterMS int64) time.Duration
 	// nativeEventWriter injects storage faults in lifecycle tests; nil uses the journal.
@@ -73,6 +77,9 @@ type common struct {
 }
 
 func main() {
+	// A cursor-cloud native invocation runs agentctl's Cloud Agents API
+	// helper and exits; it never reaches the command parser.
+	cursorcloud.MaybeRunHelper()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(newApp().run(ctx, os.Args[1:]))
@@ -137,7 +144,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 	}
 	// Discovery must keep working even with a malformed budget override.
 	switch rest[0] {
-	case "help", "--help", "-h", "version", "--version":
+	case "help", "--help", "-h", "version", "--version", "_install-self", "_update-installed", "_journal-compat":
 	default:
 		budget, budgetErr := resolveJournalBusyBudget(rest[0], commonArgs.journalBusyBudgetFlag, commonArgs.journalBusyBudgetSet, a.getenv)
 		if budgetErr != nil {
@@ -156,6 +163,8 @@ func (a *app) run(ctx context.Context, args []string) int {
 		return a.updateWorker(ctx, commonArgs)
 	case "_update-installed":
 		return a.updateInstalled(rest[1:])
+	case "_install-self":
+		return a.installSelf(ctx, rest[1:])
 	case "_journal-compat":
 		return a.journalCompat(rest[1:])
 	case "update":
@@ -1268,11 +1277,14 @@ func (a *app) events(ctx context.Context, renderer output.Renderer, c common, ar
 
 func (a *app) await(ctx context.Context, renderer output.Renderer, c common, args []string) int {
 	if len(args) < 1 {
-		return a.fail(renderer, output.NewError(output.CodeUsage, "usage: agentctl await <execution-id> [--timeout duration | --no-timeout | --through-execution-deadline] [--ignore-attention] [--content]", false))
+		return a.fail(renderer, output.NewError(output.CodeUsage, "usage: agentctl await <execution-id> [--timeout duration | --no-timeout | --through-execution-deadline] [--ignore-attention] [--content] | agentctl await <execution-id> --watch-remote [--cwd <path>] [--poll-interval 30s] [--first-push-timeout 10m] [--stall-timeout 20m] [--until first-push|done|update]", false))
 	}
 	id, problem := parseExecutionRef(args[0], c)
 	if problem != nil {
 		return a.fail(renderer, problem)
+	}
+	if remoteWatchFlag(args[1:]) {
+		return a.awaitWatchRemote(ctx, renderer, c, id, args[1:])
 	}
 	var timeout time.Duration
 	noTimeout := false
@@ -1698,7 +1710,7 @@ func writeExecutionReported(renderer output.Renderer, e model.Execution, operati
 		}
 	}
 	if e.Delegation != nil && e.CloudReceipt != nil {
-		actions = append(actions, cloudActions(e.Delegation, e.CloudReceipt)...)
+		actions = append(actions, cloudActions(e.Delegation, e.CloudReceipt, e.ID.String())...)
 	}
 	if e.State.Terminal() && operation != "result" && e.CloudReceipt == nil {
 		actions = append(actions, output.NextAction{Label: "Read terminal result", Argv: []string{"agentctl", "result", e.ID.String(), "--output", string(renderer.Mode)}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}})

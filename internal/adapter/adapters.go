@@ -781,6 +781,8 @@ func baseManifest(name, version, kind, format string, capabilities []CapabilityD
 		executable = "hermes"
 	case "opencode":
 		executable = "opencode"
+	case "grok":
+		executable = "grok"
 	case "zcode":
 		executable = "zcode"
 	case "devin", "devin-cloud":

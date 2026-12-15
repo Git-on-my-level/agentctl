@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -30,16 +31,49 @@ type poolSelection struct {
 	executable string
 	capacity   *model.DelegationCapacity
 	warnings   []output.Warning
+	// cloud is the chosen cloud candidate's saved environment for the target
+	// repository; nil for a local candidate.
+	cloud *config.CloudEnvironmentMatch
 }
 
 type viablePoolCandidate struct {
 	candidate  config.CapacityCandidate
 	resolution delegation.Resolution
+	cloud      *config.CloudEnvironmentMatch
+}
+
+// describePoolModels enriches a strict pool_conflict after decoding failed.
+// Only report configured values, and never attribute local pools to an SSH host.
+func (a *app) describePoolModels(c common, body []byte, problem *output.Error) {
+	var req delegation.Request
+	if json.Unmarshal(body, &req) != nil {
+		return
+	}
+	_, profile, err := a.resolveProfile(c)
+	if err != nil || profile.Capacity == nil {
+		return
+	}
+	if _, local, _ := resolveDelegateHost(req.Selector.Host, profile); !local {
+		return
+	}
+	name := strings.ToLower(strings.TrimSpace(req.Selector.Pool))
+	pool, ok := profile.Capacity.Pools[name]
+	if !ok {
+		return
+	}
+	var models []string
+	for _, candidate := range pool.Candidates {
+		models = append(models, strings.TrimSpace(candidate.Model))
+	}
+	sort.Strings(models)
+	models = slices.Compact(models)
+	problem.WithDetail("pool", name).WithDetail("configured_models", models)
+	problem.Message = fmt.Sprintf("Pool %q is configured for %s. Omit selector.model or choose a pool configured for the desired model and name only that pool.", name, strings.Join(models, ", "))
 }
 
 // selectDelegatePool picks one account from published facts. Unusable facts or
 // an unreadable journal send drain selection through the legacy policy.
-func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.Profile, selector delegation.Selector) (poolSelection, *output.Error) {
+func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.Profile, selector delegation.Selector, cloudRequest cloudEnvironmentRequest) (poolSelection, *output.Error) {
 	var pools map[string]config.CapacityPool
 	if profile.Capacity != nil {
 		pools = profile.Capacity.Pools
@@ -67,6 +101,14 @@ func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.P
 	}
 	if len(viable) == 0 {
 		return poolSelection{}, delegateError(output.CodeCapabilityUnavailable, "delegate_pool_no_candidate", "no pool candidate matches this profile's agent_preferences").WithDetail("pool", selector.Pool)
+	}
+	// Cloud environments are account- and repository-scoped: drop accounts that
+	// cannot open the target before capacity ranks the rest.
+	viable, cloudWarnings, cloudProblem := filterCloudPoolCandidates(profile, selector.Pool, pool, viable, cloudRequest)
+	selection.warnings = append(selection.warnings, cloudWarnings...)
+	if cloudProblem != nil {
+		cloudProblem.Warnings = append(cloudProblem.Warnings, selection.warnings...)
+		return poolSelection{}, cloudProblem
 	}
 
 	settings := *profile.Capacity
@@ -124,9 +166,6 @@ func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.P
 			if candidate.CutoffExempt {
 				fields = append(fields, "cutoff_exempt")
 			}
-			if len(candidate.Windows) > 0 {
-				fields = append(fields, "windows")
-			}
 			if len(fields) > 0 {
 				selection.warnings = append(selection.warnings, output.Warning{Code: "capacity_policy_overrides_limits",
 					Message: "configured capacity limits apply only with soonest_reset", Details: map[string]any{"pool": selector.Pool, "account": candidate.Account, "fields": fields}})
@@ -149,6 +188,7 @@ func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.P
 	}
 	selection.resolution = chosen.resolution
 	selection.executable = chosen.candidate.Executable
+	selection.cloud = chosen.cloud
 	selection.capacity = &model.DelegationCapacity{Pool: selector.Pool, Mode: choice.Mode, Account: chosen.candidate.Account, Reason: choice.Reason, FactsStatus: status, FactsAgeSeconds: age, Considered: considered}
 	return selection, nil
 }

@@ -3,6 +3,7 @@
   "x-agentctl-docs": "../docs/structured-delegation.md",
   "$id": "urn:agentctl:schema:delegate-request:v1",
   "title": "Structured delegation request v1",
+  "description": "Supply one strict JSON object of at most 64 KiB via --request-file or --request-json. Inline JSON is visible in argv. Keep prompts and secrets out of both request sources.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -41,7 +42,7 @@
     "pool": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$", "description": "A configured capacity pool, as an alternative to family or model. Refused with harness, family, version, model, speed or effort, which the chosen candidate decides."},
         "harness": {
           "description": "Native harness constraint, including hermes (exact configured model; managed stdin, no read_only or service speed; grant-gated yolo remains constrained) and openclaw for embedded local agent turns and opencode. OpenClaw and OpenCode recipes resolve the exact configured model; OpenCode requires an exact provider/model ID, and explicit speed, effort, and read_only access are unsupported for it. OpenClaw prompt attachment preserves dash-leading message values.",
-          "examples": ["openclaw"],
+          "examples": ["openclaw", "grok"],
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
@@ -76,13 +77,16 @@
           "additionalProperties": false,
           "properties": {
             "speed": {
+              "description": "Omit for codex-cloud, claude-cloud and cursor-cloud. These launchers have no supported speed override.",
               "type": "string",
               "minLength": 1,
               "maxLength": 256,
               "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
             },
-            "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$", "description": "Cloud environment ID for codex-cloud (required at launch)."},
-            "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for codex-cloud or cursor-cloud."},
+            "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$", "description": "Saved cloud environment ID: codex-cloud <owner>~asenvcfg_<hex>, or claude-cloud Anthropic-hosted env_<id> (ccpool_ and ccarenv_ IDs are refused). Required at launch unless configured."},
+            "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for cursor-cloud; codex-cloud refuses it because the saved environment owns the ref, and claude-cloud refuses it because the session pushes its own claude/... branch."},
+            "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$", "description": "codex-cloud or claude-cloud target repository (owner/repo or bare name) that selects the saved environment; defaults to the GitHub origin of --cwd. claude-cloud and cursor-cloud require it to match the checkout's GitHub origin (delegate_cloud_repo_mismatch). Other harnesses refuse it."},
+            "handoff_contract": {"enum": ["default", "none"], "description": "First-turn codex-cloud or claude-cloud only. The default footer requests a final answer with patch guidance for read-only Codex Cloud .git or tagged Claude branch pushes. none sends the prompt unchanged. Stripped from the journaled selector."},
             "auto_compact_window": {
               "description": "Claude Code compaction window in tokens; other harnesses refuse it.",
               "type": "string",
@@ -91,13 +95,14 @@
               "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
             },
             "effort": {
+              "description": "Omit for codex-cloud, claude-cloud and cursor-cloud. These launchers have no supported effort override.",
               "type": "string",
               "minLength": 1,
               "maxLength": 256,
               "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
             },
             "access": {
-              "description": "Defaults to coding. The unattended coding grant enables reviewed coding permission recipes, including Claude Code --permission-mode bypassPermissions and OpenCode --auto. Claude Code and OpenCode read_only are refused because edit enforcement is unverified.",
+              "description": "Defaults to coding. The unattended coding grant enables reviewed coding permission recipes, including Claude Code and Grok Build --permission-mode bypassPermissions and OpenCode --auto. Grok read_only uses plan mode with read tools only and no subagents. Claude Code and OpenCode read_only are refused because edit enforcement is unverified.",
               "enum": ["coding", "read_only"]
             }
           }

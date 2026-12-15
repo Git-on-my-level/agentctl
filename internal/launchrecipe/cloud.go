@@ -1,19 +1,95 @@
 package launchrecipe
 
 import (
+	"encoding/json"
+	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
 	"regexp"
-	"strconv"
 	"strings"
 )
 
-var cloudEnvironmentPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$`)
+// Codex 0.175+ saved environment IDs look like "<owner-uuid>~asenvcfg_<hex>".
+var cloudEnvironmentPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$`)
 
+// claudeCloudEnvironmentPattern is an Anthropic-hosted Claude Code cloud
+// environment ID, such as env_01BkbAZnKzKaF9LfbTfkczuJ.
+var claudeCloudEnvironmentPattern = regexp.MustCompile(`^env_[A-Za-z0-9]{8,64}$`)
+
+// SupportsCloudEnvironment reports a cloud CLI harness that launches into a
+// saved, account-scoped environment ID: codex-cloud and claude-cloud.
 func SupportsCloudEnvironment(harness string) bool {
-	return harness == "codex-cloud"
+	return harness == "codex-cloud" || harness == "claude-cloud"
 }
 
+// CloudLaunch reports a harness whose launcher starts remote cloud work and
+// records a cloud receipt: codex-cloud, claude-cloud and cursor-cloud. The
+// remote work can outlive or hold state beyond the local process, so a
+// failed launch is never retried under a new request key automatically.
+func CloudLaunch(harness string) bool {
+	return SupportsCloudEnvironment(harness) || harness == "cursor-cloud"
+}
+
+// ValidCloudEnvironment is the harness-neutral shape check of a stored
+// environment ID. ValidHarnessCloudEnvironment applies the harness's own rule.
 func ValidCloudEnvironment(environment string) bool {
 	return cloudEnvironmentPattern.MatchString(environment)
+}
+
+// HarnessCloudEnvironmentProblem reports why id cannot launch harness, as a
+// stable diagnostic code and message, or "" when it can. codex-cloud keeps
+// the shape check and refuses ccarenv_ runtime IDs at launch. claude-cloud
+// takes only Anthropic-hosted env_ IDs: ccpool_ self-hosted pools and
+// ccarenv_ runtime IDs are refused.
+func HarnessCloudEnvironmentProblem(harness, id string) (string, string) {
+	switch harness {
+	case "claude-cloud":
+		switch {
+		case strings.HasPrefix(id, "ccpool_"):
+			return "cloud_self_hosted_environment", "ccpool_ IDs name a self-hosted Claude Code pool; claude-cloud takes an Anthropic-hosted environment ID env_<id>"
+		case strings.HasPrefix(id, "ccarenv_"):
+			return "cloud_runtime_environment", "ccarenv_ IDs name a cloud task's runtime; claude-cloud takes an Anthropic-hosted environment ID env_<id>"
+		case !claudeCloudEnvironmentPattern.MatchString(id):
+			return "invalid_cloud_environment", "claude-cloud requires an Anthropic-hosted environment ID matching env_[A-Za-z0-9]{8,64}"
+		}
+		return "", ""
+	case "codex-cloud":
+		if !ValidCloudEnvironment(id) {
+			return "invalid_cloud_environment", "codex-cloud requires a valid saved environment ID"
+		}
+		return "", ""
+	}
+	return "invalid_cloud_environment", "environment requires codex-cloud or claude-cloud"
+}
+
+// ValidHarnessCloudEnvironment reports whether id has the stored shape the
+// harness accepts. ccarenv_ IDs keep loading for codex-cloud so
+// set-profile --replace can migrate them; launch refuses them.
+func ValidHarnessCloudEnvironment(harness, id string) bool {
+	code, _ := HarnessCloudEnvironmentProblem(harness, id)
+	return code == ""
+}
+
+// RuntimeEnvironmentID reports a ccarenv_ ID: it names a task's runtime
+// instance, and thread/start refuses it with gRPC INVALID_ARGUMENT. Stored
+// single environments keep loading so set-profile --replace can migrate them.
+func RuntimeEnvironmentID(environment string) bool {
+	return strings.HasPrefix(environment, "ccarenv_")
+}
+
+// cloudRepoPattern is a GitHub "owner/repo" or a bare repository name.
+var cloudRepoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}(?:/[A-Za-z0-9_.-]{1,100})?$`)
+
+// ValidCloudRepo accepts "owner/repo" or a bare "repo" GitHub name. It is the
+// shape of selector.settings.repo and of cloud environments map keys.
+func ValidCloudRepo(repo string) bool {
+	if !cloudRepoPattern.MatchString(repo) {
+		return false
+	}
+	for part := range strings.SplitSeq(repo, "/") {
+		if part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidCloudBranch accepts Git branch names that can be passed as option values.
@@ -37,24 +113,90 @@ func ValidCloudBranch(branch string) bool {
 	return true
 }
 
+// CloudSettingsProblem can run before catalog matching, where an unsupported
+// setting would otherwise look like a missing model.
+func CloudSettingsProblem(harness, speed, effort string) *Error {
+	if speed == "" && effort == "" {
+		return nil
+	}
+	const hint = " Omit selector.settings.effort and selector.settings.speed."
+	switch harness {
+	case "codex-cloud":
+		return fail("cloud_settings_unavailable", "codex exec --cloud does not accept reasoning-effort or speed overrides."+hint)
+	case "claude-cloud", "cursor-cloud":
+		return fail("cloud_settings_unavailable", "agentctl does not support effort or speed overrides for "+harness+"."+hint)
+	}
+	return nil
+}
+
 func buildCloud(in Input, harness, model, speed, effort string) (Recipe, error) {
-	if speed != "" || effort != "" {
-		return Recipe{}, fail("cloud_settings_unavailable", "cloud harnesses have no reviewed speed or effort override")
+	if problem := CloudSettingsProblem(harness, speed, effort); problem != nil {
+		return Recipe{}, problem
+	}
+	if harness == "claude-cloud" {
+		return buildClaudeCloud(in, model)
 	}
 	if harness == "cursor-cloud" {
-		if in.Executable != "" {
-			return Recipe{}, fail("cloud_executable_unavailable", "cursor-cloud uses the host CloudAgent tool")
-		}
-		return Recipe{}, nil
+		return buildCursorCloud(in, model)
+	}
+	if RuntimeEnvironmentID(in.Environment) {
+		return Recipe{}, fail("cloud_runtime_environment", "ccarenv_ IDs name a cloud task's runtime; use the saved environment ID <owner>~asenvcfg_<hex>")
 	}
 	exe, err := resolveExecutable(harness, in.Executable)
 	if err != nil {
 		return Recipe{}, err
 	}
-	argv := []string{exe, "cloud", "exec", "--env", in.Environment}
-	if in.Branch != "" {
-		argv = append(argv, "--branch", in.Branch)
+	// Codex 0.175 removed `codex cloud`; `exec --cloud` streams JSONL until the cloud turn ends.
+	// The saved environment picks the repository, so the local cwd need not be a Git checkout.
+	// The prompt arrives on stdin ("-"), the same delivery `exec resume --cloud` uses
+	// for follow-up turns, and stays out of the process argv.
+	argv := []string{exe, "exec", "--cloud", "--env", in.Environment, "--skip-git-repo-check", "--json", "-m", model, "-"}
+	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryStdin}, nil
+}
+
+// buildClaudeCloud starts a Claude Code cloud session from the local checkout:
+// `claude --settings '{"remote":{"defaultEnvironmentId":"env_..."}}' --model M
+// --cloud <prompt>`. The prompt is the final argv argument. The interactive
+// launcher needs a terminal; the adapter runs it in a PTY and returns once
+// the CLI names the created session.
+func buildClaudeCloud(in Input, model string) (Recipe, error) {
+	if code, diagnostic := HarnessCloudEnvironmentProblem("claude-cloud", in.Environment); code != "" {
+		return Recipe{}, fail(code, diagnostic)
 	}
-	argv = append(argv, "-c", "model="+strconv.Quote(model), "--")
+	exe, err := resolveExecutable("claude-cloud", in.Executable)
+	if err != nil {
+		return Recipe{}, err
+	}
+	argv := []string{exe, "--settings", ClaudeCloudSettings(in.Environment), "--model", model, "--cloud"}
 	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryArgv}, nil
+}
+
+// ClaudeCloudSettings is the --settings document that pins the session's
+// hosted environment for one launch without editing the profile's settings.
+func ClaudeCloudSettings(environment string) string {
+	body, _ := json.Marshal(map[string]any{"remote": map[string]string{"defaultEnvironmentId": environment}})
+	return string(body)
+}
+
+// buildCursorCloud runs agentctl's Cloud Agents API helper, directly or
+// through the account launcher that exports CURSOR_API_KEY:
+// `<launcher> --agentctl-cursor-cloud launch --repo https://github.com/OWNER/REPO
+// --ref BRANCH --model MODEL -`. The prompt arrives on stdin, as for a
+// follow-up run.
+func buildCursorCloud(in Input, model string) (Recipe, error) {
+	if !ValidCloudRepo(in.Repo) || !strings.Contains(in.Repo, "/") {
+		return Recipe{}, fail("cloud_repository_unavailable", "cursor-cloud requires the GitHub owner/repo of the target checkout")
+	}
+	if !ValidCloudBranch(in.Branch) {
+		return Recipe{}, fail("invalid_cloud_branch", "cursor-cloud requires a valid starting branch")
+	}
+	if _, err := cursorcloud.ParseModel(model); err != nil {
+		return Recipe{}, fail("invalid_model", err.Error())
+	}
+	exe, err := resolveExecutable("cursor-cloud", in.Executable)
+	if err != nil {
+		return Recipe{}, err
+	}
+	argv := []string{exe, cursorcloud.HelperFlag, cursorcloud.OpLaunch, "--repo", cursorcloud.RepoURL(in.Repo), "--ref", in.Branch, "--model", model, "-"}
+	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryStdin}, nil
 }

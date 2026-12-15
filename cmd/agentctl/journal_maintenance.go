@@ -14,10 +14,13 @@ import (
 
 // Policy reloads each maintenance pass; the kill switch needs no restart. No read-only command invokes this hook.
 func (a *app) maintainJournal(ctx context.Context, c common, path string) error {
-	return a.maintainJournalCursor(ctx, c, path, nil)
+	_, err := a.maintainJournalCursor(ctx, c, path, nil)
+	return err
 }
 
-func (a *app) maintainJournalCursor(ctx context.Context, c common, path string, cursor *store.MaintenanceCursor) (err error) {
+// maintainJournalCursor reports more=true when a pass stopped at its commit
+// budget with frozen candidates left, so the supervisor resumes sooner.
+func (a *app) maintainJournalCursor(ctx context.Context, c common, path string, cursor *store.MaintenanceCursor) (more bool, err error) {
 	defer func() {
 		if err != nil && a.stderr != nil {
 			fmt.Fprintf(a.stderr, "agentctl: journal retention deferred: %v\n", err)
@@ -28,20 +31,20 @@ func (a *app) maintainJournalCursor(ctx context.Context, c common, path string, 
 	if err == nil {
 		policy = resolution.Config.Journal
 	} else if !errors.Is(err, config.ErrNotFound) {
-		return fmt.Errorf("journal retention config: %w", err)
+		return false, fmt.Errorf("journal retention config: %w", err)
 	}
 	enabled, age := policy.RetentionPolicy()
 	if !enabled {
-		return nil
+		return false, nil
 	}
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	} else if err != nil {
-		return err
+		return false, err
 	}
 	links, err := a.anxRetentionLinks(c)
 	if err != nil {
-		return fmt.Errorf("journal retention ANX references: %w", err)
+		return false, fmt.Errorf("journal retention ANX references: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -50,13 +53,20 @@ func (a *app) maintainJournalCursor(ctx context.Context, c common, path string, 
 	}}
 	progress, err := cleanup.MaintainNext(ctx, a.now().UTC().Add(-age), cursor, links...)
 	if err != nil {
-		return fmt.Errorf("journal retention: %w", err)
+		return false, fmt.Errorf("journal retention: %w", err)
 	}
-	if progress.Batches > 0 && a.stderr != nil {
-		fmt.Fprintf(a.stderr, "agentctl: journal retention committed %d batch: removed %d acknowledged terminal executions and %d events; pages reusable\n", progress.Batches, progress.Executions, progress.Events)
+	if (progress.Batches > 0 || progress.Deferred > 0) && a.stderr != nil {
+		fmt.Fprintf(a.stderr, "agentctl: journal retention committed %d batches: removed %d acknowledged terminal executions and %d events, deferred %d newly protected; pages reusable\n", progress.Batches, progress.Executions, progress.Events, progress.Deferred)
 	}
-	return nil
+	return progress.HasMore(), nil
 }
+
+// journalMaintenanceInterval paces idle passes; journalMaintenanceDrain paces
+// the next pass while a frozen candidate set still has work.
+const (
+	journalMaintenanceInterval = 5 * time.Minute
+	journalMaintenanceDrain    = 15 * time.Second
+)
 
 // Rate-limit attempts, including failures. Preserve an unsuccessful pass in
 // supervisor health until a later pass succeeds, instead of clearing it on the
@@ -71,8 +81,12 @@ func (m *journalMaintenance) run(ctx context.Context, a *app, c common, path str
 	if a.now().Before(m.next) {
 		return m.lastError
 	}
-	m.next = a.now().Add(5 * time.Minute)
-	m.lastError = a.maintainJournalCursor(ctx, c, path, &m.cursor)
+	m.next = a.now().Add(journalMaintenanceInterval)
+	more, err := a.maintainJournalCursor(ctx, c, path, &m.cursor)
+	m.lastError = err
+	if more && err == nil {
+		m.next = a.now().Add(journalMaintenanceDrain)
+	}
 	if m.lastError != nil {
 		m.lastError = &supervisor.MaintenanceFailure{Err: m.lastError, OccurredAt: a.now().UTC()}
 	}

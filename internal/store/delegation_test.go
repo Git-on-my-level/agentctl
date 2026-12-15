@@ -170,6 +170,62 @@ func TestDelegationRecoversAutoCompactWindowDroppedByLegacyProjection(t *testing
 	}
 }
 
+func TestDelegationRecoversRemoteHandoffContractDroppedByLegacyProjection(t *testing.T) {
+	ctx := context.Background()
+	j, _, now := openTestJournal(t)
+	initial := sampleExecution(now)
+	initial.Delegation = storedDelegationFixture()
+	initial.Delegation.Resolved.Harness = "codex-cloud"
+	initial.Delegation.Resolved.Host = "m1-mac-studio"
+	initial.Delegation.NativePlan = nil
+	id, _ := ids.ParseExecutionID("exec-abandon-abandon-abandon-abandon-abandon-aisle")
+	host, _ := ids.ParseHostID("host-yard-total-plastic-uncover-drip-angry")
+	initial.Delegation.RemotePlan = &model.DelegationRemotePlan{
+		Host:            "m1-mac-studio",
+		SSHDestination:  "m1-mac-studio",
+		OriginHostID:    host,
+		ExecutionID:     id,
+		HandoffContract: "default",
+	}
+	mutation := contracts.MutationKey{Scope: "execution:delegate", Key: "remote-handoff-01", InputDigest: hash('b')}
+	created, _, err := j.CreateExecution(ctx, initial, mutation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewrite := func(contract string) {
+		t.Helper()
+		err := j.db.Update(func(tx *bbolt.Tx) error {
+			rewritten := created
+			binding := *rewritten.Delegation
+			remote := *binding.RemotePlan
+			remote.HandoffContract = contract
+			binding.RemotePlan = &remote
+			rewritten.Delegation = &binding
+			body, e := json.Marshal(rewritten)
+			if e != nil {
+				return e
+			}
+			return tx.Bucket(bExecutions).Put([]byte(created.ID.String()), body)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	rewrite("")
+	recovered, err := j.GetExecution(ctx, created.ID)
+	if err != nil || recovered.Delegation == nil || recovered.Delegation.RemotePlan == nil || recovered.Delegation.RemotePlan.HandoffContract != "default" {
+		t.Fatalf("GetExecution recovered=%#v error=%v", recovered.Delegation, err)
+	}
+	byMutation, ok, err := j.GetExecutionByMutation(ctx, mutation)
+	if err != nil || !ok || byMutation.Delegation == nil || byMutation.Delegation.RemotePlan == nil || byMutation.Delegation.RemotePlan.HandoffContract != "default" {
+		t.Fatalf("GetExecutionByMutation recovered=%#v ok=%v error=%v", byMutation.Delegation, ok, err)
+	}
+	rewrite("none")
+	if _, err := j.GetExecution(ctx, created.ID); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("contradiction error=%v", err)
+	}
+}
+
 func TestCleanupRemovesDelegationIdempotencySnapshot(t *testing.T) {
 	ctx := context.Background()
 	j, _, now := openTestJournal(t)

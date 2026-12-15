@@ -62,7 +62,7 @@ func (a *app) recent(ctx context.Context, renderer output.Renderer, c common, ar
 	if problem != nil {
 		return problem
 	}
-	page, problem := decodeRecentCursor(opts)
+	cursor, problem := decodeRecentCursor(opts)
 	if problem != nil {
 		return problem
 	}
@@ -75,62 +75,61 @@ func (a *app) recent(ctx context.Context, renderer output.Renderer, c common, ar
 	if err != nil {
 		return mapStoreError("read journal identity", err)
 	}
-	if page != nil && page.Host != host.String() {
+	if cursor != nil && cursor.Host != host.String() {
 		return recentCursorError("cursor belongs to a different journal")
 	}
 	observedAt := a.now().UTC()
 	asOf := observedAt
-	if page != nil {
-		asOf = page.AsOf
+	if cursor != nil {
+		asOf = cursor.AsOf
 	}
-	executions, err := journal.ListExecutions(ctx, false)
-	if err != nil {
-		return mapStoreError("list recent executions", err)
-	}
-	acks, err := journal.AcknowledgementIndex(ctx)
-	if err != nil {
-		return mapStoreError("list execution acknowledgements", err)
+	// Summary, caller and acknowledgement filters read hydrated executions and
+	// the full acknowledgement index. Every other listing filters and orders on
+	// stored headers and decodes only the page it shows.
+	var (
+		selected           []model.Execution
+		acks               store.AcknowledgementIndex
+		matched, remaining int
+	)
+	summary := recentUsageSummary{ByAdapter: map[string]int{}, ByAuthority: map[string]int{}, ByState: map[string]int{}, ByCaller: map[string]int{}, ByModel: map[string]int{}, TokenUsageByModel: map[string]model.TokenUsage{}}
+	if recentHeaderOnly(opts) && !recentForceFullScan {
+		selected, err = journal.SelectExecutions(ctx, func(headers []store.ExecutionHeader) []ids.ExecutionID {
+			partial := make([]model.Execution, len(headers))
+			for i, h := range headers {
+				partial[i] = model.Execution{ID: h.ID, CreatedAt: h.CreatedAt, State: h.State, Liveness: h.Liveness, Adapter: h.Adapter, Labels: h.Labels}
+			}
+			var page []model.Execution
+			page, matched, remaining = selectRecent(partial, opts, cursor, asOf, store.AcknowledgementIndex{}, nil)
+			chosen := make([]ids.ExecutionID, len(page))
+			for i := range page {
+				chosen[i] = page[i].ID
+			}
+			return chosen
+		})
+		if err != nil {
+			return mapStoreError("list recent executions", err)
+		}
+		acks, err = journal.AcknowledgementIndexFor(ctx, selected)
+		if err != nil {
+			return mapStoreError("list execution acknowledgements", err)
+		}
+	} else {
+		executions, err := journal.ListExecutions(ctx, false)
+		if err != nil {
+			return mapStoreError("list recent executions", err)
+		}
+		acks, err = journal.AcknowledgementIndex(ctx)
+		if err != nil {
+			return mapStoreError("list execution acknowledgements", err)
+		}
+		selected, matched, remaining = selectRecent(executions, opts, cursor, asOf, acks, &summary)
 	}
 	// Projection, filtering, encoding and output can be slow (or pipe-blocked).
 	// They need no database handle and must not keep writers out.
 	_ = journal.Close()
-	items := make([]recentExecution, 0, opts.limit)
-	matched, remaining := 0, 0
-	summary := recentUsageSummary{ByAdapter: map[string]int{}, ByAuthority: map[string]int{}, ByState: map[string]int{}, ByCaller: map[string]int{}, ByModel: map[string]int{}, TokenUsageByModel: map[string]model.TokenUsage{}}
-	for i := len(executions) - 1; i >= 0; i-- {
-		execution := executions[i]
-		if execution.CreatedAt.After(asOf) || !recentMatches(execution, opts, acks) {
-			continue
-		}
-		matched++
-		summary.ByAdapter[execution.Adapter]++
-		summary.ByAuthority[string(execution.Authority)]++
-		summary.ByState[string(execution.State)]++
-		caller := "unknown"
-		if execution.Caller != nil {
-			caller = string(execution.Caller.Harness)
-		}
-		summary.ByCaller[caller]++
-		modelName := "unknown"
-		if execution.Delegation != nil && execution.Delegation.Resolved.Model != "" {
-			modelName = execution.Delegation.Resolved.Model
-		}
-		summary.ByModel[modelName]++
-		if execution.TokenUsage != nil {
-			usage := summary.TokenUsageByModel[modelName]
-			usage.Add(*execution.TokenUsage)
-			summary.TokenUsageByModel[modelName] = usage
-		}
-		if acks.Unreconciled(execution) {
-			summary.Unreconciled++
-		}
-		if page != nil && (execution.CreatedAt.After(page.CreatedAt) || (execution.CreatedAt.Equal(page.CreatedAt) && execution.ID.String() >= page.ID)) {
-			continue
-		}
-		remaining++
-		if !opts.summary && len(items) < opts.limit {
-			items = append(items, projectRecent(execution, observedAt, acks))
-		}
+	items := make([]recentExecution, 0, len(selected))
+	for _, execution := range selected {
+		items = append(items, projectRecent(execution, observedAt, acks))
 	}
 	hasMore := !opts.summary && remaining > len(items)
 	var next string
@@ -174,6 +173,60 @@ func (a *app) recent(ctx context.Context, renderer output.Renderer, c common, ar
 		return output.Wrap(output.CodeInternal, "write recent executions", false, err)
 	}
 	return nil
+}
+
+// recentForceFullScan lets tests compare the header path with the full decode.
+var recentForceFullScan = false
+
+// recentHeaderOnly reports whether a listing needs only stored header fields:
+// created_at, ID, state, liveness, adapter and labels. Caller bindings, the
+// unreconciled filter and the usage summary need hydrated executions.
+func recentHeaderOnly(opts recentOptions) bool {
+	return !opts.summary && opts.caller == "" && !opts.unreconciled
+}
+
+// selectRecent walks executions (oldest first) newest first, applying the
+// as-of bound and filters. It returns the page to show, the matched total and
+// the rows at or past the cursor. A nil summary skips usage accounting.
+func selectRecent(executions []model.Execution, opts recentOptions, cursor *recentCursor, asOf time.Time, acks store.AcknowledgementIndex, summary *recentUsageSummary) (page []model.Execution, matched, remaining int) {
+	for i := len(executions) - 1; i >= 0; i-- {
+		execution := executions[i]
+		if execution.CreatedAt.After(asOf) || !recentMatches(execution, opts, acks) {
+			continue
+		}
+		matched++
+		if summary != nil {
+			summary.ByAdapter[execution.Adapter]++
+			summary.ByAuthority[string(execution.Authority)]++
+			summary.ByState[string(execution.State)]++
+			caller := "unknown"
+			if execution.Caller != nil {
+				caller = string(execution.Caller.Harness)
+			}
+			summary.ByCaller[caller]++
+			modelName := "unknown"
+			if execution.Delegation != nil && execution.Delegation.Resolved.Model != "" {
+				modelName = execution.Delegation.Resolved.Model
+			}
+			summary.ByModel[modelName]++
+			if execution.TokenUsage != nil {
+				usage := summary.TokenUsageByModel[modelName]
+				usage.Add(*execution.TokenUsage)
+				summary.TokenUsageByModel[modelName] = usage
+			}
+			if acks.Unreconciled(execution) {
+				summary.Unreconciled++
+			}
+		}
+		if cursor != nil && (execution.CreatedAt.After(cursor.CreatedAt) || (execution.CreatedAt.Equal(cursor.CreatedAt) && execution.ID.String() >= cursor.ID)) {
+			continue
+		}
+		remaining++
+		if !opts.summary && len(page) < opts.limit {
+			page = append(page, execution)
+		}
+	}
+	return page, matched, remaining
 }
 
 type recentUsageSummary struct {

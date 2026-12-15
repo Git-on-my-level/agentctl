@@ -8,7 +8,7 @@ Load this before constructing a `delegate` request, choosing a pool, or using a 
 
 Read `agentctl help delegate` before `run`. Translate the user's explicit constraints into a
 request; leave everything else absent. The selector must include at least
-`family` or `model`; an empty selector is refused during parsing with
+`family`, `model` or `pool`. An empty selector is refused during parsing with
 `delegate_invalid_request`, before resolution or launch. “grok” means `{"family":"grok"}`;
 “cursor grok 4.6” means `{"harness":"cursor","family":"grok","version":"4.6"}`.
 Other word orders produce the same constraints. Never guess a version or native
@@ -28,7 +28,9 @@ profile or pool restores the legacy limiting-window reset and 5% headroom below
 the freshness bounds, or an unreadable journal make the default policy fall back
 to `soonest_reset` with a warning. If every candidate is over its limit, the
 least-used account runs, with exhausted accounts last. Never combine a pool with
-harness, family, version, model, speed or effort. When the user named a model,
+harness, family, version, model, speed or effort. On a pool/model conflict,
+check `configured_models` and omit `selector.model` or pick a pool configured
+for the desired model. When the user named a model,
 name the model: if exactly one pool runs it, agentctl chooses the account by
 capacity and records `capacity.inferred_from`; warnings
 `capacity_pool_inference_ambiguous` or `capacity_pool_inference_conflict` mean
@@ -41,7 +43,14 @@ refused with a repair to `pool` or an exact model.
 {"schema_version":1,"request_key":"review-01","selector":{"family":"grok"}}
 ```
 
+Use exactly one of `--request-file` (regular non-symlink) or `--request-json`
+(inline, visible in argv). Both take strict JSON up to 64 KiB and share replay
+identity. Use inline JSON instead of `<(...)`. Never include secrets or task
+text. Supply the prompt separately via exactly one of `--prompt-file` or
+`--prompt-stdin`.
+
 ```bash
+agentctl delegate --request-json '{"schema_version":1,"request_key":"review-01","selector":{"family":"grok"}}' --prompt-stdin --plan < task.md
 agentctl delegate --request-file request.json --prompt-file task.md --plan
 agentctl delegate --request-file request.json --prompt-file task.md --wait
 ```
@@ -83,19 +92,81 @@ when the server advertises `loadSession`; print mode cannot continue. Devin
 steering remains unavailable until a real cancel plus reprompt route is verified.
 Devin ACP verifies the configured model id against the session's `model` option
 before the prompt; a fuzzy native match fails with `acp_config_value_unavailable`.
-Name `codex-cloud` or `cursor-cloud` explicitly, or use a configured
-cloud pool. Push the GitHub branch first. Codex Cloud requires `--env`.
-Supply the ID through `selector.settings.environment` or the configured
-`adapters.codex-cloud.environment` default. Use `selector.settings.branch`
-for a Codex or Cursor branch override. Codex Cloud `delegate --wait` returns
-the submission receipt. After `--detach`, read it using `status` or `await`
-without `--content`. Content flags and result assertions are unavailable for
-these cloud routes, including on replay. Follow the Codex Cloud status and diff
-actions and check the apply action’s `preconditions`. Cursor Cloud handoff runs
-on the calling host, including when selected by a pool. When
-`launch_status=handoff`, call the host native CloudAgent tool with the
-handoff model, repo, branch and original prompt only when launching.
-Deduplicate host calls by request key.
+Name `codex-cloud`, `claude-cloud` or `cursor-cloud` explicitly, or use a
+configured cloud pool. Codex Cloud requires a saved environment ID
+(`<owner>~asenvcfg_<hex>`), scoped to one account and repository. It
+resolves from `selector.settings.environment`, else the configured
+`environments` map for the target repository (`selector.settings.repo`,
+else the checkout's GitHub origin; `owner/repo`, bare name, or `default`),
+else `adapters.codex-cloud.environment`. A multi-account pool skips accounts
+without an environment for the repository before capacity chooses, and
+refuses an explicit environment that is not one account's. The environment
+pins repository and ref. Omit `selector.settings.branch`, `selector.settings.effort`
+and `selector.settings.speed` on Codex Cloud. The CLI refuses these overrides.
+
+**Codex Cloud blocks until the turn ends.** Prefer `--detach` then
+`agentctl await <id> --content`. Its read-only `.git` prevents ordinary pushes.
+The first-turn footer asks for a summary, tests and patch guidance in the final
+message. Set `selector.settings.handoff_contract` to `none` to opt out.
+`--plan` shows the contract and any footer. Neither cloud CLI adds a footer
+on `continue`.
+
+Codex Cloud `delegate --wait` returns the cloud thread ID and
+the turn's final answer after the cloud turn ends; `--content` and
+`result --content` return the answer. Continue the thread with
+`agentctl continue <id>`, which keeps the account.
+
+**Cursor Cloud also blocks until the run ends.** `cursor-cloud` creates an
+agent through the Cursor Cloud Agents API on the checkout's GitHub `origin`.
+Push the branch first; `selector.settings.branch` overrides the current one,
+and `selector.settings.repo` must match the origin. The pool candidate's
+`executable` is the account launcher (`cursor-<acct>`) that supplies
+`CURSOR_API_KEY`. `--wait` returns `cloud_receipt` (agent `session_id`,
+`session_url`, `run_id`, `run_status`, `branch`, `pr_url`) and `--content`
+the run's final reply; prefer `--detach` then `agentctl await <id> --content`.
+`agentctl await <id> --watch-remote [--until first-push|update|done]` reads
+the run from the API while it works, `agentctl continue <id>` sends a
+follow-up run to the same agent and account (`cursor_cloud_agent_busy` while
+a run is active), and `agentctl cancel <id>` cancels the remote run.
+Failures are typed: `cursor_cloud_repo_not_connected`,
+`cursor_cloud_quota_exhausted`, `cursor_cloud_run_failed` and others.
+
+`claude-cloud` runs from a checkout whose GitHub `origin` is the target (a
+different `selector.settings.repo` is refused) with an Anthropic-hosted
+`env_<id>` resolved like Codex Cloud's; `ccpool_`/`ccarenv_` IDs and
+`selector.settings.branch` are refused. **Claude Cloud returns a submission receipt quickly.** Both
+`delegate --wait` and `continue --wait` warn `claude_cloud_async_submission`.
+Exit 0 with `collection=async_cloud_session` confirms submission only.
+Run `agentctl await <id> --watch-remote --until done` to check remote work.
+`--content` is unavailable. The prompt gets a git handoff footer
+(push only to the session's `claude/...` branch, WIP commit within 3-5
+minutes and a final commit, tagged `Agentctl-Run: <run_tag>` and
+`Agentctl-Status: wip|done|blocked`) unless
+`selector.settings.handoff_contract` is `none`; `--plan` shows it. Watch
+progress with `agentctl await <id> --watch-remote [--cwd <path>] [--until
+first-push|update|done]` (read-only `git ls-remote`; `stall_timeout`
+suggests `agentctl continue`), send follow-ups with `agentctl continue
+<id>` (same account), and teleport with `<launcher> --teleport
+<session_id>` from a clean checkout.
+
+If the launch worktree is gone, point `--cwd` at another checkout with the
+same GitHub `origin`. The watch checks it before polling. On `claude-cloud`,
+`continue` refreshes the baseline and adds a one-line reminder to push the
+original `Agentctl-Run` and final `Agentctl-Status: done` or `blocked` trailers
+unless the initial request opted out. Preview it in `native.handoff_reminder`
+with `--plan`. Watch the follow-up ID for new pushes.
+
+Before a real `codex-cloud`/`claude-cloud`/`cursor-cloud` launch or `continue` (never
+`--plan`), agentctl asks the chosen launcher for its login state. Signed
+out, expired, wrong method or a missing or revoked Cursor key: exit 7, `diagnostic_code`
+`codex_cloud_auth_required`/`claude_cloud_auth_required`/`cursor_cloud_auth_required`, nothing
+journaled, no failover to another pool account. Do not retry or switch
+accounts; report `details.refresh_command` and `details.guardrail` to the
+account owner, who runs it interactively. Never run bare `claude auth
+login`, `claude-<N>-login`, `claude setup-token` or bare `codex login` for
+cloud auth, and never copy `auth.json`. `cloud_auth_expiring_soon` and
+`cloud_auth_unverified` warnings still launch. `config doctor --live`
+reports every cloud account in `cloud_auth`.
 
 `devin-cloud` is a separate harness, reached only by naming it: it runs a Devin
 cloud session through `devin acp --cloud`, verifies `devin_version` (the configured

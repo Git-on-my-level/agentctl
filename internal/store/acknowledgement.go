@@ -229,13 +229,16 @@ func (j *Journal) AcknowledgementIndexFor(ctx context.Context, executions []mode
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			raw := b.Get([]byte(execution.ID.String()))
+			key := []byte(execution.ID.String())
+			raw := b.Get(key)
 			if raw == nil {
 				continue
 			}
-			var ack ExecutionAcknowledgement
-			if err := json.Unmarshal(raw, &ack); err != nil {
-				return corrupt(err)
+			// Same validation as the full index: the bucket key is the
+			// authoritative identity, and time and source must be valid.
+			ack, err := decodeCollectionAcknowledgement(key, raw)
+			if err != nil {
+				return err
 			}
 			index.ByID[ack.ExecutionID] = ack
 		}

@@ -859,7 +859,7 @@ func configCanBeEnrichedBy(existing, desired Config) bool {
 			return false
 		}
 		for adapterName, adapter := range current.Adapters {
-			if targetAdapter, ok := target.Adapters[adapterName]; !ok || targetAdapter != adapter {
+			if targetAdapter, ok := target.Adapters[adapterName]; !ok || !reflect.DeepEqual(targetAdapter, adapter) {
 				return false
 			}
 		}

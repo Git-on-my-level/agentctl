@@ -93,6 +93,7 @@ func BuiltinModelCatalog() []ModelRecord {
 		// Cloud is never reached through a family alias, only by its own name.
 		{Adapter: "devin-cloud", Aliases: []string{"devin-cloud"}},
 		{Adapter: "codex-cloud", Aliases: []string{"codex-cloud"}},
+		{Adapter: "claude-cloud", Aliases: []string{"claude-cloud"}},
 	}
 }
 

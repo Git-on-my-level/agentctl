@@ -23,6 +23,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/callback"
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
+	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
 	"github.com/Git-on-my-level/agentctl/internal/diagnostic"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
@@ -139,9 +140,10 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			if !utf8.Valid(prompt.Bytes) || strings.IndexByte(string(prompt.Bytes), 0) >= 0 {
 				return output.NewError(output.CodeUsage, "argv prompt must be valid UTF-8 without NUL bytes", false)
 			}
-			// Antigravity print mode takes the prompt as the value of -p/--print/--prompt.
-			// When a prompt starts with '-', inserting '--' would consume the option value slot,
-			// so bind it inline as <flag>=<prompt>.
+			// Grok and Antigravity take the prompt as the value of -p,
+			// and claude-cloud as the value of --cloud. When a prompt starts with '-',
+			// inserting '--' would consume the option value slot, so bind it inline as
+			// <flag>=<prompt>.
 			if len(prompt.Bytes) != 0 && prompt.Bytes[0] == '-' && trailingAntigravityPrintFlag(opts.adapter, opts.argv) {
 				inlinePromptFlag = opts.argv[len(opts.argv)-1]
 				opts.argv[len(opts.argv)-1] = inlinePromptFlag + "=" + string(prompt.Bytes)
@@ -176,7 +178,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			WithDetail("diagnostic_code", "cursor_plan_result_unreliable").
 			WithActions(output.NextAction{Label: "Use default Cursor agent mode", Argv: []string{"agentctl", "help", "run"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{"omit Cursor --plan and --mode plan"}})
 	}
-	if !opts.allowMissingResult && !opts.noStoreResult && !launchrecipe.SupportsCloudEnvironment(runtime.Name()) {
+	if !opts.allowMissingResult && !opts.noStoreResult && !launchrecipe.CloudLaunch(runtime.Name()) {
 		invocation := adapter.NegotiateInvocation(runtime.Manifest(), opts.argv, adapter.CapabilityResultContent, adapter.InvocationPrompt{Delivery: promptDelivery, Bytes: len(promptBytes)})
 		if problem := requireRunCapability(adapter.ProbeResult{Capabilities: []adapter.Capability{invocation}}, adapter.CapabilityResultContent); problem != nil {
 			problem.Message = "exact invocation cannot reliably return result content"
@@ -237,7 +239,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	if problem := requireRunCapability(probe, adapter.CapabilityLaunch); problem != nil {
 		return problem.WithDetail("adapter", runtime.Name())
 	}
-	if !opts.allowMissingResult && !opts.noStoreResult && !launchrecipe.SupportsCloudEnvironment(runtime.Name()) {
+	if !opts.allowMissingResult && !opts.noStoreResult && !launchrecipe.CloudLaunch(runtime.Name()) {
 		if problem := requireRunCapability(probe, adapter.CapabilityResultContent); problem != nil {
 			problem.Message = "adapter cannot reliably return result content"
 			problem.NextActions = append(problem.NextActions, output.NextAction{Label: "Inspect adapter viability", Argv: []string{"agentctl", "capabilities", runtime.Name(), "--require", "launch,result_content"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
@@ -751,10 +753,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			}
 			// The native turn is reaped and terminal. A follow-up launched
 			// by finishNativeTurn must acquire its own slot.
-			if waitErr == nil {
-				slot.ChildReaped()
-				slot.Close()
-			}
+			settleNativeAdmissionAfterWait(slot, waitErr)
 			return a.finishNativeTurn(launchCtx, renderer, c, execution)
 		}
 		if launchCtx.Err() == nil && nativeApprovalWaitExpired(approvalWaitSince, a.now()) {
@@ -767,6 +766,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			if waitProblem != nil {
 				return waitProblem
 			}
+			settleNativeAdmissionAfterWait(slot, waitErr)
 			if waitErr != nil && !errors.Is(waitErr, context.Canceled) && !errors.Is(waitErr, context.DeadlineExceeded) {
 				return mapAdapterError("wait for native process exit", waitErr).WithDetail("execution_id", execution.ID.String())
 			}
@@ -786,10 +786,6 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 					return mapStoreError("record native approval timeout", err)
 				}
 				a.anxRegisterTerminal(c, execution.ID)
-			}
-			if waitErr == nil {
-				slot.ChildReaped()
-				slot.Close()
 			}
 			return a.finishNativeTurn(launchCtx, renderer, c, execution)
 		}
@@ -824,7 +820,19 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 				if errors.Is(launchCtx.Err(), context.DeadlineExceeded) {
 					message = "agentctl run deadline elapsed"
 				}
-				last = adapter.Result{Success: false, State: adapter.StateCancelled, Error: message, SessionRef: launch.Session.Ref}
+				cancelled := adapter.Result{Success: false, State: adapter.StateCancelled, Error: message, SessionRef: launch.Session.Ref}
+				// An interrupted cloud turn keeps its thread ID: the thread can still hold work.
+				if id := stringData(last.Data, "session_id"); id != "" && launchrecipe.CloudLaunch(execution.Adapter) {
+					cancelled.Data = map[string]any{"session_id": id}
+					// A cursor-cloud run keeps its run and what Cursor said to
+					// the cancel, so an unconfirmed remote cancel stays visible.
+					for _, key := range []string{"session_url", "run_id", "run_status", "remote_cancel", "branch", "pr_url"} {
+						if value := stringData(last.Data, key); value != "" && execution.Adapter == "cursor-cloud" {
+							cancelled.Data[key] = value
+						}
+					}
+				}
+				last = cancelled
 			}
 			a.settleSteerInbox(c, execution.ID, inbox)
 			writeJournal, current, openProblem := a.openExecutionWriteOwned(c, execution.ID)
@@ -934,6 +942,14 @@ type nativeWaitOutcome struct {
 	err    error
 }
 
+func settleNativeAdmissionAfterWait(slot *admission.Queue, waitErr error) {
+	if slot == nil || waitErr != nil {
+		return
+	}
+	slot.ChildReaped()
+	slot.Close()
+}
+
 func (a *app) waitForNativeExitWithLease(ctx context.Context, c common, runtime adapter.Adapter, ref adapter.SourceRef, execution model.Execution) (model.Execution, adapter.Result, error, *output.Error) {
 	waitCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -971,7 +987,11 @@ func interruptedRunError(err error, execution model.Execution) *output.Error {
 		return problem.WithDetail("execution_id", execution.ID.String()).WithDetail("state", execution.State)
 	}
 	if errors.Is(err, context.Canceled) {
-		return withExecution(output.Wrap(output.CodeExecutionCancelled, "run interrupted", false, err))
+		problem := withExecution(output.Wrap(output.CodeExecutionCancelled, "run interrupted", false, err))
+		if receipt := execution.CloudReceipt; receipt != nil && receipt.RemoteCancel != "" {
+			problem = problem.WithDetail("remote_cancel", receipt.RemoteCancel)
+		}
+		return problem
 	}
 	return withExecution(output.Wrap(output.CodeTimeout, "run deadline elapsed", true, err))
 }
@@ -1467,8 +1487,7 @@ func appendPromptStdinArgv(argv []string, command string) []string {
 	}
 	for i, arg := range argv {
 		if arg == "--" {
-			out := make([]string, 0, len(argv)+len(stdin))
-			out = append(out, argv[:i]...)
+			out := append([]string(nil), argv[:i]...)
 			out = append(out, stdin...)
 			return append(out, argv[i:]...)
 		}
@@ -1643,6 +1662,11 @@ func trailingAntigravityPrintFlag(adapterName string, argv []string) bool {
 		return false
 	}
 	last := argv[len(argv)-1]
+	// claude --cloud [description] takes the new session's prompt as the
+	// option's value, so a leading '-' binds inline as --cloud=<prompt>.
+	if (adapterName == "grok" && last == "-p") || (adapterName == "claude-cloud" && last == "--cloud") {
+		return true
+	}
 	if last != "-p" && last != "--print" && last != "--prompt" {
 		return false
 	}
@@ -1713,6 +1737,8 @@ func inferAdapter(executable string) string {
 		return "hermes"
 	case "opencode":
 		return "opencode"
+	case "grok":
+		return "grok"
 	case "zcode":
 		return "zcode"
 	case "devin":
@@ -1770,7 +1796,7 @@ func inferConfiguredAdapter(executable string, configured map[string]config.Adap
 				continue
 			}
 		}
-		if launchrecipe.SupportsCloudEnvironment(harness) {
+		if launchrecipe.CloudLaunch(harness) {
 			continue
 		}
 		if harness == "claude-code" {
@@ -2144,12 +2170,18 @@ func (a *app) runtimeAdapter(c common, name, issue, run string) (adapter.Adapter
 		return adapter.NewHermes(), "", nil
 	case "opencode":
 		return adapter.NewOpenCode(), "", nil
+	case "grok":
+		return adapter.NewGrok(), "", nil
 	case "zcode":
 		return adapter.NewZCode(), "", nil
 	case "devin":
 		return adapter.NewDevin(), "", nil
 	case "codex-cloud":
 		return adapter.NewCodexCloud(), "", nil
+	case "claude-cloud":
+		return adapter.NewClaudeCloud(), "", nil
+	case "cursor-cloud":
+		return adapter.NewCursorCloud(), "", nil
 	case "devin-cloud":
 		return adapter.NewDevinCloud(), "", nil
 	case "process", "generic", "generic-process":
@@ -2415,9 +2447,30 @@ func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journ
 		execution.SourceState = &sourceState
 	}
 	recordNativeSession(&execution, result.SessionRef)
-	if launchrecipe.SupportsCloudEnvironment(execution.Adapter) {
+	if launchrecipe.CloudLaunch(execution.Adapter) {
 		if id := stringData(result.Data, "session_id"); id != "" {
 			execution.CloudReceipt = &model.CloudReceipt{SessionID: id, SessionURL: stringData(result.Data, "session_url")}
+			if execution.Adapter == "cursor-cloud" {
+				execution.CloudReceipt.RunID = stringData(result.Data, "run_id")
+				execution.CloudReceipt.RunStatus = stringData(result.Data, "run_status")
+				execution.CloudReceipt.RemoteCancel = stringData(result.Data, "remote_cancel")
+				execution.CloudReceipt.Branch = stringData(result.Data, "branch")
+				execution.CloudReceipt.PRURL = stringData(result.Data, "pr_url")
+			}
+			if execution.Delegation != nil && execution.Delegation.NativePlan != nil && execution.Delegation.NativePlan.Cloud != nil {
+				target := execution.Delegation.NativePlan.Cloud
+				execution.CloudReceipt.EnvironmentID, execution.CloudReceipt.Repo, execution.CloudReceipt.Account = target.EnvironmentID, target.Repo, target.Account
+				if execution.Adapter == "claude-cloud" {
+					execution.CloudReceipt.RunTag = target.RunTag
+					if target.Watch != nil {
+						watch := cloneCloudWatch(*target.Watch)
+						execution.CloudReceipt.Watch = &watch
+					}
+				}
+			}
+			if execution.Adapter == "claude-cloud" {
+				execution.CloudReceipt.Collection = model.CloudCollectionAsyncSession
+			}
 		}
 	}
 	if result.TokenUsage != nil {
@@ -2564,6 +2617,7 @@ const (
 	failureMessageOpenCodeRateLimit = "Provider rate limit (HTTP 429): retry later; switching models is not required."
 	failureMessageTrust             = "workspace trust required"
 	failureMessageAuth              = "authentication required"
+	failureMessageCloudAuth         = "cloud launcher login is missing, expired or revoked; sign in with the launcher-scoped refresh command"
 	failureMessageApproval          = "approval required"
 	failureMessageQuota             = "quota or rate limit exceeded"
 	failureMessageUnextracted       = "native process exited cleanly without an explicit structured terminal result"
@@ -2613,6 +2667,8 @@ func allowlistedFailureMessage(failure model.OutcomeFailure) string {
 		return failureMessageTrust
 	case "authentication_required":
 		return failureMessageAuth
+	case adapter.ClaudeCloudAuthRequired, adapter.CodexCloudAuthRequired:
+		return failureMessageCloudAuth
 	case "approval_required":
 		return failureMessageApproval
 	case "quota_exceeded":
@@ -2727,6 +2783,20 @@ func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, provid
 		return diagnosticCode, "timeout", "", true
 	case "macos_login_keychain_locked":
 		return diagnosticCode, "authentication", "", true
+	case adapter.ClaudeCloudAuthRequired, adapter.CodexCloudAuthRequired, adapter.CursorCloudAuthRequired:
+		// Only the account owner's interactive sign-in clears it.
+		return diagnosticCode, "authentication", "", false
+	case cursorcloud.DiagnosticRepoNotConnected, cursorcloud.DiagnosticAccessUnavailable, cursorcloud.DiagnosticModelInvalid, cursorcloud.DiagnosticRequestInvalid, cursorcloud.DiagnosticReceiptMismatch, cursorcloud.DiagnosticAgentUnavailable:
+		return diagnosticCode, "configuration", "", false
+	case cursorcloud.DiagnosticQuotaExhausted:
+		return diagnosticCode, "quota", "", true
+	case cursorcloud.DiagnosticRateLimited:
+		return diagnosticCode, "capacity", "capacity", true
+	case cursorcloud.DiagnosticUpstreamError, cursorcloud.DiagnosticStatusUnavailable:
+		return diagnosticCode, "network", "", true
+	case cursorcloud.DiagnosticRunFailed, cursorcloud.DiagnosticRunCancelled, cursorcloud.DiagnosticAgentBusy, cursorcloud.DiagnosticFollowUpUncertain, cursorcloud.DiagnosticAPIError:
+		// The remote run or agent holds the outcome; inspect it before retrying.
+		return diagnosticCode, "provider", "provider", false
 	case "zcode_read_only_unavailable", "zcode_read_only_project_config_present", "zcode_read_only_dotenv_present", "zcode_read_only_slot_held":
 		return diagnosticCode, "configuration", "", false
 	}

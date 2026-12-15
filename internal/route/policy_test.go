@@ -52,6 +52,9 @@ func TestInPreferredTableExactAndAlias(t *testing.T) {
 }
 
 func TestNativeArgvModel(t *testing.T) {
+	if got := NativeArgvModel("codex-cloud", []string{"codex", "exec", "--cloud", "--env", "fixture", "--json", "-m", "fixture-model", "-"}); got != "fixture-model" {
+		t.Fatalf("codex-cloud model = %q", got)
+	}
 	if got := NativeArgvModel("cursor", []string{"cursor-agent", "--print", "--model", "composer-2.5", "--trust"}); got != "composer-2.5" {
 		t.Fatalf("cursor --model = %q", got)
 	}

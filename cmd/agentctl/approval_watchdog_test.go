@@ -4,15 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
+	"github.com/Git-on-my-level/agentctl/internal/admission"
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
@@ -82,6 +86,8 @@ func TestSyntheticDelegateApprovalWatchdog(t *testing.T) {
 	}
 	launcher := filepath.Join(root, "codex")
 	approvalMarker := filepath.Join(root, "approval-wait")
+	launcherPIDMarker := filepath.Join(root, "launcher-pid")
+	childPIDMarker := filepath.Join(root, "child-pid")
 	script := `#!/bin/sh
 if [ "$1" = "--version" ]; then
   printf 'codex-cli 0.170.0\n'
@@ -90,12 +96,17 @@ fi
 printf '%s\n' '{"type":"permission.required","thread_id":"synthetic","message":"approval required"}'
 printf 'unrelated background warning\n' >&2
 printf '%s\n' "$AGENTCTL_EXECUTION_ID" > "$SYNTHETIC_APPROVAL_MARKER"
-while :; do sleep 1; done
+printf '%s\n' "$$" > "$SYNTHETIC_LAUNCHER_PID_MARKER"
+sleep 30 &
+printf '%s\n' "$!" > "$SYNTHETIC_CHILD_PID_MARKER"
+wait
 `
 	if err := os.WriteFile(launcher, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SYNTHETIC_APPROVAL_MARKER", approvalMarker)
+	t.Setenv("SYNTHETIC_LAUNCHER_PID_MARKER", launcherPIDMarker)
+	t.Setenv("SYNTHETIC_CHILD_PID_MARKER", childPIDMarker)
 	configPath := filepath.Join(root, "config.json")
 	value := config.Config{
 		SchemaVersion: 1, DefaultProfile: "test", Profiles: map[string]config.Profile{"test": {
@@ -132,6 +143,10 @@ while :; do sleep 1; done
 		done <- a.run(ctx, []string{"--output", "json", "--config", configPath, "--journal", journalPath, "delegate", "--cwd", repo, "--request-file", requestPath, "--prompt-stdin", "--wait"})
 	}()
 	waitForPathOrExit(t, approvalMarker, done)
+	waitForPathOrExit(t, launcherPIDMarker, done)
+	waitForPathOrExit(t, childPIDMarker, done)
+	launcherPID := readTestPID(t, launcherPIDMarker)
+	childPID := readTestPID(t, childPIDMarker)
 	identifier, err := os.ReadFile(approvalMarker)
 	if err != nil {
 		t.Fatal(err)
@@ -158,6 +173,8 @@ while :; do sleep 1; done
 	if code != output.ExitCodeFor(output.CodeExecutionFailed) {
 		t.Fatalf("delegate exit=%d output=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
+	assertProcessExited(t, launcherPID)
+	assertProcessExited(t, childPID)
 	if !strings.Contains(stdout.String(), nativeApprovalWaitDiagnostic) || !strings.Contains(stdout.String(), "10 minutes") {
 		t.Fatalf("delegate did not return the stable timeout failure: %s", stdout.String())
 	}
@@ -179,6 +196,103 @@ while :; do sleep 1; done
 	if err != nil || stored.State != model.StateFailed || stored.Failure == nil || stored.Failure.Code != nativeApprovalWaitDiagnostic {
 		t.Fatalf("stored failure=%+v err=%v", stored, err)
 	}
+}
+
+func TestApprovalTimeoutAdmissionSlotDisposition(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("admission child identity is verified on Darwin and Linux")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, tc := range []struct {
+		name         string
+		waitErr      error
+		killBefore   bool
+		wantRetained bool
+	}{
+		{name: "wait error retains live child slot", waitErr: errors.New("wait failed"), wantRetained: true},
+		{name: "successful wait releases slot", killBefore: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			journalPath := filepath.Join(t.TempDir(), "journal.db")
+			bucket := admission.Bucket{Harness: "opencode", Model: "fixture/model", MinWindow: 1, InitialWindow: 1, MaxWindow: 1}
+			store := admission.NewWithChildLiveness(journalPath, time.Now, admissionProcessStart, admissionLiveChildStart)
+			ownerStart, err := admissionProcessStart(os.Getpid())
+			if err != nil || ownerStart == "" {
+				t.Fatalf("owner process identity: %q %v", ownerStart, err)
+			}
+			owner := admission.Owner{PID: os.Getpid(), Start: ownerStart}
+			slot := store.Queue("fixture", bucket, "approval-timeout", admission.Background, owner, admission.Owner{}, false)
+			if decision, err := slot.Try(ctx, false); err != nil || !decision.Granted {
+				t.Fatalf("acquire slot: %+v %v", decision, err)
+			}
+			child := exec.Command("/bin/sleep", "30")
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if child.ProcessState == nil {
+					_ = child.Process.Kill()
+					_ = child.Wait()
+				}
+			}()
+			if err := slot.PrepareLaunch(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := slot.BindChild(child.Process.Pid); err != nil {
+				t.Fatal(err)
+			}
+			if tc.killBefore {
+				if err := child.Process.Kill(); err != nil {
+					t.Fatal(err)
+				}
+				_ = child.Wait()
+			}
+
+			settleNativeAdmissionAfterWait(slot, tc.waitErr)
+			if tc.waitErr != nil {
+				slot.Close() // mirrors the launch owner's deferred Close after cancellation
+			}
+			contender := store.Queue("fixture", bucket, "contender", admission.Interactive, owner, admission.Owner{}, false)
+			defer contender.Close()
+			decision, err := contender.Try(ctx, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if decision.Granted == tc.wantRetained {
+				t.Fatalf("slot grant=%t, want retained=%t: %+v", decision.Granted, tc.wantRetained, decision)
+			}
+		})
+	}
+}
+
+func readTestPID(t *testing.T, path string) int {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("invalid pid %q: %v", raw, err)
+	}
+	return pid
+}
+
+func assertProcessExited(t *testing.T, pid int) {
+	t.Helper()
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		return
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		observation := processStart(pid)
+		if observation.err == nil && !observation.present {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("process %d remained alive after approval timeout", pid)
 }
 
 func waitForAttentionObservation(t *testing.T, a *app, journalPath string, id ids.ExecutionID) time.Time {

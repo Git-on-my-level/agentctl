@@ -161,11 +161,32 @@ retrieval reference without copying content.
 
 The running supervisor defaults to retaining acknowledged, terminal, lineage-free
 records for 14 days. `journal.retention.enabled=false` is the host-local kill
-switch; `journal.retention.days` changes the cutoff. No automatic acknowledgement
-or physical compaction occurs. Unacknowledged records, including pre-tracking
-terminals, remain protected from automatic deletion. Source bindings and native
-or Multica authority are never changed by retention. Operators must still include
-the journal in their local data-handling and backup policy.
+switch; `journal.retention.days` changes the cutoff. Each pass freezes up to 64
+candidates, commits bounded batches for up to ten seconds, and resumes after
+fifteen seconds while candidates remain; a candidate that gains a protection is
+dropped and counted as deferred. No automatic acknowledgement or physical
+compaction occurs; `agentctl data compact` reclaims file space on request. Unacknowledged records, including pre-tracking
+terminals, remain protected from automatic deletion. Native or Multica authority
+is never changed by retention; source bindings past the cutoff are removed with
+the execution. Operators must still include the journal in their local
+data-handling and backup policy.
+
+bbolt reuses freed pages but never shrinks the file. `agentctl data compact
+--dry-run` reports the compacted size; `--apply` rewrites the journal in place.
+It clones the journal under the shared lock, compacts and verifies the clone
+with no lock held (bbolt check plus a bucket, sequence, key and value
+comparison), and writes back under the exclusive lock only if no transaction
+committed since the clone. A commit in between refuses the apply with a
+retryable `conflict` (`journal_changed_during_compaction`) and leaves the
+journal unchanged. The bbolt transaction ID is preserved, because agentctl
+stores transaction IDs and treats a stored ID above the current one as
+corruption, and the inode is kept, because clients waiting for the lock hold a
+descriptor to it. The written journal is re-read and compared by SHA-256.
+Only the write-back runs under the exclusive lock, but on a large, fragmented
+copy-on-write journal it still takes seconds per GiB (`exclusive_lock_ms`), so
+run `--apply` in a quiet window, for example with the supervisor stopped. A
+pre-compaction backup stays in the work dir (default `<journal>.compact`) until
+the operator deletes it.
 
 `agentctl data inventory` is a read-only aggregate of the journal file,
 logical bucket bytes, record counts, terminal/nonterminal executions, outcomes,
@@ -176,7 +197,8 @@ logical byte count, protected execution and protection reason. Diagnostic
 siblings appear as `diagnostic_file` (name, bytes, SHA-256) per execution, with
 `diagnostic_files` and `diagnostic_bytes` totals. Those proofs participate in the
 plan digest. Planning creates no files, including cache locks. Each plan selects
-at most eight executions, each with up to 128 events. `has_more` means another
+eight executions by default (`--limit` accepts 1 through 512), each with up to
+128 events. The digest binds the selected executions, so apply repeats `--limit`. `has_more` means another
 plan is needed after applying this batch. An eligible item's `partial=true`
 means only its selected event/index/dedupe triples are removed; the execution,
 outcome, terminal event, latest event, acknowledgement and mutation bindings remain until a
@@ -191,9 +213,14 @@ row is permitted). The journal handle closes between pages and commits.
 
 Deletion requires `--apply --plan-digest <sha256:...>`. Apply recomputes the
 bounded plan and rejects it before deleting anything if its digest changed.
-Each commit rechecks the complete protection graph from paged metadata reads
-and verifies the bbolt generation before writing; concurrent reference changes
-fail closed. All lineage-linked records are conservatively retained, including
+Paged metadata reads release the journal between pages, so writers may commit
+during a scan; the scan only nominates candidates. Each delete commit then
+re-proves its target inside the same write transaction: the target's own
+records and events must be byte-identical to the plan, every execution or
+idempotency record that names the target must be one the plan judged, and
+subscriptions, deliveries, ANX links and the acknowledgement epoch are
+re-evaluated. Concurrent references to the target fail closed; unrelated writes
+no longer invalidate the proof (agentctl#141). All lineage-linked records are conservatively retained, including
 fully terminal lineages. Final commits delete the execution, outcome, remaining
 events, indexes/dedupe records, terminal index, internal caller/delegation snapshots and result acknowledgements together.
 Request-key records become compact replay tombstones in the same commit, keeping
@@ -256,10 +283,10 @@ deliveries and receipts do. Cleanup never removes subscription, outbox,
 receipt, or promotion records themselves. ANX registrations commit a monotonic
 `anx_run_links` stamp before spooling or sending a link; these targets remain
 protected after collection or spool expiry. Legacy pending, dead and delivered
-spool references also protect cleanup. Automatic retention exempts executions
-with idempotency/immutable bindings or source bindings, preserving native
-request-key replay and cached Multica identity. Manual cleanup expires answer recovery while keeping a small durable refusal
-tombstone, so the key cannot silently launch duplicate work.
+spool references also protect cleanup. Past the cutoff, request-key replay
+and cached source bindings expire with the execution in both automatic and
+manual cleanup: answer recovery ends, and a small durable refusal tombstone
+keeps the key from silently launching duplicate work.
 
 CLI inventory and supervisor recovery close the journal between pages, including
 nested event-index inventory walks. Their aggregate listings are advisory across

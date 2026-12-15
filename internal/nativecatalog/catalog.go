@@ -78,11 +78,13 @@ var probers = map[string]prober{
 }
 
 var unprobed = map[string]string{
-	"codex-cloud": "no reviewed cloud model catalog",
-	"devin-cloud": "reading cloud options opens a remote session",
-	"antigravity": "no reviewed native model catalog",
-	"claude-code": "no reviewed native model catalog",
-	"zcode":       "no reviewed native model catalog",
+	"codex-cloud":  "no reviewed cloud model catalog",
+	"claude-cloud": "no reviewed cloud model catalog",
+	"devin-cloud":  "reading cloud options opens a remote session",
+	"antigravity":  "no reviewed native model catalog",
+	"claude-code":  "no reviewed native model catalog",
+	"grok":         "no reviewed native model catalog",
+	"zcode":        "no reviewed native model catalog",
 }
 
 // CheckEntries probes each harness once and compares every entry with its catalog.
@@ -112,7 +114,7 @@ func CheckEntries(ctx context.Context, entries []Entry, lookPath func(string) (s
 		}
 		if entry.Harness == "cursor-cloud" {
 			check.Status, check.DiagnosticCode = StatusUnverified, "catalog_unsupported"
-			check.Diagnostic = "model availability belongs to the host CloudAgent tool"
+			check.Diagnostic = "model availability belongs to the Cursor Cloud Agents API (GET /v1/models) and is checked when the agent is created"
 			report.Checks = append(report.Checks, check)
 			continue
 		}

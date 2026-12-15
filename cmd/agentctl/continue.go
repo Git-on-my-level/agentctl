@@ -12,6 +12,7 @@ import (
 
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
+	"github.com/Git-on-my-level/agentctl/internal/delegation"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
@@ -397,9 +398,29 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 	if info, statErr := os.Stat(*source.CWD); statErr != nil || !info.IsDir() {
 		return continueError(output.CodeInvalidState, "continue_cwd_missing", "the execution's working directory no longer exists; follow-up turns run where the original ran", source)
 	}
+	clonedCloud := cloneCloudTarget(plan.Cloud)
+	var reminder string
+	if source.Adapter == "claude-cloud" && clonedCloud != nil {
+		if clonedCloud.RunTag != "" && clonedCloud.HandoffContract != delegation.HandoffContractNone {
+			// Replay identity above uses the caller's input. Preflight and delivery
+			// describe the exact bytes sent to the native session.
+			reminder = claudeCloudFollowUpReminder(clonedCloud.RunTag)
+			if len(prompt.Bytes)+len(reminder) > maxPromptBytes {
+				return continueError(output.CodeUsage, "continue_cloud_prompt_too_large", "prompt with follow-up reminder exceeds 8 MiB. Shorten the prompt", source).WithDetail("max_bytes", maxPromptBytes)
+			}
+			footed := *prompt
+			footed.Bytes = append(bytes.Clone(prompt.Bytes), reminder...)
+			footed.Digest = sha256Digest(footed.Bytes)
+			prompt = &footed
+		}
+		if !opts.plan {
+			// The prior turn's done/blocked commit cannot satisfy this watch.
+			clonedCloud.Watch = snapshotClaudeCloudRefs(ctx, *source.CWD, clonedCloud.Repo, clonedCloud.RunTag)
+		}
+	}
 	binding := &model.DelegationBinding{Continuation: continuation, RequestSHA256: inputDigest, ConfigurationSHA256: source.Delegation.ConfigurationSHA256, Requested: append(json.RawMessage(nil), source.Delegation.Requested...), RequestKey: strings.TrimSpace(requestKey),
 		Resolved: source.Delegation.Resolved, Defaulted: append([]string(nil), source.Delegation.Defaulted...), Capacity: source.Delegation.Capacity,
-		NativePlan: &model.DelegationNativePlan{Env: append([]string(nil), plan.Env...), Argv: argv, PromptDelivery: plan.PromptDelivery, Permissions: plan.Permissions, RecipeArgv: append([]string(nil), recipe...)}}
+		NativePlan: &model.DelegationNativePlan{Cloud: clonedCloud, Env: append([]string(nil), plan.Env...), Argv: argv, PromptDelivery: plan.PromptDelivery, Permissions: plan.Permissions, RecipeArgv: append([]string(nil), recipe...)}}
 	if binding.Resolved.Harness == "zcode" {
 		var requested struct {
 			Settings struct {
@@ -472,6 +493,15 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 		}
 		return nil
 	}
+	if !opts.plan {
+		// A follow-up turn runs the same launcher: check its cloud login
+		// before journaling the turn; plans stay offline.
+		warnings, problem := a.cloudAuthPreflight(ctx, source.Adapter, *source.CWD, binding)
+		if problem != nil {
+			return problem.WithDetail("continues", id.String()).WithDetail("continuation", continuation)
+		}
+		renderer = renderer.WithWarnings(warnings...)
+	}
 	if opts.detach && !opts.plan {
 		detachedCommon := c
 		detachedCommon.profile = profileName
@@ -492,7 +522,11 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 		if err := json.Unmarshal(captured.Bytes(), &document); err != nil {
 			return output.Wrap(output.CodeInternal, "decode native preflight", false, err)
 		}
-		return writeContinuePlan(renderer, id, *binding, map[string]any{"env": plan.Env, "argv": continuationPlanArgv(argv, session, continuation.Mode), "prompt_delivery": plan.PromptDelivery, "permissions": plan.Permissions, "preflight": document.Result}, "")
+		native := map[string]any{"env": plan.Env, "argv": continuationPlanArgv(argv, session, continuation.Mode), "prompt_delivery": plan.PromptDelivery, "permissions": plan.Permissions, "preflight": document.Result}
+		if reminder != "" {
+			native["handoff_reminder"] = reminder
+		}
+		return writeContinuePlan(renderer, id, *binding, native, "")
 	}
 	execution, found, problem := a.findDelegation(ctx, c, mutation)
 	if problem != nil {
@@ -633,6 +667,14 @@ func writeContinuePlan(renderer output.Renderer, source ids.ExecutionID, binding
 		"lifecycle": map[string]any{"owner": "foreground_process", "restart_durable": false, "turn": "new execution that supersedes the continued one once it completes", "session": sessionDescription,
 			"working_directory": "the continued execution's working directory", "collection": "--wait --content requires completed work and stored answer"},
 		"request_sha256": binding.RequestSHA256, "side_effect_class": output.ReadOnly, "reused": reusedID != ""}
+	switch binding.Resolved.Harness {
+	case "claude-cloud":
+		result["lifecycle"].(map[string]any)["collection"] = claudeCloudCollection
+	case "codex-cloud":
+		result["lifecycle"].(map[string]any)["collection"] = codexCloudCollection
+	case "cursor-cloud":
+		result["lifecycle"].(map[string]any)["collection"] = cursorCloudCollection
+	}
 	if native != nil {
 		result["native"] = native
 		projectAdmissionPlan(result, native)

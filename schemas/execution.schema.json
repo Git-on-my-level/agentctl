@@ -76,7 +76,7 @@
       "additionalProperties": false,
       "required": ["harness", "provenance"],
       "properties": {
-        "harness": {"enum": ["antigravity", "hermes", "claude-code", "codex", "cursor", "omp", "zcode", "devin", "other"]},
+        "harness": {"enum": ["antigravity", "hermes", "claude-code", "codex", "cursor", "omp", "grok", "zcode", "devin", "other"]},
         "provenance": {"const": "caller_declared"}
       }
     },
@@ -199,10 +199,21 @@
     "cloud_receipt": {
       "type": "object", "additionalProperties": false, "required": ["session_id"],
       "properties": {
-        "session_id": {"type": "string", "pattern": "^(task|session|cse)_[A-Za-z0-9_-]{1,200}$"},
-        "session_url": {"type": "string", "format": "uri"}
+        "session_id": {"type": "string", "pattern": "^(?:(?:task|session|cse)_[A-Za-z0-9_-]{1,200}|(?:bc-)?[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$", "description": "Legacy cloud task ID, the Codex Cloud thread UUID from codex exec --cloud, the claude-cloud session_..., or the cursor-cloud agent ID bc-<uuid>."},
+        "session_url": {"type": "string", "format": "uri"},
+        "environment_id": {"type": "string", "description": "codex-cloud saved environment the thread was started in."},
+        "repo": {"type": "string", "description": "Target repository resolved at delegate preflight, when known."},
+        "account": {"type": "string", "description": "Capacity pool account whose launcher ran the turn."},
+        "collection": {"const": "async_cloud_session", "description": "claude-cloud: the receipt proves the cloud session was created (or the follow-up queued), never that its remote work finished."},
+        "run_tag": {"$ref": "#/$defs/run_tag"},
+        "watch": {"$ref": "#/$defs/cloud_watch"},
+        "run_id": {"type": "string", "pattern": "^run-[A-Za-z0-9-]{1,128}$", "description": "cursor-cloud: the run this turn created on the agent."},
+        "run_status": {"type": "string", "pattern": "^[A-Z_]{1,64}$", "description": "One of CREATING, RUNNING, WAITING_FOR_BACKGROUND_WORK, FINISHED, ERROR, CANCELLED or EXPIRED (the API is in beta; a new value passes through). cursor-cloud: the run's last observed status; FINISHED for a completed execution."},
+        "remote_cancel": {"enum": ["requested", "already_ended", "failed"], "description": "cursor-cloud: Cursor's answer when agentctl cancelled the run. failed means the remote run may still be working; requested and already_ended confirm it stops or had stopped."},
+        "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "cursor-cloud: the branch the agent pushed, when it pushed one."},
+        "pr_url": {"type": "string", "format": "uri", "description": "cursor-cloud: the pull request the agent opened, when it opened one."}
       },
-      "description": "Acknowledgement from the cloud launch CLI. Execution completion describes the local submission."
+      "description": "Receipt from the cloud launch CLI. For codex exec --cloud and cursor-cloud, execution completion describes the cloud turn's or run's outcome; for claude-cloud (collection async_cloud_session) and legacy receipts, the local submission."
     },
     "delegation": {
       "type": "object",
@@ -283,8 +294,9 @@
                   "maxLength": 256,
                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
                 },
-                "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$", "description": "Cloud environment ID for codex-cloud (required at launch)."},
-                "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for codex-cloud or cursor-cloud."},
+                "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$", "description": "Saved Codex Cloud environment ID for codex-cloud (required at launch)."},
+                "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for cursor-cloud; codex-cloud refuses it because the saved environment owns the ref."},
+                "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$", "description": "codex-cloud target repository that selects the saved environment."},
                 "auto_compact_window": {
                   "description": "Claude Code compaction window in tokens; other harnesses refuse it.",
                   "type": "string",
@@ -456,6 +468,17 @@
     }
   ],
   "$defs": {
+    "run_tag": {"type": "string", "pattern": "^[0-9a-f]{8}$", "description": "claude-cloud Agentctl-Run trailer value: the first 8 hex characters of sha256(\"claude-cloud:\" + profile + \":\" + request_key)."},
+    "cloud_watch": {
+      "type": "object", "additionalProperties": false, "required": ["baseline_status"],
+      "description": "What agentctl await --watch-remote needs for a claude-cloud session: repository, run tag, and the origin's refs/heads/claude/* tips read with git ls-remote at launch. No remote URL, credentials or prompt text.",
+      "properties": {
+        "repo": {"type": "string"},
+        "run_tag": {"$ref": "#/$defs/run_tag"},
+        "baseline_status": {"enum": ["captured", "unavailable"], "description": "unavailable when the origin was offline, slow (5s bound) or had more than 1000 claude/* refs; without a baseline only Agentctl-Run trailers correlate."},
+        "baseline_refs": {"type": "object", "maxProperties": 1000, "propertyNames": {"pattern": "^refs/heads/claude/"}, "additionalProperties": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}}
+      }
+    },
     "provider_admission": {
       "type": "object",
       "additionalProperties": false,

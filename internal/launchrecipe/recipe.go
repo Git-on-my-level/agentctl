@@ -2,6 +2,7 @@ package launchrecipe
 
 import (
 	"fmt"
+	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
 	"strconv"
 	"strings"
 	"unicode"
@@ -26,6 +27,7 @@ const (
 // Input carries the resolved harness tuple. Prompt text is supplied separately
 // through agentctl's prompt channel; it is never embedded in Recipe.Argv.
 type Input struct {
+	Cwd                         string
 	Harness                     string
 	Model                       string
 	Speed                       string
@@ -37,6 +39,8 @@ type Input struct {
 	AutoCompactWindow           string
 	Environment                 string
 	Branch                      string
+	// Repo is the GitHub owner/repo a cursor-cloud agent works on.
+	Repo string
 }
 
 // Recipe is the exact native invocation plan before prompt attachment.
@@ -109,13 +113,24 @@ func Build(in Input) (Recipe, error) {
 		return Recipe{}, err
 	}
 	if SupportsCloudEnvironment(harness) && in.Environment == "" {
-		return Recipe{}, fail("missing_cloud_environment", "codex-cloud requires an environment ID for --env")
+		return Recipe{}, fail("missing_cloud_environment", harness+" requires a saved cloud environment ID")
 	}
-	if in.Environment != "" && (!SupportsCloudEnvironment(harness) || !ValidCloudEnvironment(in.Environment)) {
+	if in.Environment != "" && !SupportsCloudEnvironment(harness) {
+		return Recipe{}, fail("invalid_cloud_environment", "environment requires codex-cloud or claude-cloud and a valid environment ID")
+	}
+	if in.Environment != "" && harness == "codex-cloud" && !ValidCloudEnvironment(in.Environment) {
 		return Recipe{}, fail("invalid_cloud_environment", "environment requires codex-cloud and a valid environment ID")
 	}
-	if in.Branch != "" && ((harness != "codex-cloud" && harness != "cursor-cloud") || !ValidCloudBranch(in.Branch)) {
-		return Recipe{}, fail("invalid_cloud_branch", "branch requires codex-cloud or cursor-cloud and a valid git branch name")
+	if in.Branch != "" && harness == "codex-cloud" {
+		// Codex 0.175 removed `codex cloud exec --branch`; the saved environment pins repository and ref.
+		return Recipe{}, fail("cloud_branch_unavailable", "codex exec --cloud has no --branch option. Omit selector.settings.branch or choose a saved environment with the desired repository and ref")
+	}
+	if in.Branch != "" && harness == "claude-cloud" {
+		// claude --cloud starts from the local checkout's pushed repository; the session picks its claude/... branch.
+		return Recipe{}, fail("cloud_branch_unavailable", "claude-cloud pushes its own claude/... branch on the checkout's GitHub repository. Omit selector.settings.branch")
+	}
+	if in.Branch != "" && (harness != "cursor-cloud" || !ValidCloudBranch(in.Branch)) {
+		return Recipe{}, fail("invalid_cloud_branch", "branch requires cursor-cloud and a valid git branch name")
 	}
 	var recipe Recipe
 	switch harness {
@@ -137,10 +152,12 @@ func Build(in Input) (Recipe, error) {
 		recipe, err = buildZCode(in.Executable, model, speed, effort, access)
 	case "devin":
 		recipe, err = buildDevin(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
-	case "codex-cloud", "cursor-cloud":
+	case "codex-cloud", "cursor-cloud", "claude-cloud":
 		recipe, err = buildCloud(in, harness, model, speed, effort)
 	case "devin-cloud":
 		recipe, err = buildDevinCloud(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
+	case "grok":
+		recipe, err = buildGrok(in, model, speed, effort, access)
 	case "claude-code":
 		recipe, err = buildClaudeCode(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
 	default:
@@ -160,7 +177,7 @@ func validateHarnessModelBrackets(harness, model string) error {
 	// Claude Code documents [1m] as a native context-window suffix, not a
 	// Cursor key=value parameter block. Preserve it verbatim for this harness.
 	// https://code.claude.com/docs/en/model-config#extended-context
-	if harness == "claude-code" && strings.HasSuffix(model, "[1m]") && strings.Count(model, "[") == 1 && strings.Count(model, "]") == 1 && len(model) > len("[1m]") {
+	if (harness == "claude-code" || harness == "claude-cloud") && strings.HasSuffix(model, "[1m]") && strings.Count(model, "[") == 1 && strings.Count(model, "]") == 1 && len(model) > len("[1m]") {
 		return nil
 	}
 	return validateModelBrackets(model)
@@ -182,7 +199,7 @@ func requireReviewedAccess(harness, access string) error {
 		return nil
 	}
 	switch harness {
-	case "cursor", "codex", "zcode":
+	case "cursor", "codex", "zcode", "grok":
 		return nil
 	case "antigravity":
 		return fail("access_unavailable", "antigravity --mode plan does not enforce write restrictions; read_only access is unavailable")
@@ -216,10 +233,9 @@ func permissionLabel(harness, access string, grant bool) string {
 	case "cursor", "devin", "antigravity":
 		return PermissionsFull
 	case "codex":
-		// Codex runs inside its workspace sandbox and denies commands that need
-		// an interactive approval.
+		// Codex stays in its workspace sandbox and explicitly denies approvals.
 		return PermissionsConstrained
-	case "claude-code":
+	case "claude-code", "grok":
 		// bypassPermissions skips prompts, unlike auto mode's classifier.
 		return PermissionsFull
 	default:
@@ -252,11 +268,13 @@ func CanonicalHarness(raw string) (string, error) {
 		return "hermes", nil
 	case "opencode":
 		return "opencode", nil
+	case "grok":
+		return "grok", nil
 	case "zcode":
 		return "zcode", nil
 	case "devin":
 		return "devin", nil
-	case "devin-cloud", "codex-cloud", "cursor-cloud":
+	case "devin-cloud", "codex-cloud", "cursor-cloud", "claude-cloud":
 		return h, nil
 	case "claude", "claude-code":
 		return "claude-code", nil
@@ -315,12 +333,17 @@ func defaultExecutable(harness string) string {
 		return "hermes"
 	case "opencode":
 		return "opencode"
+	case "grok":
+		return "grok"
 	case "zcode":
 		return "zcode"
 	case "devin", "devin-cloud":
 		return "devin"
-	case "claude-code":
+	case "claude-code", "claude-cloud":
 		return "claude"
+	case "cursor-cloud":
+		// agentctl itself is the Cloud Agents API client.
+		return cursorcloud.SelfExecutable
 	default:
 		return ""
 	}

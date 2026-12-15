@@ -94,7 +94,7 @@ func (a *app) workspaceCommand(ctx context.Context, renderer output.Renderer, c 
 	owners := make([]workspaceOwner, 0, len(executions))
 	unattributed := 0
 	for _, execution := range executions {
-		if execution.Authority == model.AuthorityNative && launchrecipe.SupportsCloudEnvironment(execution.Adapter) {
+		if execution.Authority == model.AuthorityNative && launchrecipe.CloudLaunch(execution.Adapter) {
 			continue
 		}
 		if execution.Workspace == nil {

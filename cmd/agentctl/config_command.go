@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Git-on-my-level/agentctl/internal/cloudauth"
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
 	"github.com/Git-on-my-level/agentctl/internal/nativecatalog"
@@ -62,10 +63,22 @@ func (a *app) configCommand(ctx context.Context, renderer output.Renderer, c com
 				}
 				catalog := nativecatalog.CheckEntries(ctx, config.LiveCatalogEntries(profile), nil)
 				report.LiveCatalog = &catalog
+				// Only --live starts cloud status subprocesses; one per
+				// distinct launcher, never reading credential files.
+				cloud := cloudauth.Evaluate(ctx, config.CloudAuthTargets(profile), a.now(), cloudauth.Probe)
+				report.CloudAuth = &cloud
 				if catalog.Status == nativecatalog.StatusUnavailable {
 					return output.NewError(output.CodeDependencyUnavailable, "a configured model or setting is unavailable on this host", true).WithDetail("report", report)
 				}
+				if cloud.Status == cloudauth.ReportUnavailable {
+					problem := output.NewError(output.CodeDependencyUnavailable, "a configured cloud pool or adapter has no signed-in launcher on this host", true).
+						WithDetail("diagnostic_code", "cloud_auth_unavailable").WithDetail("report", report).WithActions(cloudAuthActions(cloud)...)
+					problem.Warnings = append(problem.Warnings, cloudAuthWarnings(cloud)...)
+					return problem
+				}
 				lines = append(lines, liveCatalogLines(catalog)...)
+				lines = append(lines, cloudAuthLines(cloud)...)
+				renderer = renderer.WithWarnings(cloudAuthWarnings(cloud)...)
 			}
 			if err := renderer.Success(output.Success{Result: report, Lines: lines}); err != nil {
 				return output.Wrap(output.CodeInternal, "write output", false, err)
@@ -446,15 +459,24 @@ func (a *app) configSetProfile(renderer output.Renderer, path string, args []str
 		// preserved even when --replace is passed.
 		updatedAdapters := make(map[string]config.Adapter, len(existing.Adapters)+1)
 		cloudUpdated := false
+		hasClaudeCloud := false
 		for adapterName, adapter := range existing.Adapters {
 			harness, _ := launchrecipe.CanonicalHarness(adapterName)
-			if launchrecipe.SupportsCloudEnvironment(harness) {
+			// --environment is a Codex Cloud saved environment; claude-cloud
+			// env_ IDs live in reviewed environments maps.
+			switch harness {
+			case "codex-cloud":
 				adapter.Environment = environment
 				cloudUpdated = true
+			case "claude-cloud":
+				hasClaudeCloud = true
 			}
 			updatedAdapters[adapterName] = adapter
 		}
 		if !cloudUpdated {
+			if hasClaudeCloud {
+				return output.NewError(output.CodeUsage, "--environment configures codex-cloud only; set claude-cloud env_ IDs in adapters.claude-cloud.environments or pool candidate environments", false)
+			}
 			updatedAdapters["codex-cloud"] = config.Adapter{Environment: environment}
 		}
 		profile = existing
@@ -467,8 +489,10 @@ func (a *app) configSetProfile(renderer output.Renderer, path string, args []str
 			if !launchrecipe.SupportsCloudEnvironment(harness) {
 				continue
 			}
-			cloudConfigured = true
-			adapter.Environment = environment
+			if harness == "codex-cloud" {
+				cloudConfigured = true
+				adapter.Environment = environment
+			}
 			if adapter.Environment == "" {
 				adapter.Environment = existing.Adapters[adapterName].Environment
 				if adapter.Environment == "" {
@@ -478,12 +502,19 @@ func (a *app) configSetProfile(renderer output.Renderer, path string, args []str
 					}
 				}
 			}
+			// set-profile cannot author per-repository maps; keep reviewed ones.
+			if adapter.Environments == nil {
+				adapter.Environments, _, err = config.CloudAdapterEnvironments(existing, harness)
+				if err != nil {
+					return output.Wrap(output.CodeUsage, "resolve cloud environments", false, err)
+				}
+			}
 			adapters[adapterName] = adapter
 		}
 		if environment != "" && !cloudConfigured {
 			for adapterName, adapter := range existing.Adapters {
 				harness, _ := launchrecipe.CanonicalHarness(adapterName)
-				if launchrecipe.SupportsCloudEnvironment(harness) {
+				if harness == "codex-cloud" {
 					adapter.Environment = environment
 					adapters[adapterName] = adapter
 					cloudConfigured = true

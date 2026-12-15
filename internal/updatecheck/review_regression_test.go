@@ -48,7 +48,7 @@ func TestConcurrentDrainingOwnersInstallPending(t *testing.T) {
 	executable := filepath.Join(prefix, "bin", "agentctl")
 	writeManagedInstall(t, prefix, executable, []byte("#!/bin/sh\nexit 0\n"))
 	name := fmt.Sprintf("agentctl_v0.3.4_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
-	newBinary := []byte("#!/bin/sh\nprintf new\n")
+	newBinary := fakeSelfInstallCandidate("printf new\n")
 	archive := releaseArchive(t, strings.TrimSuffix(name, ".tar.gz"), newBinary)
 	digest := sha256.Sum256(archive)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +66,7 @@ func TestConcurrentDrainingOwnersInstallPending(t *testing.T) {
 	scanned := make(chan struct{})
 	releaseScan := make(chan struct{})
 	var scans atomic.Int32
-	options := ApplyOptions{Check: Options{CurrentVersion: "v0.3.3", StatePath: path, Getenv: func(string) string { return "" }}, Executable: executable, ReleaseBaseURL: server.URL, Client: server.Client(), OwnerIDs: func() ([]string, error) {
+	options := ApplyOptions{Check: Options{CurrentVersion: "v0.3.3", StatePath: path, Getenv: func(string) string { return "" }}, Executable: executable, ReleaseBaseURL: server.URL, Client: server.Client(), VerifySignature: noopVerifySignature, OwnerIDs: func() ([]string, error) {
 		if scans.Add(1) == 1 {
 			close(scanned)
 			<-releaseScan

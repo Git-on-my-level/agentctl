@@ -207,7 +207,7 @@ func identityHarnesses(getenv func(string) string) []identityHarness {
 	// Reuse bootstrap's executable discovery, without reading any harness
 	// configuration, running native binaries, or equating presence with ability.
 	specs := append([]bootstrapHarnessSpec(nil), bootstrapHarnessSpecs...)
-	specs = append(specs, bootstrapHarnessSpec{Name: "devin", Executables: []string{"devin"}}, bootstrapHarnessSpec{Name: "zcode", Executables: []string{"zcode"}})
+	specs = append(specs, bootstrapHarnessSpec{Name: "devin", Executables: []string{"devin"}}, bootstrapHarnessSpec{Name: "grok", Executables: []string{"grok"}}, bootstrapHarnessSpec{Name: "zcode", Executables: []string{"zcode"}})
 	result := make([]identityHarness, 0, len(specs))
 	for _, spec := range specs {
 		availability := "unavailable"

@@ -92,6 +92,16 @@ executable or an absent model or effort is `unavailable`, which exits with
 `dependency_unavailable` and the report at `error.details.report`. See
 [live-catalog-report](../schemas/live-catalog-report.schema.json).
 
+`config doctor --live` also adds `cloud_auth`: it asks each configured
+`claude-cloud` and `codex-cloud` launcher, standalone or as a pool
+candidate, whether its cloud login is signed in, expiring within 7 days or
+needs sign-in, and names each launcher's own refresh command and guardrail.
+A pool with every candidate signed out, or a signed-out standalone adapter
+with no healthy pool, exits `dependency_unavailable`; otherwise a signed-out,
+expiring or unverifiable account is a warning. Plain `config doctor` starts
+no such probe. See [Cloud login readiness](adapters.md#cloud-login-readiness)
+and [cloud-auth-report](../schemas/cloud-auth-report.schema.json).
+
 `agent_preferences` is ordered, portable guidance for callers and delegated
 agents. Its only supported mode is `advisory`; agentctl does not invent a second
 preference document or silently remap argv onto a different adapter or model.
@@ -445,14 +455,17 @@ this host-local policy; additive config bundles cannot set it.
 The [policy schema](../schemas/journal-policy.schema.json) describes the value
 under `journal`. Only acknowledged, terminal, lineage-free records strictly
 older than the cutoff qualify. Subscriptions, delivery references and other
-cleanup protections still apply. Request-key/immutable bindings, source-bound
-records (including Multica), and ANX run links are exempt from automatic retention
-so retries and external links keep their original target. ANX links also protect
-manual cleanup. Manual cleanup replaces request-key bindings with compact durable refusal
-tombstones: the same key and digest return non-retryable `conflict` (exit 8),
+cleanup protections still apply. ANX run links are exempt from automatic and
+manual cleanup. Source bindings (including Multica) and request keys do not
+protect a record past the cutoff: automatic retention, like manual cleanup,
+replaces request-key bindings with compact durable refusal tombstones. The
+same key and digest return non-retryable `conflict` (exit 8),
 `diagnostic_code=execution_replay_expired`, and the original execution ID.
 Changed inputs still conflict. A distinct key is required for deliberate new
-work. Caller/delegation snapshots and outcomes are reclaimed.
+work. Caller/delegation snapshots, source bindings and outcomes are reclaimed
+with the execution; the native session or Multica issue itself is never
+changed. A request key written after a pass planned its candidates defers that
+candidate instead of being tombstoned.
 
 Maintenance runs at most once every five minutes, with a 30-second deadline and
 at most one batch of 128 events and one execution. Copied metadata pages and a
@@ -471,7 +484,7 @@ See [retention and cleanup](state-security-and-privacy.md#retention-and-cleanup)
 
 ### Cloud delegation settings
 
-List `codex-cloud` or `cursor-cloud` with a reviewed
+List `codex-cloud`, `claude-cloud` or `cursor-cloud` with a reviewed
 model in `agent_preferences.preferred`. They can also be candidate
 harnesses in `capacity.pools`. Use the exact cloud name or select the
 pool explicitly.
@@ -479,17 +492,109 @@ pool explicitly.
 ```json
 {
   "adapters": {
-    "codex-cloud": {"environment": "your-codex-environment-id"}
+    "codex-cloud": {
+      "environment": "<owner>~asenvcfg_<hex>",
+      "environments": {
+        "Git-on-my-level/anx-saas": "<owner>~asenvcfg_<hex>",
+        "zhc": "<owner>~asenvcfg_<hex>",
+        "default": "asenvcfg_base"
+      }
+    }
   }
 }
 ```
 
 The Codex Cloud executable defaults to `codex`. A `codex-cloud` adapter entry
-requires an `environment` ID. `codex cloud exec` requires `--env` on every
-submission. Set `selector.settings.environment` to override the adapter default
-or to supply the ID when there is no adapter entry. Codex and Cursor accept
-`selector.settings.branch` and default to the current Git branch. Push the
-branch before launch and configure the native provider to access it. Cursor
-uses the host native CloudAgent tool for the resolved repository and branch.
-A model flag records the requested model. Cloud model availability and
-effective model are unverified by agentctl.
+requires a saved environment ID, which `codex exec --cloud --env` takes on
+every launch (Codex 0.175 or later). Saved IDs look like
+`<owner>~asenvcfg_<hex>`. The interactive `codex --cloud` environment picker lists
+them; a `ccarenv_` runtime ID is rejected at launch, and refused outright in an
+`environments` map. The saved environment pins repository and ref, so
+`codex-cloud` refuses `selector.settings.branch`.
+
+Saved environments are scoped to one account and one repository, so
+`environments` maps a target repository to an environment. Keys are a GitHub
+`owner/repo` (matched case-insensitively), a bare repository name, or
+`default`. The target repository is `selector.settings.repo` when set, else the
+GitHub `origin` of `--cwd` when it is a checkout, else unknown. Resolution
+tries an exact `owner/repo` key, then a bare-name key equal to the repository
+name, then the one `owner/repo` key whose name equals a bare
+`selector.settings.repo` (two such keys refuse with
+`delegate_cloud_repo_ambiguous`), then `default`, then the single
+`environment`. With nothing matched, preflight exits 2 with
+`delegate_cloud_environment_required` and lists the configured keys. An
+explicit `selector.settings.environment` skips the map. A launch outside a Git
+checkout works when the repository is named or a default exists.
+
+`claude-cloud` uses the same `environments` maps, `environment` fallback, pool
+filtering and account rules with Anthropic-hosted IDs matching
+`^env_[A-Za-z0-9]{8,64}$`; validation refuses `ccpool_` (self-hosted) and
+`ccarenv_` (runtime) IDs and Codex saved IDs. Its executable defaults to
+`claude`; point a candidate or the adapter at the account launcher (for
+example `~/.local/bin/claude-2-cloud`), which owns the account's stored
+claude.ai login. `claude-cloud` always resolves the target repository from the
+checkout's GitHub `origin` and refuses a different `selector.settings.repo`.
+`config set-profile --environment` sets Codex Cloud environments only.
+
+```json
+{
+  "capacity": {"pools": {"cloud-claude": {"candidates": [
+    {"harness": "claude-cloud", "model": "<model>", "account": "claude-2", "executable": "/abs/claude-2-cloud",
+     "environments": {"anx-saas": "env_<id>", "default": "env_<id>"}},
+    {"harness": "claude-cloud", "model": "<model>", "account": "claude-1", "executable": "/abs/claude-1-cloud",
+     "environments": {"anx-saas": "env_<id>"}}
+  ]}}}
+}
+```
+
+A cloud pool with several accounts needs `environments` on each candidate,
+because an environment ID saved by one account fails on another:
+
+```json
+{
+  "capacity": {"pools": {"cloud-codex": {"candidates": [
+    {"harness": "codex-cloud", "model": "<model>", "account": "codex",
+     "environments": {"anx-saas": "<owner-1>~asenvcfg_<hex>", "default": "asenvcfg_base"}},
+    {"harness": "codex-cloud", "model": "<model>", "account": "codex-2", "executable": "/abs/codex-2",
+     "environments": {"anx-saas": "<owner-2>~asenvcfg_<hex>"}}
+  ]}}}
+}
+```
+
+Before capacity ranks a pool, delegate drops cloud candidates with no
+environment for the target repository (warning
+`cloud_candidate_missing_environment`), and exits 2 with
+`delegate_cloud_environment_required` when none remain. A candidate without
+its own map uses the adapter's only when the pool has one cloud account. An
+explicit `selector.settings.environment` in a multi-account pool must appear in
+exactly one account's configuration; otherwise delegate refuses with
+`delegate_cloud_environment_account_unmatched` or
+`delegate_cloud_environment_account_ambiguous`, and an inferred pool never
+falls back to the default account. `config doctor` reports each cloud
+candidate's configured keys as `capacity.pool.NAME.candidate.N.environments`.
+
+`cursor-cloud` has no saved environment: agentctl creates the agent through
+the Cursor Cloud Agents API on the checkout's GitHub `origin`, starting from
+`selector.settings.branch` or the current branch (push it first; Cursor's
+GitHub integration must reach the repository). The API key comes from the
+candidate's or adapter's `executable`, an account launcher such as the
+hostctl `cursor-<acct>` link that exports `CURSOR_API_KEY` from its own secret
+and execs `$CURSOR_ACCOUNT_REAL` (agentctl sets it to itself). Without an
+executable, agentctl uses `CURSOR_API_KEY` from its own environment. The key
+never appears in config, argv, output or the journal. `windows` names the
+capacity-facts windows the model draws on: Grok on Cursor bills the
+first-party `cursor` window.
+
+```json
+{
+  "capacity": {"pools": {"cloud-cursor": {"candidates": [
+    {"harness": "cursor-cloud", "model": "grok-4.7", "account": "cursor-2", "executable": "/abs/cursor-2", "windows": ["cursor"]},
+    {"harness": "cursor-cloud", "model": "grok-4.7", "account": "cursor-1", "executable": "/abs/cursor-1", "windows": ["cursor"]}
+  ]}}}
+}
+```
+
+The model is a Cloud Agents model ID (`GET /v1/models`), optionally with
+`[key=value,...]` parameters (`grok-4.7[effort=high]`), which agentctl sends
+as `model.params`. A model flag records the requested model. Cloud model
+availability and effective model are unverified by agentctl.

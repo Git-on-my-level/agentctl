@@ -264,7 +264,7 @@ func TestPoolUnreadJournalFallsBackToLegacyPolicy(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	a := testApp(&stdout, &stderr)
-	selection, problem := a.selectDelegatePool(context.Background(), common{journalPath: f.journal}, cfg.Profiles["test"], delegation.Selector{Pool: "work"})
+	selection, problem := a.selectDelegatePool(context.Background(), common{journalPath: f.journal}, cfg.Profiles["test"], delegation.Selector{Pool: "work"}, cloudEnvironmentRequest{})
 	if problem != nil {
 		t.Fatal(problem)
 	}
@@ -302,7 +302,7 @@ func TestPoolDrainWarnsWhenLegacyLimitsAreConfigured(t *testing.T) {
 		t.Fatalf("capacity=%v warnings=%v", got, warnings)
 	}
 	details := warnings[0].(map[string]any)["details"].(map[string]any)
-	if details["account"] != "account-a" || details["pool"] != "work" || fmt.Sprint(details["fields"]) != "[switch_threshold cutoff_exempt windows]" {
+	if details["account"] != "account-a" || details["pool"] != "work" || fmt.Sprint(details["fields"]) != "[switch_threshold cutoff_exempt]" {
 		t.Fatalf("warning should identify the affected account and fields: %v", details)
 	}
 	f.updateCapacity(t, func(c map[string]any) { c["policy"] = "soonest_reset" })
@@ -519,4 +519,22 @@ func TestPoolLaunchScanUsesCompletionTimeAndKeepsOldRunningWork(t *testing.T) {
 	if counts["long-completed"] != 1 || counts["long-running"] != 1 || counts["old-completed"] != 0 {
 		t.Fatalf("launches=%v", counts)
 	}
+}
+
+func TestPoolModelConflictNamesOnlyConfiguredModels(t *testing.T) {
+	f := newPoolFixture(t, map[string]any{"model": "model-z"}, map[string]any{"model": "model-a"})
+	f.selectRequest(t, `{"pool":"work","model":"private-model"}`)
+	code, out := f.invoke("task", "--plan")
+	if code != 2 || strings.Contains(out, "private-model") {
+		t.Fatalf("pool conflict %d %s", code, out)
+	}
+	issue := decodeDelegateDiagnostic(t, out)
+	if issue.Details["violation"] != "pool_conflict" || fmt.Sprint(issue.Details["configured_models"]) != "[model-a model-z]" || !strings.Contains(issue.Message, "model-a, model-z") || !strings.Contains(issue.Message, "Omit selector.model") || !strings.Contains(issue.Message, "choose a pool configured") {
+		t.Fatalf("missing pool guidance: %s", out)
+	}
+	f.selectRequest(t, `{"pool":"work","model":"private-model","host":"remote"}`)
+	if code, out := f.invoke("task", "--plan"); code != 2 || strings.Contains(out, "configured_models") || !strings.Contains(out, "Omit selector.model") {
+		t.Fatalf("remote conflict must not guess local settings: %d %s", code, out)
+	}
+	assertDelegateNoExecutionSideEffects(t, f.delegateFixture)
 }

@@ -20,7 +20,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: true
       - name: Run the full source validation gate
         run: make ci
@@ -37,7 +37,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: true
       - name: Install pinned vulnerability scanner
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
@@ -45,9 +45,10 @@ jobs:
         run: make test-race
       - name: Scan reachable source symbols
         run: make security
-      - name: Build cross-platform archives and checksums
+      - name: Build Linux release archives and checksums
         env:
           VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('dev-{0}', github.sha) }}
+          TARGETS: linux/amd64 linux/arm64
         run: make release
       - name: Scan compiled release binaries
         run: make check-release-security
@@ -62,34 +63,19 @@ jobs:
           for artifact in "${artifacts[@]}"; do
             grep -Fq "  $(basename "$artifact")" dist/SHA256SUMS
           done
-      - name: Upload release artifacts
+      - name: Upload Linux release artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: agentctl-${{ github.sha }}
+          name: agentctl-linux-${{ github.sha }}
           path: |
             dist/*.tar.gz
             dist/SHA256SUMS
           if-no-files-found: error
 
-  publish:
-    name: Publish tagged release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      contents: write
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out tagged source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Download release artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: agentctl-${{ github.sha }}
-          path: dist
-      - name: Create GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: scripts/publish-release.sh "$GITHUB_REF_NAME" dist
+  # Tagged releases are published from the macOS signing host via
+  # `make release-publish TAG=vX.Y.Z` (`scripts/release-from-tag.sh`), which
+  # exports the exact tag into a fresh temp directory, selects the go.mod Go
+  # toolchain, builds and Developer ID signs all targets into one unified
+  # SHA256SUMS, runs check-release-security, and publishes via publish-release.sh.
+  # Hosted runners do not hold the Developer ID key and must never publish
+  # unsigned macOS binaries.

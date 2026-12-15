@@ -13,14 +13,18 @@ DIST_DIR="$(cd -- "$DIST_DIR" && pwd)"
 command -v gh >/dev/null 2>&1 || die 'GitHub CLI is required'
 
 # Validate the complete local archive/checksum set again after the workflow's
-# artifact download. No unchecked or extra archive may enter publication.
-python3 - "$DIST_DIR" "$TAG" <<'PY'
+# artifact download. No unchecked or extra archive may enter publication, and
+# macOS release binaries must carry a verified Developer ID signature.
+python3 - "$DIST_DIR" "$TAG" "$ROOT/scripts/sign_darwin_release.py" "io.agentctl.agentctl" <<'PY'
 import hashlib
 import re
+import subprocess
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 
-root, tag = Path(sys.argv[1]), sys.argv[2]
+root, tag, verifier, identifier = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), sys.argv[4]
 manifest = root / "SHA256SUMS"
 if not manifest.is_file() or manifest.is_symlink():
     raise SystemExit("release checksum manifest is missing or unsafe")
@@ -39,6 +43,29 @@ if not expected or set(archives) != set(expected):
 for name, path in archives.items():
     if not path.is_file() or path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != expected[name]:
         raise SystemExit("release archive checksum mismatch or unsafe file")
+    if "_darwin_" in name:
+        if sys.platform != "darwin":
+            raise SystemExit(f"cannot verify macOS Developer ID signature on {sys.platform}: {name}")
+        stem = name.removesuffix(".tar.gz")
+        member_name = f"{stem}/agentctl"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            try:
+                with tarfile.open(path, "r:gz") as archive:
+                    member = archive.getmember(member_name)
+                    if not member.isfile():
+                        raise SystemExit(f"macOS release archive binary is not a regular file: {name}")
+                    extracted = Path(tmpdir) / "agentctl"
+                    with archive.extractfile(member) as src:
+                        extracted.write_bytes(src.read())
+            except (KeyError, OSError, tarfile.TarError) as exc:
+                raise SystemExit(f"macOS release archive is invalid ({name}): {exc}")
+            check = subprocess.run(
+                [sys.executable, str(verifier), "--verify-only", "--identifier", identifier, "--identity=auto", str(extracted)],
+                capture_output=True, text=True,
+            )
+            if check.returncode != 0:
+                detail = (check.stderr or check.stdout).strip()
+                raise SystemExit(f"macOS release binary failed Developer ID verification ({name}): {detail}")
 PY
 
 shopt -s nullglob

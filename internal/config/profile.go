@@ -166,6 +166,7 @@ func cloneAdapters(in map[string]Adapter) map[string]Adapter {
 	}
 	out := make(map[string]Adapter, len(in))
 	for name, adapter := range in {
+		adapter.Environments = cloneEnvironments(adapter.Environments)
 		out[name] = adapter
 	}
 	return out

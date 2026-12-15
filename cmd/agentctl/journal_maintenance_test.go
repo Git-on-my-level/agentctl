@@ -69,16 +69,14 @@ func TestJournalMaintenanceDefaultCutoffKillSwitchAndBothAuthorities(t *testing.
 		t.Fatal(err)
 	}
 	defer read.Close()
-	for _, e := range []model.Execution{native} {
+	// Past the cutoff both authorities are reaped (#169): a Multica source
+	// binding no longer protects an old acknowledged terminal.
+	for _, e := range []model.Execution{native, remote} {
 		if _, err := read.GetExecution(context.Background(), e.ID); err != store.ErrNotFound {
 			t.Fatalf("old acknowledged %s retained: %v", e.Authority, err)
 		}
 	}
-	gotRemote, err := read.GetExecution(context.Background(), remote.ID)
-	if err != nil || len(gotRemote.SourceBindings) != len(remote.SourceBindings) || gotRemote.SourceBindings[0].Fingerprint != remote.SourceBindings[0].Fingerprint {
-		t.Fatalf("Multica replay binding lost: %+v %v", gotRemote, err)
-	}
-	for _, e := range []model.Execution{remote, recent, unread} {
+	for _, e := range []model.Execution{recent, unread} {
 		if _, err := read.GetExecution(context.Background(), e.ID); err != nil {
 			t.Fatalf("protected %s removed: %v", e.ID, err)
 		}

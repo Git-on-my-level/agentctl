@@ -1464,7 +1464,7 @@ func TestSSHDelegateReceiver(t *testing.T) {
 	t.Fatal("missing destination CLI arguments")
 }
 
-func TestSSHDelegateRejectsCloudRoutesBeforeSubmission(t *testing.T) {
+func TestSSHDelegateForwardsCloudPoolPlans(t *testing.T) {
 	for _, harness := range []string{"cursor-cloud", "codex-cloud"} {
 		t.Run(harness, func(t *testing.T) {
 			sender := newRemoteFixture(t)
@@ -1496,47 +1496,83 @@ func TestSSHDelegateRejectsCloudRoutesBeforeSubmission(t *testing.T) {
 			if err := os.WriteFile(os.Getenv("AGENTCTL_SSH"), []byte(ssh), 0700); err != nil {
 				t.Fatal(err)
 			}
-			var flags [][]string
-			diagnostic := "delegate_cloud_content_unavailable"
-			if harness == "cursor-cloud" {
-				diagnostic = "delegate_cloud_host_unavailable"
-				flags = [][]string{nil, {"--plan"}}
-			} else {
-				flags = [][]string{{"--wait", "--content"}, {"--wait", "--require-result-source", "native_result"}, {"--wait", "--min-result-bytes", "1"}}
-			}
-			for _, selector := range []string{`"harness":"` + harness + `","model":"fixture-model"`, `"pool":"cloud"`} {
-				sender.selectRequest(t, "{"+selector+`,"host":"remote"}`)
-				for _, args := range flags {
-					code, out := sender.invoke("private task text", args...)
-					if code == 0 || !strings.Contains(out, diagnostic) {
-						t.Fatalf("%s %v: %d %s", selector, args, code, out)
-					}
+			// Both cloud harnesses return the cloud run's answer, so an SSH
+			// route forwards them; the remote host resolves the checkout.
+			for _, args := range [][]string{{"init", "--quiet", "-b", "fixture/main"}, {"remote", "add", "origin", "git@github.com:owner/project"}} {
+				if out, err := exec.Command("git", append([]string{"-C", sender.root}, args...)...).CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v %s", args, err, out)
 				}
 			}
-			prompts := string(mustRead(t, filepath.Join(sender.root, "received-prompts")))
-			if prompts == "" || strings.Contains(prompts, "private task text") {
-				t.Fatalf("unexpected forwarded prompts: %q", prompts)
-			}
-			for _, path := range []string{sender.journal, receiver.journal, receiver.count} {
-				if _, err := os.Stat(path); !os.IsNotExist(err) {
-					t.Fatalf("rejected route touched %s: %v", path, err)
-				}
-			}
-			if harness == "codex-cloud" {
-				for _, args := range [][]string{{"init", "--quiet", "-b", "fixture/main"}, {"remote", "add", "origin", "git@github.com:owner/project"}} {
-					if out, err := exec.Command("git", append([]string{"-C", sender.root}, args...)...).CombinedOutput(); err != nil {
-						t.Fatalf("git %v: %v %s", args, err, out)
-					}
-				}
-				code, out := sender.invoke("valid plan prompt", "--plan")
-				if code != 0 || !strings.Contains(out, `"harness":"codex-cloud"`) {
-					t.Fatalf("allowed pool plan: %d %s", code, out)
-				}
+			sender.selectRequest(t, `{"pool":"cloud","host":"remote"}`)
+			code, out := sender.invoke("valid plan prompt", "--plan")
+			if code != 0 || !strings.Contains(out, `"harness":"`+harness+`"`) {
+				t.Fatalf("allowed pool plan: %d %s", code, out)
 			}
 			if staged, err := filepath.Glob(filepath.Join(sender.root, "agentctl-delegate.*")); err != nil || len(staged) != 0 {
 				t.Fatalf("staged requests remain: %v, %v", staged, err)
 			}
 
+		})
+	}
+}
+
+func TestRemoteInlineRequestStagedAcrossPlanLaunchAndReplay(t *testing.T) {
+	f := newRemoteFixture(t)
+	const body = `{"schema_version":1,"request_key":"inline ' $(false) key","selector":{"pool":"implement","host":"remote"}}`
+	args := []string{"delegate", "--cwd", f.root, "--request-json", body, "--prompt-stdin"}
+	code, out := f.command("private task", append(args, "--plan")...)
+	if code != 0 || !strings.Contains(out, `"request_staged":true`) || string(mustRead(t, f.stagedRequest(t))) != body {
+		t.Fatalf("plan %d %s", code, out)
+	}
+	code, out = f.command("private task", args...)
+	if code != 0 {
+		t.Fatal(out)
+	}
+	id := remoteLocalID(t, out)
+	code, out = f.command("private task", args...)
+	if code != 0 || remoteLocalID(t, out) != id || !strings.Contains(out, `"reused":true`) {
+		t.Fatalf("replay %d %s", code, out)
+	}
+	argv := string(mustRead(t, filepath.Join(f.root, "ssh-argv")))
+	if strings.Contains(argv, "request-json") || strings.Contains(argv, "request_key") || strings.Contains(argv, "$(false)") || strings.Contains(argv, "private task") || !strings.Contains(argv, "--ssh-check-route") || !strings.Contains(argv, "--request-file") {
+		t.Fatalf("unexpected SSH commands: %s", argv)
+	}
+	staged, err := filepath.Glob(filepath.Join(f.root, "agentctl-delegate.*", "request.json"))
+	if err != nil || len(staged) != 3 {
+		t.Fatalf("staged requests: %v %v", staged, err)
+	}
+	for _, path := range staged {
+		if string(mustRead(t, path)) != body {
+			t.Fatalf("request changed: %s", path)
+		}
+	}
+}
+
+func TestRemoteCodexPlanReplaysReportedHandoffOffline(t *testing.T) {
+	for _, contract := range []string{"default", "none", ""} {
+		t.Run("contract-"+contract, func(t *testing.T) {
+			f := newRemoteFixture(t)
+			f.selectRequest(t, `{"host":"remote","harness":"codex-cloud","model":"remote-only-model"}`)
+			var doc struct{ Result map[string]any }
+			if err := json.Unmarshal(mustRead(t, filepath.Join(f.root, "receipt")), &doc); err != nil {
+				t.Fatal(err)
+			}
+			doc.Result["resolved"].(map[string]any)["harness"] = "codex-cloud"
+			if contract != "" {
+				doc.Result["handoff_contract"] = contract
+			}
+			f.writeJSON(t, "receipt", doc.Result)
+			if code, out := f.invoke("task"); code != 0 {
+				t.Fatal(out)
+			}
+			t.Setenv("AGENTCTL_SSH", filepath.Join(f.root, "missing-ssh"))
+			code, plan := f.invoke("task", "--plan")
+			if code != 0 || !strings.Contains(plan, `"reused":true`) || strings.Contains(plan, "handoff_footer") != (contract == "default") || strings.Contains(plan, "handoff_contract") != (contract != "") {
+				t.Fatalf("replay %d %s", code, plan)
+			}
+			if contract != "" && (!strings.Contains(plan, `"handoff_contract":"`+contract+`"`) || !strings.Contains(plan, codexCloudCollection)) {
+				t.Fatalf("missing reported contract: %s", plan)
+			}
 		})
 	}
 }

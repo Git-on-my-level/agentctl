@@ -135,6 +135,9 @@ type processRecord struct {
 	outputTruncated        bool
 	page                   *parsedPage
 	wholeStdout            bool
+	stderrAuthRequired     bool
+	// terminal marks a PTY launch whose driver owns the outcome.
+	terminal bool
 
 	sawOpenCode               bool
 	opencodeText              strings.Builder
@@ -229,6 +232,13 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 	}
 	if stderr {
 		p.mu.Lock()
+		// A hook warning can precede Grok's actual failure. Prefer the first
+		// classified line, retaining only the original hash if none match.
+		if p.ref.Adapter == "grok" && p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "unclassified" {
+			if d := diagnostic.FromStderrLine(line, "grok"); d != nil && d.Code != "unclassified" {
+				p.stderrDiagnostic = d
+			}
+		}
 		if p.stderrDiagnostic == nil {
 			harness := firstNonEmpty(p.ref.Adapter, strings.TrimSuffix(p.parser.Name(), "-json"))
 			p.stderrDiagnostic = diagnostic.FromStderrLine(line, harness)
@@ -236,6 +246,15 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 				if parsed := zcodeStderrFailure(string(line)); parsed != nil && parsed.Category == "capacity" {
 					p.stderrDiagnostic.Code = "provider_capacity"
 				}
+			}
+		}
+		if !p.stderrAuthRequired {
+			prefix := line
+			if len(prefix) > 4096 {
+				prefix = prefix[:4096]
+			}
+			if diagnostic.AuthenticationRequired(string(prefix)) {
+				p.stderrAuthRequired = true
 			}
 		}
 		if p.parser != nil && p.parser.Name() == "zcode-json" {
@@ -399,7 +418,7 @@ func (p *processRecord) ingestObservation(obs parsedObservation) {
 
 func nativePolicyFamily(name string) bool {
 	switch name {
-	case "antigravity", "codex", "codex-cloud", "cursor", "claude-code", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
+	case "antigravity", "codex", "codex-cloud", "claude-cloud", "cursor-cloud", "cursor", "claude-code", "grok", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
 		return true
 	default:
 		return false
@@ -808,7 +827,41 @@ func (p *processRecord) finish(err error) {
 	}
 	// One-shot adapters may print a JSON answer before a later process failure. The
 	// owned process exit is authoritative for this one-shot command.
-	if p.parser != nil && (p.parser.Name() == antigravityFormat || p.parser.Name() == "openclaw-json" || p.parser.Name() == "hermes-stream-json" || p.parser.Name() == "zcode-json" || p.parser.Name() == "cloud-receipt") && p.result != nil {
+	if p.terminal {
+		// The PTY handshake decided the outcome; agentctl hung up the
+		// terminal, so a signal exit status is expected and not a failure.
+		if p.result == nil {
+			p.result = &Result{Success: false, State: StateFailed, Error: "terminal launcher exited without a receipt", SessionRef: p.ref, Data: map[string]any{"diagnostic_code": "cloud_receipt_missing"}}
+		}
+		p.result.ExitCode = p.exitCode
+		if p.cancelled && !p.result.Success && p.result.State != StateCancelled {
+			p.result.State = StateCancelled
+			p.result.Error = "native process cancelled"
+		}
+	} else if p.parser != nil && p.parser.Name() == "grok-json" && p.result != nil {
+		// A structured failure keeps its classified cause; a success frame
+		// followed by a nonzero exit is not an answer.
+		p.result.ExitCode = p.exitCode
+		if p.cancelled || (p.exitCode != nil && *p.exitCode != 0) {
+			failedCause := ""
+			if !p.result.Success && p.result.State == StateFailed {
+				failedCause = p.result.Error
+			}
+			p.result.Success = false
+			p.result.Content = ""
+			p.result.Summary = ""
+			p.result.ContentType = ""
+			p.result.ContentTruncated = false
+			delete(p.result.Data, "result_content_source")
+			if p.cancelled {
+				p.result.State = StateCancelled
+				p.result.Error = "native process cancelled"
+			} else {
+				p.result.State = StateFailed
+				p.result.Error = firstNonEmpty(failedCause, p.stderrDiagnostic.Message(), p.result.Error, "native agent exited unsuccessfully")
+			}
+		}
+	} else if p.parser != nil && (p.parser.Name() == antigravityFormat || p.parser.Name() == "openclaw-json" || p.parser.Name() == "hermes-stream-json" || p.parser.Name() == "zcode-json" || p.parser.Name() == "cloud-receipt" || p.parser.Name() == claudeCloudReceiptParserName || p.parser.Name() == cursorCloudReceiptParserName) && p.result != nil {
 		p.result.ExitCode = p.exitCode
 		if p.cancelled || (p.exitCode != nil && *p.exitCode != 0) {
 			p.result.Success = false
@@ -946,6 +999,7 @@ func (p *processRecord) finish(err error) {
 			}
 		}
 	}
+	p.applyCloudAuthLocked()
 	if p.result.State == StateFailed && p.stderrDiagnostic != nil {
 		if p.result.Data == nil {
 			p.result.Data = map[string]any{}
@@ -1029,6 +1083,30 @@ type nativeConfig struct {
 	// launch closed. The returned release runs exactly once: after the child is
 	// reaped, or at once when the launch fails to start.
 	PrepareLaunch func(cwd string, argv, env []string) (release func(), extraEnv []string, err error)
+	// Terminal reports an invocation that needs a pseudo-terminal: the child
+	// gets the PTY slave as stdin, stdout, stderr and controlling terminal,
+	// and TerminalDriver reads and answers the master until it returns the
+	// launch's terminal observation. agentctl then closes the PTY and the
+	// child's exit status no longer decides the outcome.
+	Terminal       func(argv []string) bool
+	TerminalDriver func(ctx context.Context, terminal io.ReadWriter, argv []string) parsedObservation
+}
+
+// cloudSubmissionParser reads a finite cloud CLI's whole stdout and returns
+// its receipt observation, published when the process exits.
+type cloudSubmissionParser interface {
+	outputParser
+	parseSubmission(r io.Reader, limit int) parsedObservation
+}
+
+// cloudLiveSessionParser is a cloud submission parser that can name the
+// remote session while the CLI still runs.
+type cloudLiveSessionParser interface {
+	parseSubmissionLive(r io.Reader, limit int, announce func(id string)) parsedObservation
+}
+
+func (p cloudReceiptParser) parseSubmission(r io.Reader, limit int) parsedObservation {
+	return p.parseStream(readCloudStream(r, limit))
 }
 
 // NativeAdapter implements the common process/session behavior. Constructors
@@ -1116,6 +1194,12 @@ func (a *NativeAdapter) Probe(ctx context.Context, req ProbeRequest) (ProbeResul
 		defer cancel()
 		cmd := exec.CommandContext(probeCtx, probeArgs[0], probeArgs[1:]...)
 		cmd.Env = WithoutCallerDeclaration(os.Environ())
+		// A launcher shim can fork a helper that inherits stdout; killing only
+		// the direct child would leave Run waiting on that pipe past the probe
+		// deadline. Kill the whole group, and stop waiting on output shortly after.
+		prepareProcess(cmd)
+		cmd.Cancel = func() error { return killProcess(cmd) }
+		cmd.WaitDelay = 250 * time.Millisecond
 		var out bytes.Buffer
 		// os/exec serializes capture when both streams share the same writer.
 		// Separate wrappers around out would race on the buffer and its limit.
@@ -1123,6 +1207,11 @@ func (a *NativeAdapter) Probe(ctx context.Context, req ProbeRequest) (ProbeResul
 		cmd.Stderr = cmd.Stdout
 		probeStarted := time.Now()
 		cmdErr := cmd.Run()
+		// WaitDelay reports a clean exit whose output pipe a forked helper still
+		// holds as ErrWaitDelay; the version was already printed, so keep it.
+		if errors.Is(cmdErr, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+			cmdErr = nil
+		}
 		if cmdErr != nil {
 			if probeCtx.Err() != nil {
 				// A caller deadline (e.g. run --timeout) is reported as the caller's, not as the probe budget.
@@ -1398,18 +1487,48 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		}
 	}
 	prepareProcess(cmd)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return LaunchResult{}, dependencyError("cannot capture native stdout", err)
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return LaunchResult{}, dependencyError("cannot capture native stderr", err)
+	var stdout, stderr io.ReadCloser
+	var terminal, terminalSlave *os.File
+	if a.config.Terminal != nil && a.config.TerminalDriver != nil && a.config.Terminal(argv) {
+		if live != nil || cmd.Stdin != nil {
+			return LaunchResult{}, invalidRequest("a terminal launch takes its prompt in argv")
+		}
+		var err error
+		if terminal, terminalSlave, err = startTerminal(cmd); err != nil {
+			var adapterErr *AdapterError
+			if errors.As(err, &adapterErr) {
+				return LaunchResult{}, err
+			}
+			return LaunchResult{}, dependencyError("cannot allocate a pseudo-terminal", err)
+		}
+		if _, set := environmentLookup(cmd.Env, "TERM"); !set {
+			cmd.Env = append(cmd.Env, "TERM=xterm-256color")
+		}
+		// Until the driver owns the terminal, a failed launch closes it.
+		defer func() {
+			if terminalSlave != nil {
+				terminalSlave.Close()
+			}
+			if terminal != nil {
+				terminal.Close()
+			}
+		}()
+	} else {
+		var err error
+		stdout, err = cmd.StdoutPipe()
+		if err != nil {
+			return LaunchResult{}, dependencyError("cannot capture native stdout", err)
+		}
+		stderr, err = cmd.StderrPipe()
+		if err != nil {
+			return LaunchResult{}, dependencyError("cannot capture native stderr", err)
+		}
 	}
 	release := func() {}
 	if a.config.PrepareLaunch != nil {
 		dir := cmd.Dir
 		if dir == "" {
+			var err error
 			if dir, err = os.Getwd(); err != nil {
 				return LaunchResult{}, dependencyError("cannot resolve the launch working directory", err)
 			}
@@ -1430,6 +1549,7 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 			return LaunchResult{}, nativeContextError(runCtx, "native process launch")
 		}
 	}
+	var err error
 	var codexHome string
 	var codexRolloutRequired bool
 	var rolloutCheckpoint codexRolloutCheckpoint
@@ -1490,6 +1610,11 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		}
 	}
 	started = true
+	if terminalSlave != nil {
+		// The child holds its own copy; the master sees EOF once it exits.
+		terminalSlave.Close()
+		terminalSlave = nil
+	}
 	ref := SourceRef{Adapter: a.Name(), Kind: a.config.LaunchKind, OpaqueID: strconv.Itoa(cmd.Process.Pid), PID: cmd.Process.Pid}
 	parser := a.config.Parser
 	switch parser.(type) {
@@ -1538,13 +1663,20 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		go a.watchActivity(record, activity, a.Name(), activityPollInterval, activityEmitInterval)
 		activity = nil
 	}
-	record.pipes.Add(2)
-	if acp != nil {
-		go acp.serve(record, stdout)
+	if terminal != nil {
+		record.terminal = true
+		record.pipes.Add(1)
+		go a.driveTerminal(runCtx, record, terminal)
+		terminal = nil
 	} else {
-		go a.readPipe(record, stdout, false)
+		record.pipes.Add(2)
+		if acp != nil {
+			go acp.serve(record, stdout)
+		} else {
+			go a.readPipe(record, stdout, false)
+		}
+		go a.readPipe(record, stderr, true)
 	}
-	go a.readPipe(record, stderr, true)
 	if live != nil {
 		// Readers are already draining stdout, so a large prompt cannot wedge
 		// against a child that is writing while it reads.
@@ -1651,6 +1783,34 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 		if limit <= 0 {
 			limit = defaultOutputLimit
 		}
+		if parser, cloud := record.parser.(cloudSubmissionParser); cloud {
+			// Defer publishing the cloud outcome until the CLI has exited.
+			var obs parsedObservation
+			if live, ok := parser.(cloudLiveSessionParser); ok {
+				// A long cloud run names its remote session before it ends.
+				obs = live.parseSubmissionLive(r, limit, func(id string) {
+					record.mu.Lock()
+					defer record.mu.Unlock()
+					if !record.sessionKnown {
+						record.ref.OpaqueID = id
+						record.binding = record.ref.Binding()
+						record.sessionKnown = true
+					}
+				})
+			} else {
+				obs = parser.parseSubmission(r, limit)
+			}
+			record.mu.Lock()
+			if id, _ := obs.Data["session_id"].(string); id != "" {
+				// The cloud thread is the native session a follow-up turn resumes.
+				record.ref.OpaqueID = id
+				record.binding = record.ref.Binding()
+				record.sessionKnown = true
+			}
+			record.cloudSubmission = record.resultFromObservation(obs)
+			record.mu.Unlock()
+			return
+		}
 		document, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 		if err != nil {
 			record.addParseWarning(diagnosticRecordTooLarge)
@@ -1660,14 +1820,7 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 			record.addParseWarning(diagnosticStreamLimitExceeded)
 			return
 		}
-		if parser, cloud := record.parser.(cloudReceiptParser); cloud {
-			// Defer publishing the submission outcome until the CLI has exited.
-			record.mu.Lock()
-			record.cloudSubmission = record.resultFromObservation(parser.Parse(document, false))
-			record.mu.Unlock()
-		} else {
-			record.ingest(document, false)
-		}
+		record.ingest(document, false)
 		return
 	}
 	scanner := bufio.NewScanner(r)
@@ -1678,6 +1831,50 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 	if err := scanner.Err(); err != nil {
 		record.addParseWarning(diagnosticRecordTooLarge)
 	}
+}
+
+// driveTerminal runs the adapter's PTY handshake, records its receipt as the
+// launch outcome, and closes the PTY. A launcher that does not exit after the
+// hang-up is terminated, then killed; the remote session is unaffected.
+func (a *NativeAdapter) driveTerminal(ctx context.Context, record *processRecord, terminal *os.File) {
+	obs := a.config.TerminalDriver(ctx, terminal, record.launch.Argv)
+	record.mu.Lock()
+	if id, _ := obs.Data["session_id"].(string); id != "" {
+		record.ref.OpaqueID = id
+		record.binding = record.ref.Binding()
+		record.sessionKnown = true
+	}
+	record.cloudSubmission = record.resultFromObservation(obs)
+	cmd := record.cmd
+	record.mu.Unlock()
+	terminal.Close()
+	record.pipes.Done()
+	go func() {
+		grace := time.NewTimer(claudeCloudHangupGrace)
+		defer grace.Stop()
+		select {
+		case <-record.done:
+			return
+		case <-grace.C:
+		}
+		_ = terminateProcess(cmd)
+		kill := time.NewTimer(5 * time.Second)
+		defer kill.Stop()
+		select {
+		case <-record.done:
+		case <-kill.C:
+			_ = killProcess(cmd)
+		}
+	}()
+}
+
+func environmentLookup(env []string, key string) (string, bool) {
+	for i := len(env) - 1; i >= 0; i-- {
+		if name, value, ok := strings.Cut(env[i], "="); ok && name == key {
+			return value, true
+		}
+	}
+	return "", false
 }
 
 func (a *NativeAdapter) recordFor(ref SourceRef) *processRecord {

@@ -73,14 +73,41 @@ func TestExhaustedAccountNeverBeatsOneWithRoom(t *testing.T) {
 	}
 }
 
-// A window the candidate does not rank by still marks the account exhausted.
-func TestExhaustionCountsWindowsOutsideTheRankingList(t *testing.T) {
-	soon, late := testNow.Add(time.Hour), testNow.Add(150*time.Hour)
-	full := Account{ID: "a", Windows: []Window{{Name: "5h", UsedRatio: 0.1, ResetsAt: &soon}, {Name: "weekly", UsedRatio: 1.0, ResetsAt: &late}}}
-	room := Account{ID: "b", Windows: []Window{{Name: "5h", UsedRatio: 0.5, ResetsAt: &late}}}
-	choice := Select(input(factsWith(full, room), Candidate{Account: "a", Windows: []string{"5h"}, Exempt: true, Threshold: 0.95}, Candidate{Account: "b", Windows: []string{"5h"}, Threshold: 0.95}))
-	if choice.Index != 1 {
-		t.Fatalf("choice=%+v", choice)
+func TestCandidateWindowsScopeCapacity(t *testing.T) {
+	soon, later, last := testNow.Add(time.Hour), testNow.Add(2*time.Hour), testNow.Add(3*time.Hour)
+	for _, policy := range []Policy{ModeDrainBeforeReset, ModeSoonestReset} {
+		for _, tc := range []struct {
+			name               string
+			windows            []string
+			cursor, thirdParty float64
+			wantWindow         string
+			eligible           bool
+		}{
+			{"unrelated full", []string{"cursor"}, .17, 1, "cursor", true},
+			{"selected full", []string{"cursor"}, 1, .17, "cursor", false},
+			{"empty", []string{}, .17, 1, "third-party", false},
+			{"unset", nil, .17, 1, "third-party", false},
+		} {
+			t.Run(string(policy)+"/"+tc.name, func(t *testing.T) {
+				facts := factsWith(
+					Account{ID: "cursor-2", Windows: []Window{{Name: "cursor", UsedRatio: .02, ResetsAt: &later}}},
+					Account{ID: "cursor-1", Windows: []Window{
+						{Name: "cursor", UsedRatio: tc.cursor, ResetsAt: &soon},
+						{Name: "third-party", UsedRatio: tc.thirdParty, ResetsAt: &last},
+					}},
+				)
+				in := drainInput(facts,
+					Candidate{Account: "cursor-2", Windows: []string{"cursor"}, Threshold: .95},
+					Candidate{Account: "cursor-1", Windows: tc.windows, Threshold: .95})
+				in.Policy = policy
+				choice := Select(in)
+				got := choice.Evaluations[1]
+				if got.Eligible != tc.eligible || got.Exhausted == tc.eligible || got.Window != tc.wantWindow ||
+					(choice.Index == 1) != tc.eligible || choice.Mode != string(policy) {
+					t.Fatalf("choice=%+v", choice)
+				}
+			})
+		}
 	}
 }
 

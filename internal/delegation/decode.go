@@ -20,7 +20,7 @@ const (
 var allowedKeys = map[string]map[string]struct{}{
 	"$":                   {"schema_version": {}, "request_key": {}, "selector": {}},
 	"$.selector":          {"harness": {}, "family": {}, "version": {}, "model": {}, "host": {}, "pool": {}, "settings": {}},
-	"$.selector.settings": {"speed": {}, "effort": {}, "access": {}, "auto_compact_window": {}, "environment": {}, "branch": {}},
+	"$.selector.settings": {"speed": {}, "effort": {}, "access": {}, "auto_compact_window": {}, "environment": {}, "branch": {}, "repo": {}, "handoff_contract": {}},
 }
 
 // DecodeRequest accepts exactly one bounded UTF-8 JSON object. Unknown,
@@ -197,6 +197,7 @@ var delegateFlagFields = map[string]struct{ flag, value string }{
 	"prompt_file":           {"--prompt-file", "<path>"},
 	"prompt_stdin":          {"--prompt-stdin", ""},
 	"request_file":          {"--request-file", "<path>"},
+	"request_json":          {"--request-json", "<json>"},
 	"anx_card":              {"--anx-card", "card:<slug>"},
 	"require_result_source": {"--require-result-source", "<source>"},
 	"min_result_bytes":      {"--min-result-bytes", "<n>"},
@@ -208,17 +209,13 @@ var delegateFlagFields = map[string]struct{ flag, value string }{
 // rejected; the error carries the exact documented location or flag instead of
 // only "unknown field".
 func misplacedFieldRepair(path, name string) (fieldRepair, bool) {
-	settingsFields := map[string]bool{"speed": true, "effort": true, "access": true, "auto_compact_window": true, "environment": true, "branch": true}
+	_, settingsField := allowedKeys["$.selector.settings"][name]
 	switch {
 	case path == "$" && name == "settings":
 		return fieldRepair{suggestion: "settings belongs under selector: move it to $.selector.settings", target: "$.selector.settings",
 			example: &Request{SchemaVersion: 1, RequestKey: "<unique-request-key>",
 				Selector: Selector{Model: "<configured-model>", Settings: &Settings{Access: "coding"}}}}, true
-	case path == "$" && settingsFields[name]:
-		return fieldRepair{suggestion: name + " belongs under selector.settings: move it to $.selector.settings." + name, target: "$.selector.settings." + name,
-			example: &Request{SchemaVersion: 1, RequestKey: "<unique-request-key>",
-				Selector: Selector{Model: "<configured-model>", Settings: &Settings{Access: "coding"}}}}, true
-	case path == "$.selector" && settingsFields[name]:
+	case (path == "$" || path == "$.selector") && settingsField:
 		return fieldRepair{suggestion: name + " belongs under selector.settings: move it to $.selector.settings." + name, target: "$.selector.settings." + name,
 			example: &Request{SchemaVersion: 1, RequestKey: "<unique-request-key>",
 				Selector: Selector{Model: "<configured-model>", Settings: &Settings{Access: "coding"}}}}, true
@@ -274,6 +271,11 @@ func validateRequest(req Request) error {
 		default:
 			return requestError("invalid_access", "settings.access must be coding or read_only", "$.selector.settings.access", "$.selector.settings")
 		}
+		switch req.Selector.Settings.HandoffContract {
+		case "", HandoffContractDefault, HandoffContractNone:
+		default:
+			return requestError("invalid_handoff_contract", "settings.handoff_contract must be default or none", "$.selector.settings.handoff_contract", "$.selector.settings")
+		}
 	}
 	return nil
 }
@@ -283,6 +285,9 @@ func validateRequest(req Request) error {
 func validatePoolSelector(sel Selector) error {
 	for _, field := range []struct{ name, value string }{{"harness", sel.Harness}, {"family", sel.Family}, {"version", sel.Version}, {"model", sel.Model}} {
 		if strings.TrimSpace(field.value) != "" {
+			if field.name == "model" {
+				return requestError("pool_conflict", "selector.pool chooses the model. Omit selector.model or choose a pool configured for the desired model and name only that pool", "$.selector.model", "$.selector")
+			}
 			return requestError("pool_conflict", "pool cannot be combined with "+field.name, "$.selector."+field.name, "$.selector")
 		}
 	}

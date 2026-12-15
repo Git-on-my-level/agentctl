@@ -56,7 +56,7 @@ func (a *app) capabilitiesCommand(ctx context.Context, renderer output.Renderer,
 	if probe && (name != "generic" && name != "generic-process" || executable != "") {
 		observation, err := value.Probe(ctx, adapter.ProbeRequest{Executable: executable, Profile: c.profile, Fresh: true})
 		if err != nil {
-			return mapAdapterError("adapter probe failed", err).WithDetail("adapter", name).WithDetail("known_adapters", []string{"antigravity", "codex", "cursor", "claude", "omp", "openclaw", "opencode", "hermes", "zcode", "devin", "devin-cloud", "codex-cloud", "generic-process", "multica"})
+			return mapAdapterError("adapter probe failed", err).WithDetail("adapter", name).WithDetail("known_adapters", []string{"antigravity", "codex", "cursor", "claude", "grok", "omp", "openclaw", "opencode", "hermes", "zcode", "devin", "devin-cloud", "codex-cloud", "claude-cloud", "cursor-cloud", "generic-process", "multica"})
 		}
 		result["probe"] = observation
 		lines = append(lines, output.Line{Lead: "probe", Fields: []output.Field{{Name: "adapter", Value: manifest.Adapter}, {Name: "version", Value: observation.AdapterVersion}, {Name: "capabilities", Value: len(observation.Capabilities)}}})
@@ -129,12 +129,18 @@ func (a *app) adapterForIntrospection(name string, c common) (adapter.Adapter, *
 		return adapter.NewHermes(), nil
 	case "opencode":
 		return adapter.NewOpenCode(), nil
+	case "grok":
+		return adapter.NewGrok(), nil
 	case "zcode":
 		return adapter.NewZCode(), nil
 	case "devin":
 		return adapter.NewDevin(), nil
 	case "codex-cloud":
 		return adapter.NewCodexCloud(), nil
+	case "claude-cloud":
+		return adapter.NewClaudeCloud(), nil
+	case "cursor-cloud":
+		return adapter.NewCursorCloud(), nil
 	case "devin-cloud":
 		return adapter.NewDevinCloud(), nil
 	case "multica":
@@ -152,7 +158,7 @@ func (a *app) adapterForIntrospection(name string, c common) (adapter.Adapter, *
 		m := profile.Multica
 		return adapter.NewMultica(adapter.MulticaConfig{Binary: m.Executable, Profile: m.Profile, Endpoint: m.ServerURL, Workspace: m.WorkspaceID}), nil
 	default:
-		return nil, output.NewError(output.CodeUsage, "unknown adapter", false).WithDetail("adapter", name).WithDetail("known_adapters", []string{"antigravity", "codex", "cursor", "claude", "omp", "openclaw", "opencode", "hermes", "zcode", "devin", "devin-cloud", "codex-cloud", "generic-process", "multica"})
+		return nil, output.NewError(output.CodeUsage, "unknown adapter", false).WithDetail("adapter", name).WithDetail("known_adapters", []string{"antigravity", "codex", "cursor", "claude", "grok", "omp", "openclaw", "opencode", "hermes", "zcode", "devin", "devin-cloud", "codex-cloud", "claude-cloud", "cursor-cloud", "generic-process", "multica"})
 	}
 }
 
@@ -162,6 +168,7 @@ func schemaCatalog() []map[string]any {
 		{"name": "anx-requeue-result", "version": 1, "file": "schemas/anx-requeue-result.schema.json"},
 		{"name": "adapter-manifest", "version": 1, "file": "schemas/adapter-manifest.schema.json"},
 		{"name": "await-any-result", "version": 1, "file": "schemas/await-any-result.schema.json"},
+		{"name": "await-watch-remote-result", "version": 1, "file": "schemas/await-watch-remote-result.schema.json"},
 		{"name": "callback-envelope", "version": 1, "file": "schemas/callback-envelope.schema.json"},
 		{"name": "config-bundle", "version": 1, "file": "schemas/config-bundle.schema.json"},
 		{"name": "context-result", "version": 1, "file": "schemas/context-result.schema.json"},
@@ -170,6 +177,7 @@ func schemaCatalog() []map[string]any {
 		{"name": "admission-result", "version": 1, "file": "schemas/admission-result.schema.json"},
 		{"name": "continue-result", "version": 1, "file": "schemas/continue-result.schema.json"},
 		{"name": "data-cleanup-plan", "version": 1, "file": "schemas/data-cleanup-plan.schema.json"},
+		{"name": "data-compact-result", "version": 1, "file": "schemas/data-compact-result.schema.json"},
 		{"name": "journal-policy", "version": 1, "file": "schemas/journal-policy.schema.json"},
 		{"name": "data-inventory", "version": 1, "file": "schemas/data-inventory.schema.json"},
 		{"name": "delegate-request", "version": 1, "file": "schemas/delegate-request.schema.json"},
@@ -185,6 +193,7 @@ func schemaCatalog() []map[string]any {
 		{"name": "reconcile-plan", "version": 1, "file": "schemas/reconcile-plan.schema.json"},
 		{"name": "launch-recipe-report", "version": 1, "file": "schemas/launch-recipe-report.schema.json"},
 		{"name": "live-catalog-report", "version": 1, "file": "schemas/live-catalog-report.schema.json"},
+		{"name": "cloud-auth-report", "version": 1, "file": "schemas/cloud-auth-report.schema.json"},
 		{"name": "inbox-result", "version": 1, "file": "schemas/inbox-result.schema.json"},
 		{"name": "knowledge-source", "version": 1, "file": "schemas/knowledge-source.schema.json"},
 		{"name": "outcome", "version": 1, "file": "schemas/outcome.schema.json"},

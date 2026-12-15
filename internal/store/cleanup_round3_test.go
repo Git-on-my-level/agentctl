@@ -241,7 +241,7 @@ func TestMaintenanceFastPathExpiresWithSubscriptionProtection(t *testing.T) {
 	if _, _, err := j.PutSubscription(ctx, sub); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := j.cleanupReader(ctx).snapshot(true)
+	snapshot, err := j.cleanupReader(ctx).snapshot()
 	if err != nil {
 		t.Fatal(err)
 	}

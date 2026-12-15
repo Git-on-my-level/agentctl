@@ -18,6 +18,7 @@ import (
 
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
+	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
@@ -28,6 +29,8 @@ import (
 // Tests that omit --journal must never contend with or mutate the operator's
 // live journal. Individual tests can still select a fixture with t.Setenv.
 func TestMain(m *testing.M) {
+	// Tests launch this binary as the cursor-cloud helper.
+	cursorcloud.MaybeRunHelper()
 	root, err := os.MkdirTemp("", "agentctl-cli-tests-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -2637,6 +2640,7 @@ func TestInlineHelpIgnoresFlagValuesNamedHelp(t *testing.T) {
 		t.Fatalf("--help as a --request-file value was treated as help topic %q", topic)
 	}
 	for _, argv := range [][]string{
+		{"delegate", "--request-json", "--help", "--prompt-stdin"},
 		{"context", "--bundle", "bundle", "--query", "--help"},
 		{"knowledge", "compile", "--source", "--help"},
 		{"context", "-query", "--help"},
@@ -2652,7 +2656,7 @@ func TestInlineHelpIgnoresFlagValuesNamedHelp(t *testing.T) {
 }
 
 func TestHelpRequestAndSelectorMapToDelegate(t *testing.T) {
-	for _, topic := range []string{"request", "selector", "request file"} {
+	for _, topic := range []string{"request", "selector", "request file", "request-json"} {
 		t.Run(topic, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			a := testApp(&stdout, &stderr)
