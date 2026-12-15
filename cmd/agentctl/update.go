@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Git-on-my-level/agentctl/internal/config"
@@ -108,7 +109,9 @@ func (a *app) installSelf(ctx context.Context, args []string) int {
 		_, _ = fmt.Fprintf(a.stderr, "error: resolve executable: %v\n", err)
 		return 2
 	}
-	tmpDir, err := os.MkdirTemp("", ".agentctl-self-install.*")
+	// Stage alongside the already-executable candidate binary rather than
+	// os.TempDir(), so self-updates keep working when /tmp is mounted noexec.
+	tmpDir, err := os.MkdirTemp(filepath.Dir(selfPath), ".agentctl-self-install.*")
 	if err != nil {
 		_, _ = fmt.Fprintln(a.stderr, "AGENTCTL_INSTALL_STAGE=validation")
 		_, _ = fmt.Fprintf(a.stderr, "error: prepare embedded installer: %v\n", err)
@@ -136,6 +139,14 @@ func (a *app) installSelf(ctx context.Context, args []string) int {
 	cmd.Env = append(os.Environ(), "AGENTCTL_UPDATE_MODE=off")
 	cmd.Stdout = a.stdout
 	cmd.Stderr = a.stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	}
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {

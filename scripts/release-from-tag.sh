@@ -43,7 +43,17 @@ case "$TAG" in
 esac
 
 [ "$(uname -s)" = Darwin ] || die 'signed multi-platform releases must be built on macOS'
-git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null || die "tag does not exist locally: $TAG (fetch or create it first)"
+local_commit=$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$TAG^{commit}") || die "tag does not exist locally: $TAG (fetch or create it first)"
+
+if [ "$DRY_RUN" -eq 0 ]; then
+  remote_lines=$(git -C "$ROOT" ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+  remote_commit=$(printf '%s\n' "$remote_lines" | awk -v ref="refs/tags/$TAG^{}" '$2 == ref {print $1; found=1} END {if (!found) exit 1}' || true)
+  if [ -z "$remote_commit" ]; then
+    remote_commit=$(printf '%s\n' "$remote_lines" | awk -v ref="refs/tags/$TAG" '$2 == ref {print $1; exit}')
+  fi
+  [ -n "$remote_commit" ] || die "tag does not exist on origin: $TAG"
+  [ "$remote_commit" = "$local_commit" ] || die "local tag $TAG ($local_commit) does not match origin ($remote_commit)"
+fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/agentctl-release-${TAG}.XXXXXX")
 cleanup() {
@@ -56,7 +66,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$work/src" "$work/dist"
-git -C "$ROOT" archive "$TAG" | tar -x -C "$work/src"
+git -C "$ROOT" archive "$local_commit" | tar -x -C "$work/src"
 
 if [ -z "${GOTOOLCHAIN:-}" ] && [ -f "$work/src/go.mod" ]; then
   go_mod_ver=$(awk '/^go / {print "go"$2; exit}' "$work/src/go.mod")
@@ -65,8 +75,14 @@ if [ -z "${GOTOOLCHAIN:-}" ] && [ -f "$work/src/go.mod" ]; then
   fi
 fi
 
-make -C "$work/src" release VERSION="$TAG" DIST_DIR="$work/dist"
+# Always build the complete target set from packaging/release-targets.txt; ignore
+# any inherited TARGETS override so an incomplete release cannot be published.
+TARGETS='' make -C "$work/src" release VERSION="$TAG" DIST_DIR="$work/dist"
 make -C "$work/src" check-release-security DIST_DIR="$work/dist"
+
+for expected_target in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64; do
+  grep -Fq "  agentctl_${TAG}_${expected_target}.tar.gz" "$work/dist/SHA256SUMS" || die "release manifest is missing required target archive: $expected_target"
+done
 
 if [ "$DRY_RUN" -eq 1 ]; then
   printf 'dry-run verified release %s in %s\n' "$TAG" "$work/dist"

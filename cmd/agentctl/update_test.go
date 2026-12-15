@@ -424,6 +424,9 @@ func TestInstallSelfValidationAndEmbeddedInstaller(t *testing.T) {
 	if code := a.run(context.Background(), []string{"_install-self"}); code != 2 || !strings.Contains(stderr.String(), "AGENTCTL_INSTALL_STAGE=validation") {
 		t.Fatalf("missing args: code=%d stderr=%q", code, stderr.String())
 	}
+	if os.Geteuid() == 0 {
+		t.Skip("embedded install.sh refuses UID 0")
+	}
 
 	// Build the real binary and run its _install-self against an isolated HOME + prefix.
 	tmp := testutil.TempDir(t)
