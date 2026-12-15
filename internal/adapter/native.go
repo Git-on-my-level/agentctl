@@ -1760,6 +1760,8 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 		}
 		if len(document) > limit {
 			record.addParseWarning(diagnosticStreamLimitExceeded)
+			// Keep draining so the child can finish writing and exit.
+			_, _ = io.Copy(io.Discard, r)
 			return
 		}
 		if _, ok := record.parser.(grokParser); ok {

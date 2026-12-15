@@ -137,6 +137,20 @@ func fakeExitError(t *testing.T, code int) error {
 	return err
 }
 
+func TestGrokDrainsOversizedStdout(t *testing.T) {
+	a := NewGrok().(*NativeAdapter)
+	p := &processRecord{parser: a.config.Parser, wholeStdout: a.config.WholeStdout, ref: SourceRef{Adapter: "grok"}}
+	stdout := strings.NewReader(`{"type":"result","result":"` + strings.Repeat("x", defaultOutputLimit+(256<<10)) + `"}`)
+	p.pipes.Add(1)
+	a.readPipe(p, stdout, false)
+	if remaining := stdout.Len(); remaining != 0 {
+		t.Fatalf("left %d bytes unread on stdout", remaining)
+	}
+	if p.result != nil || !reflect.DeepEqual(p.parseWarnings, []string{diagnosticStreamLimitExceeded}) {
+		t.Fatalf("expected only a stream limit warning, got result=%t warnings=%v", p.result != nil, p.parseWarnings)
+	}
+}
+
 func TestGrok10112Stdout(t *testing.T) {
 	// Sanitized --output-format json --permission-mode plan response.
 	const document = `{
