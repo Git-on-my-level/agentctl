@@ -77,7 +77,7 @@ fi
 
 # Always build the complete target set from packaging/release-targets.txt; ignore
 # any inherited TARGETS override so an incomplete release cannot be published.
-TARGETS='' make -C "$work/src" release VERSION="$TAG" DIST_DIR="$work/dist"
+make -C "$work/src" release VERSION="$TAG" DIST_DIR="$work/dist" TARGETS=''
 make -C "$work/src" check-release-security DIST_DIR="$work/dist"
 
 for expected_target in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64; do

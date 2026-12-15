@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -236,6 +237,13 @@ func Apply(ctx context.Context, options ApplyOptions) (ApplyResult, error) {
 	// unauthenticated shell script from the release archive is ever executed.
 	command := exec.CommandContext(ctx, binary, "_install-self", "--prefix", prefix, "--name", filepath.Base(executable))
 	command.Env = replaceEnvironment(os.Environ(), "AGENTCTL_UPDATE_MODE", "off")
+	command.Cancel = func() error {
+		if command.Process == nil {
+			return nil
+		}
+		return command.Process.Signal(syscall.SIGTERM)
+	}
+	command.WaitDelay = 5 * time.Second
 	var output boundedBuffer
 	command.Stdout, command.Stderr = &output, &output
 	if err := command.Run(); err != nil {
