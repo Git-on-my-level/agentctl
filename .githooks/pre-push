@@ -12,6 +12,33 @@ done
 
 cd "$repo_root"
 
+# Skip the full local test suite when pushing only ref deletions or tags that
+# point to commits already reachable from origin/main (already gated by CI).
+zero_oid='0000000000000000000000000000000000000000'
+saw_ref=0
+needs_gate=0
+if [ ! -t 0 ]; then
+  while read -r local_ref local_oid _ _; do
+    [ -n "${local_ref:-}" ] || continue
+    saw_ref=1
+    if [ "$local_oid" = "$zero_oid" ]; then
+      continue
+    fi
+    case "$local_ref" in
+      refs/tags/*)
+        commit=$(git rev-parse -q --verify "${local_oid}^{commit}" 2>/dev/null || true)
+        if [ -n "$commit" ] && git rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1 && git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+          continue
+        fi
+        ;;
+    esac
+    needs_gate=1
+  done
+  if [ "$saw_ref" -eq 1 ] && [ "$needs_gate" -eq 0 ]; then
+    exit 0
+  fi
+fi
+
 # Select the Go distribution associated with the executable on PATH. A stale
 # inherited GOROOT can otherwise make an otherwise healthy toolchain fail with
 # a compile-version mismatch before any repository check runs.

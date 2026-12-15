@@ -25,13 +25,17 @@ import (
 
 func noopVerifySignature(_ context.Context, _, _ string) error { return nil }
 
+func fakeSelfInstallCandidate(body string) []byte {
+	return []byte("#!/bin/sh\nset -eu\nif [ \"${1:-}\" = _install-self ]; then\n  cp \"$0\" \"$3/bin/$5\"\n  chmod 700 \"$3/bin/$5\"\n  exit 0\nfi\n" + body)
+}
+
 func TestApplyUpdatesManagedInstallFromVerifiedArchive(t *testing.T) {
 	prefix := testutil.TempDir(t)
 	executable := filepath.Join(prefix, "bin", "agentctl-custom")
 	oldBinary := []byte("#!/bin/sh\nexit 0\n")
 	writeManagedInstall(t, prefix, executable, oldBinary)
 	archiveName := fmt.Sprintf("agentctl_v0.3.4_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
-	newBinary := []byte("#!/bin/sh\nprintf new\n")
+	newBinary := fakeSelfInstallCandidate("printf new\n")
 	archive := releaseArchive(t, strings.TrimSuffix(archiveName, ".tar.gz"), newBinary)
 	digest := sha256.Sum256(archive)
 
@@ -529,11 +533,11 @@ func TestApplyInstallsUnderLiveOwnersOnlyWithinJournalEpoch(t *testing.T) {
 		epoch     int
 		installed bool
 	}{
-		{"same epoch installs", "#!/bin/sh\necho '{\"journal_compat_epoch\":7}'\n", 7, true},
-		{"different epoch waits", "#!/bin/sh\necho '{\"journal_compat_epoch\":8}'\n", 7, false},
-		{"candidate without the probe waits", "#!/bin/sh\necho unknown subcommand >&2\nexit 2\n", 7, false},
-		{"unreadable answer waits", "#!/bin/sh\necho not-json\n", 7, false},
-		{"no local epoch waits", "#!/bin/sh\necho '{\"journal_compat_epoch\":0}'\n", 0, false},
+		{"same epoch installs", string(fakeSelfInstallCandidate("echo '{\"journal_compat_epoch\":7}'\n")), 7, true},
+		{"different epoch waits", string(fakeSelfInstallCandidate("echo '{\"journal_compat_epoch\":8}'\n")), 7, false},
+		{"candidate without the probe waits", string(fakeSelfInstallCandidate("echo unknown subcommand >&2\nexit 2\n")), 7, false},
+		{"unreadable answer waits", string(fakeSelfInstallCandidate("echo not-json\n")), 7, false},
+		{"no local epoch waits", string(fakeSelfInstallCandidate("echo '{\"journal_compat_epoch\":0}'\n")), 0, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			prefix := testutil.TempDir(t)
@@ -582,7 +586,7 @@ func TestApplyWaitingAcrossEpochsDoesNotDownloadAgain(t *testing.T) {
 	executable := filepath.Join(prefix, "bin", "agentctl")
 	writeManagedInstall(t, prefix, executable, []byte("#!/bin/sh\nexit 0\n"))
 	archiveName := fmt.Sprintf("agentctl_v0.3.4_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
-	archive := releaseArchive(t, strings.TrimSuffix(archiveName, ".tar.gz"), []byte("#!/bin/sh\necho '{\"journal_compat_epoch\":8}'\n"))
+	archive := releaseArchive(t, strings.TrimSuffix(archiveName, ".tar.gz"), fakeSelfInstallCandidate("echo '{\"journal_compat_epoch\":8}'\n"))
 	digest := sha256.Sum256(archive)
 	var downloads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -665,5 +669,71 @@ func TestApplyRejectsInvalidSignatureBeforeExecution(t *testing.T) {
 	state, stateErr := readState(statePath)
 	if stateErr != nil || state.Pending != nil || state.LastErrorCode != "signature_invalid" {
 		t.Fatalf("permanent signature failure left pending request: state=%+v err=%v", state, stateErr)
+	}
+}
+
+func TestApplyNeverExecutesArchiveInstallScript(t *testing.T) {
+	prefix := testutil.TempDir(t)
+	executable := filepath.Join(prefix, "bin", "agentctl")
+	oldBinary := []byte("#!/bin/sh\nexit 0\n")
+	writeManagedInstall(t, prefix, executable, oldBinary)
+	poisonMarker := filepath.Join(testutil.TempDir(t), "archive-installer-ran")
+	archiveName := fmt.Sprintf("agentctl_v0.3.4_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	newBinary := fakeSelfInstallCandidate("printf signed-self-install\n")
+	root := strings.TrimSuffix(archiveName, ".tar.gz")
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	poisonScript := []byte(fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 99\n", poisonMarker))
+	for name, content := range map[string][]byte{
+		root + "/agentctl":           newBinary,
+		root + "/scripts/install.sh": poisonScript,
+	} {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o700, Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archive := buf.Bytes()
+	digest := sha256.Sum256(archive)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		switch {
+		case request.URL.Path == "/latest":
+			_ = json.NewEncoder(w).Encode(map[string]string{"tag_name": "v0.3.4"})
+		case strings.HasSuffix(request.URL.Path, "/SHA256SUMS"):
+			fmt.Fprintf(w, "%s  %s\n", hex.EncodeToString(digest[:]), archiveName)
+		case strings.HasSuffix(request.URL.Path, "/"+archiveName):
+			_, _ = w.Write(archive)
+		default:
+			http.NotFound(w, request)
+		}
+	}))
+	defer server.Close()
+	statePath := filepath.Join(testutil.TempDir(t), "state", "update-state.json")
+	result, err := Apply(context.Background(), ApplyOptions{
+		Check:           Options{CurrentVersion: "v0.3.3", StatePath: statePath, Endpoint: server.URL + "/latest", Client: server.Client(), Getenv: func(string) string { return "" }, Force: true},
+		Executable:      executable,
+		ReleaseBaseURL:  server.URL,
+		Client:          server.Client(),
+		VerifySignature: noopVerifySignature,
+	})
+	if err != nil || !result.Updated {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if _, statErr := os.Stat(poisonMarker); !os.IsNotExist(statErr) {
+		t.Fatal("Apply executed unauthenticated scripts/install.sh from the archive")
+	}
+	if installed, _ := os.ReadFile(executable); !bytes.Equal(installed, newBinary) {
+		t.Fatalf("installed binary did not come from _install-self")
 	}
 }

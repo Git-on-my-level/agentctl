@@ -25,7 +25,7 @@ func TestPendingUpdateConvergesAfterOwnersDrain(t *testing.T) {
 	oldBinary := []byte("#!/bin/sh\nexit 0\n")
 	writeManagedInstall(t, prefix, executable, oldBinary)
 	archiveName := fmt.Sprintf("agentctl_v0.3.4_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
-	newBinary := []byte("#!/bin/sh\nprintf new\n")
+	newBinary := fakeSelfInstallCandidate("printf new\n")
 	archive := releaseArchive(t, strings.TrimSuffix(archiveName, ".tar.gz"), newBinary)
 	digest := sha256.Sum256(archive)
 	checks, downloads := 0, 0

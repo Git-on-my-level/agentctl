@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -415,4 +416,38 @@ func TestInvocationHandsOffPendingWithoutWaitingForInstall(t *testing.T) {
 	}
 	a.startUpdateWorker = func(common) error { t.Fatal("worker spawned without pending request"); return nil }
 	a.resumePendingUpdate(common{})
+}
+
+func TestInstallSelfValidationAndEmbeddedInstaller(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	if code := a.run(context.Background(), []string{"_install-self"}); code != 2 || !strings.Contains(stderr.String(), "AGENTCTL_INSTALL_STAGE=validation") {
+		t.Fatalf("missing args: code=%d stderr=%q", code, stderr.String())
+	}
+
+	// Build the real binary and run its _install-self against an isolated HOME + prefix.
+	tmp := testutil.TempDir(t)
+	home := filepath.Join(tmp, "home")
+	prefix := filepath.Join(tmp, "prefix")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(tmp, "agentctl-candidate")
+	build := exec.Command("go", "build", "-o", candidate, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build candidate: %v\n%s", err, out)
+	}
+	cmd := exec.Command(candidate, "_install-self", "--prefix", prefix, "--name", "agentctl")
+	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_STATE_HOME="+filepath.Join(tmp, "state"), "AGENTCTL_UPDATE_MODE=off")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("_install-self failed: %v\n%s", err, out)
+	}
+	installed := filepath.Join(prefix, "bin", "agentctl")
+	manifest := filepath.Join(prefix, "share", "agentctl", "install-manifest")
+	if _, err := os.Stat(installed); err != nil {
+		t.Fatalf("installed binary missing: %v", err)
+	}
+	if data, err := os.ReadFile(manifest); err != nil || !strings.Contains(string(data), "target="+installed) {
+		t.Fatalf("manifest=%q err=%v", data, err)
+	}
 }

@@ -209,9 +209,8 @@ func Apply(ctx context.Context, options ApplyOptions) (ApplyResult, error) {
 	}
 	packageRoot := filepath.Join(root, strings.TrimSuffix(archiveName, ".tar.gz"))
 	binary := filepath.Join(packageRoot, "agentctl")
-	installer := filepath.Join(packageRoot, "scripts", "install.sh")
-	if !regularExecutable(binary) || !regularExecutable(installer) {
-		return result, recordApplyError(options.Check.StatePath, "archive_invalid", errors.New("release archive omitted executable binary or installer"))
+	if !regularExecutable(binary) {
+		return result, recordApplyError(options.Check.StatePath, "archive_invalid", errors.New("release archive omitted executable binary"))
 	}
 	verifySignature := options.VerifySignature
 	if verifySignature == nil {
@@ -233,7 +232,9 @@ func Apply(ctx context.Context, options ApplyOptions) (ApplyResult, error) {
 			return result, err
 		}
 	}
-	command := exec.CommandContext(ctx, installer, "--binary", binary, "--prefix", prefix, "--name", filepath.Base(executable))
+	// Invoke the verified candidate binary's embedded self-installer so no
+	// unauthenticated shell script from the release archive is ever executed.
+	command := exec.CommandContext(ctx, binary, "_install-self", "--prefix", prefix, "--name", filepath.Base(executable))
 	command.Env = replaceEnvironment(os.Environ(), "AGENTCTL_UPDATE_MODE", "off")
 	var output boundedBuffer
 	command.Stdout, command.Stderr = &output, &output

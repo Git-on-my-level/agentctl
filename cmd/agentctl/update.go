@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/skillpack"
 	"github.com/Git-on-my-level/agentctl/internal/store"
 	"github.com/Git-on-my-level/agentctl/internal/updatecheck"
+	"github.com/Git-on-my-level/agentctl/scripts"
 )
 
 func startUpdateWorker(c common) error {
@@ -63,6 +65,84 @@ func (a *app) journalCompat(args []string) int {
 		return 2
 	}
 	_, _ = fmt.Fprintf(a.stdout, "{\"journal_compat_epoch\":%d}\n", store.CompatEpoch)
+	return 0
+}
+
+// Self-updates invoke this on the already signature-verified candidate binary
+// so installation executes only installer scripts sealed inside the signed
+// binary rather than unauthenticated shell scripts from the release archive.
+func (a *app) installSelf(ctx context.Context, args []string) int {
+	var prefix, name string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--prefix":
+			if i+1 >= len(args) {
+				_, _ = fmt.Fprintln(a.stderr, "AGENTCTL_INSTALL_STAGE=validation")
+				_, _ = fmt.Fprintln(a.stderr, "error: --prefix requires a value")
+				return 2
+			}
+			prefix = args[i+1]
+			i++
+		case "--name":
+			if i+1 >= len(args) {
+				_, _ = fmt.Fprintln(a.stderr, "AGENTCTL_INSTALL_STAGE=validation")
+				_, _ = fmt.Fprintln(a.stderr, "error: --name requires a value")
+				return 2
+			}
+			name = args[i+1]
+			i++
+		default:
+			_, _ = fmt.Fprintln(a.stderr, "AGENTCTL_INSTALL_STAGE=validation")
+			_, _ = fmt.Fprintf(a.stderr, "error: unknown option: %s\n", args[i])
+			return 2
+		}
+	}
+	if prefix == "" || name == "" {
+		_, _ = fmt.Fprintln(a.stderr, "AGENTCTL_INSTALL_STAGE=validation")
+		_, _ = fmt.Fprintln(a.stderr, "error: --prefix and --name are required")
+		return 2
+	}
+	selfPath, err := os.Executable()
+	if err != nil {
+		_, _ = fmt.Fprintln(a.stderr, "AGENTCTL_INSTALL_STAGE=validation")
+		_, _ = fmt.Fprintf(a.stderr, "error: resolve executable: %v\n", err)
+		return 2
+	}
+	tmpDir, err := os.MkdirTemp("", ".agentctl-self-install.*")
+	if err != nil {
+		_, _ = fmt.Fprintln(a.stderr, "AGENTCTL_INSTALL_STAGE=validation")
+		_, _ = fmt.Fprintf(a.stderr, "error: prepare embedded installer: %v\n", err)
+		return 2
+	}
+	defer os.RemoveAll(tmpDir)
+	if err := os.Chmod(tmpDir, 0o700); err != nil {
+		_, _ = fmt.Fprintln(a.stderr, "AGENTCTL_INSTALL_STAGE=validation")
+		_, _ = fmt.Fprintf(a.stderr, "error: secure embedded installer directory: %v\n", err)
+		return 2
+	}
+	installPath := filepath.Join(tmpDir, "install.sh")
+	supervisorPath := filepath.Join(tmpDir, "install-supervisor.sh")
+	if err := os.WriteFile(installPath, scripts.InstallScript, 0o700); err != nil {
+		_, _ = fmt.Fprintln(a.stderr, "AGENTCTL_INSTALL_STAGE=validation")
+		_, _ = fmt.Fprintf(a.stderr, "error: write embedded install.sh: %v\n", err)
+		return 2
+	}
+	if err := os.WriteFile(supervisorPath, scripts.InstallSupervisorScript, 0o700); err != nil {
+		_, _ = fmt.Fprintln(a.stderr, "AGENTCTL_INSTALL_STAGE=validation")
+		_, _ = fmt.Fprintf(a.stderr, "error: write embedded install-supervisor.sh: %v\n", err)
+		return 2
+	}
+	cmd := exec.CommandContext(ctx, installPath, "--binary", selfPath, "--prefix", prefix, "--name", name)
+	cmd.Env = append(os.Environ(), "AGENTCTL_UPDATE_MODE=off")
+	cmd.Stdout = a.stdout
+	cmd.Stderr = a.stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode()
+		}
+		return 1
+	}
 	return 0
 }
 

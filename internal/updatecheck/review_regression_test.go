@@ -48,7 +48,7 @@ func TestConcurrentDrainingOwnersInstallPending(t *testing.T) {
 	executable := filepath.Join(prefix, "bin", "agentctl")
 	writeManagedInstall(t, prefix, executable, []byte("#!/bin/sh\nexit 0\n"))
 	name := fmt.Sprintf("agentctl_v0.3.4_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
-	newBinary := []byte("#!/bin/sh\nprintf new\n")
+	newBinary := fakeSelfInstallCandidate("printf new\n")
 	archive := releaseArchive(t, strings.TrimSuffix(name, ".tar.gz"), newBinary)
 	digest := sha256.Sum256(archive)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
