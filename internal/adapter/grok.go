@@ -1,6 +1,8 @@
 package adapter
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -17,7 +19,7 @@ func NewGrok() Adapter {
 		sameProcessDecl(CapabilityResult, CapabilitySupported), content, liveOwnerDecl(CapabilityCancel, CapabilitySupported),
 		capDecl(CapabilityContextInjection, CapabilityDegraded),
 	})
-	return newNativeAdapter(nativeConfig{Manifest: manifest, Binary: "grok", Parser: grokParser{}, LaunchKind: "grok_session"})
+	return newNativeAdapter(nativeConfig{Manifest: manifest, Binary: "grok", Parser: grokParser{}, WholeStdout: true, LaunchKind: "grok_session"})
 }
 
 // maxGrokArgBytes keeps the argv-delivered prompt under Linux's 128 KiB
@@ -45,6 +47,32 @@ func grokResumeArgv(base []string, sessionID, delivery string) ([]string, error)
 	}
 	base = withoutSessionSelection(base[:len(base)-1], "-r", "--resume")
 	return append(base, "-r", sessionID, "-p"), nil
+}
+
+// Grok 1.0.112 pretty-prints its result. Keep top-level values intact so
+// a nested tool result can never become a terminal frame. Hook notices
+// remain line-oriented, and older compact JSON frames still work.
+func (p *processRecord) ingestGrokDocument(document []byte) {
+	for len(document) > 0 {
+		document = bytes.TrimLeft(document, " \r\n\t")
+		if len(document) == 0 {
+			return
+		}
+		if document[0] != '{' && document[0] != '[' {
+			line, rest, _ := bytes.Cut(document, []byte("\n"))
+			p.ingest(line, false)
+			document = rest
+			continue
+		}
+		dec := json.NewDecoder(bytes.NewReader(document))
+		var frame json.RawMessage
+		if err := dec.Decode(&frame); err != nil {
+			// Never resynchronize inside a broken or incomplete object.
+			return
+		}
+		p.ingest(frame, false)
+		document = document[dec.InputOffset():]
+	}
 }
 
 type grokParser struct{}

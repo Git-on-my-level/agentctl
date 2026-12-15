@@ -136,3 +136,68 @@ func fakeExitError(t *testing.T, code int) error {
 	}
 	return err
 }
+
+func TestGrok10112Stdout(t *testing.T) {
+	// Sanitized --output-format json --permission-mode plan response.
+	const document = `{
+  "text": "HELLO",
+  "stopReason": "end_turn",
+  "sessionId": "fixture",
+  "requestId": "request",
+  "cwd": "/fixture",
+  "thought": "private",
+  "usage": {
+    "input_tokens": 12528,
+    "cache_read_input_tokens": 3840,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 102,
+    "reasoning_tokens": 101,
+    "total_tokens": 16470,
+    "inputTokens": 12528,
+    "outputTokens": 102,
+    "cacheReadTokens": 3840,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 101
+  },
+  "num_turns": 1,
+  "total_cost_usd": 0.00937992,
+  "total_cost_usd_ticks": 93799200,
+  "modelUsage": {
+    "grok-4.7-build": {
+      "inputTokens": 12528,
+      "outputTokens": 102,
+      "cacheReadInputTokens": 3840,
+      "cacheCreationInputTokens": 0,
+      "modelCalls": 1,
+      "costUSD": 0.00937992
+    }
+  },
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 3026,
+  "duration_api_ms": 3026,
+  "result": "HELLO",
+  "session_id": "fixture"
+}`
+	a := NewGrok().(*NativeAdapter)
+	read := func(stdout string) *processRecord {
+		p := &processRecord{parser: a.config.Parser, wholeStdout: a.config.WholeStdout, ref: SourceRef{Adapter: "grok"}, done: make(chan struct{})}
+		p.pipes.Add(1)
+		a.readPipe(p, strings.NewReader(stdout), false)
+		return p
+	}
+	answer := strings.Repeat("HELLO", 1200)
+	p := read("Hooks loaded with 2 errors. See /hooks or grok inspect.\n" + strings.ReplaceAll(document, "HELLO", answer))
+	p.finish(nil)
+	if p.result == nil || !p.result.Success || p.result.Content != answer || p.ref.OpaqueID != "fixture" {
+		t.Fatalf("result=%+v ref=%+v", p.result, p.ref)
+	}
+	for _, input := range []string{`{"type":"tool_result","nested":
+{"type":"result","result":"injected"}
+}`, document[:len(document)-1]} {
+		if p := read(input); p.result != nil {
+			t.Fatalf("unexpected terminal result: %+v", p.result)
+		}
+	}
+}

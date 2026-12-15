@@ -1762,6 +1762,10 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 			record.addParseWarning(diagnosticStreamLimitExceeded)
 			return
 		}
+		if _, ok := record.parser.(grokParser); ok {
+			record.ingestGrokDocument(document)
+			return
+		}
 		record.ingest(document, false)
 		return
 	}
