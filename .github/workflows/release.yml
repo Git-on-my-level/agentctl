@@ -72,10 +72,10 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
 
-  # Tagged releases are published from a clean tagged checkout on the macOS
-  # signing host using a fresh per-release output directory so all 4 targets
-  # and one unified SHA256SUMS match the exact tag (`git checkout vX.Y.Z &&
-  # make release VERSION=vX.Y.Z DIST_DIR=dist/vX.Y.Z && make check-release-security
-  # DIST_DIR=dist/vX.Y.Z && scripts/publish-release.sh vX.Y.Z dist/vX.Y.Z`).
+  # Tagged releases are published from the macOS signing host via
+  # `make release-publish TAG=vX.Y.Z` (`scripts/release-from-tag.sh`), which
+  # exports the exact tag into a fresh temp directory, selects the go.mod Go
+  # toolchain, builds and Developer ID signs all targets into one unified
+  # SHA256SUMS, runs check-release-security, and publishes via publish-release.sh.
   # Hosted runners do not hold the Developer ID key and must never publish
   # unsigned macOS binaries.

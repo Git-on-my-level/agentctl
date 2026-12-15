@@ -118,7 +118,18 @@ func TestRetentionConvergesUnderSustainedUnrelatedWrites(t *testing.T) {
 	var commits atomic.Int64
 	stop := make(chan struct{})
 	writerDone := unrelatedWriter(t, path, now, stop, &commits)
+	// Guarantee at least one real concurrent writer commit lands between a read
+	// scan and its write commit so contention is exercised deterministically on
+	// fast runners without relying on goroutine scheduling luck.
+	var interleaved atomic.Bool
 	cleanup := Cleanup{Open: func(ctx context.Context, ro bool) (*Journal, error) {
+		if !ro && !interleaved.Swap(true) {
+			before := commits.Load()
+			deadline := time.Now().Add(5 * time.Second)
+			for commits.Load() == before && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+		}
 		return Open(path, Options{ReadOnly: ro, LockTimeout: 10 * time.Second})
 	}}
 	cursor := &MaintenanceCursor{}

@@ -95,8 +95,13 @@ upgrades keep one stable identity across versions.
 - `agentctl update` on macOS verifies the staged candidate's Developer ID
   signature, identifier, hardened runtime, timestamp, non-CDHash designated
   requirement, and (when already Developer ID-signed) matching team identifier
-  before executing the candidate or invoking `scripts/install.sh`. Invalid
-  candidates fail closed with `signature_invalid` and are never executed.
+  before executing the candidate, then invokes the candidate's own `_install-self`
+  subcommand (which uses installer scripts embedded inside the signed binary
+  rather than unauthenticated archive shell scripts). Invalid candidates fail
+  closed with `signature_invalid`, clear `Pending`, and are never executed.
+- Releases are built, signed, verified, and published in one command on the
+  macOS signing host via `make release-publish TAG=vX.Y.Z`
+  (`scripts/release-from-tag.sh`).
 - `scripts/install.sh` on macOS refuses to replace an existing Developer
   ID-signed binary with an unsigned, ad-hoc, or mismatched-identity binary, even
   under `--force`, unless `--allow-signature-downgrade` is passed explicitly.

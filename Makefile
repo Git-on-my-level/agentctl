@@ -19,7 +19,7 @@ COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf '%s' unkno
 CODESIGN_IDENTIFIER ?= io.agentctl.agentctl
 CODESIGN_IDENTITY ?= auto
 
-.PHONY: all ci pre-push hooks security vuln-check fmt fmt-check vet test test-race build check-ids check-schemas check-config-removals check-links check-scripts check-portable-assets check-distribution check-release-skew release check-release-security \
+.PHONY: all ci pre-push hooks security vuln-check fmt fmt-check vet test test-race build check-ids check-schemas check-config-removals check-links check-scripts check-portable-assets check-distribution check-release-skew release release-publish check-release-security \
 	install uninstall clean
 
 all: ci
@@ -120,6 +120,10 @@ release:
 	VERSION='$(VERSION)' COMMIT='$(COMMIT)' MAIN_PKG='$(MAIN_PKG)' \
 		CODESIGN_IDENTIFIER='$(CODESIGN_IDENTIFIER)' CODESIGN_IDENTITY='$(CODESIGN_IDENTITY)' \
 		$(SCRIPTS_DIR)/build-release.sh --output-dir '$(DIST_DIR)'
+
+release-publish:
+	@test -n '$(TAG)' || { echo 'usage: make release-publish TAG=vX.Y.Z' >&2; exit 2; }
+	$(SCRIPTS_DIR)/release-from-tag.sh '$(TAG)'
 
 # Scan the exact release binaries, including the standard library compiled
 # into them. Run this after `make release`; it does not alter the archives.

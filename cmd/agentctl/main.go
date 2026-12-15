@@ -144,7 +144,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 	}
 	// Discovery must keep working even with a malformed budget override.
 	switch rest[0] {
-	case "help", "--help", "-h", "version", "--version":
+	case "help", "--help", "-h", "version", "--version", "_install-self", "_update-installed", "_journal-compat":
 	default:
 		budget, budgetErr := resolveJournalBusyBudget(rest[0], commonArgs.journalBusyBudgetFlag, commonArgs.journalBusyBudgetSet, a.getenv)
 		if budgetErr != nil {
@@ -163,6 +163,8 @@ func (a *app) run(ctx context.Context, args []string) int {
 		return a.updateWorker(ctx, commonArgs)
 	case "_update-installed":
 		return a.updateInstalled(rest[1:])
+	case "_install-self":
+		return a.installSelf(ctx, rest[1:])
 	case "_journal-compat":
 		return a.journalCompat(rest[1:])
 	case "update":
