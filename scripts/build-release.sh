@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Build deterministic, credential-free release archives for supported targets.
+# Build deterministic release archives for supported targets.
+# Linux targets require no network access or credentials. macOS targets require
+# macOS and a local Keychain Developer ID Application identity (CODESIGN_IDENTITY=auto
+# by default; use CODESIGN_IDENTITY=- only for local ad-hoc testing).
 
 set -euo pipefail
 
@@ -9,6 +12,8 @@ MAIN_PKG=${MAIN_PKG:-./cmd/agentctl}
 VERSION=${VERSION:-}
 TARGETS=${TARGETS:-}
 PYTHON=${PYTHON:-python3}
+CODESIGN_IDENTIFIER=${CODESIGN_IDENTIFIER:-io.agentctl.agentctl}
+CODESIGN_IDENTITY=${CODESIGN_IDENTITY:-auto}
 # Space-separated per-release-line minimums: each listed Go line must meet its
 # own fixed patch (GO-2026-7049/7051/7052 are fixed in 1.26.12 and 1.27.5). A line older
 # than every listed line is rejected; a line newer than every listed line passes.
@@ -116,6 +121,14 @@ for required in \
   [ -f "$ROOT/$required" ] || die "required release file is missing: $required"
 done
 
+if [ "$(uname -s)" != Darwin ]; then
+  for target in $TARGETS; do
+    case "$target" in
+      darwin/*) die "darwin release targets require macOS for Developer ID signing (pass --targets 'linux/amd64 linux/arm64' on Linux)" ;;
+    esac
+  done
+fi
+
 archive_files=
 for target in $TARGETS; do
   case "$target" in
@@ -136,6 +149,12 @@ for target in $TARGETS; do
   GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 \
     go build -C "$ROOT" -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$VERSION" \
       -o "$package_dir/$binary_name" "$MAIN_PKG"
+  if [ "$goos" = darwin ]; then
+    [ "$(uname -s)" = Darwin ] || die "darwin release targets require macOS for Developer ID signing (pass --targets 'linux/amd64 linux/arm64' on Linux)"
+    "$PYTHON" "$ROOT/scripts/sign_darwin_release.py" \
+      --identifier "$CODESIGN_IDENTIFIER" --identity="$CODESIGN_IDENTITY" \
+      "$package_dir/$binary_name"
+  fi
 
   cp "$ROOT/README.md" "$package_dir/README.md"
   mkdir -p "$package_dir/scripts" "$package_dir/skills/agentctl-portable" "$package_dir/distributions"

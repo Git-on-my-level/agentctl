@@ -157,3 +157,11 @@ if "$INSTALL" --binary "$BAD" --prefix "$PREFIX" >"$TMP/failure.out" 2>"$TMP/fai
 cmp -s "$target" "$TMP/old-binary" || fail 'failed apply did not restore binary'
 cmp -s "$manifest" "$TMP/old-manifest" || fail 'failed apply did not restore manifest'
 grep -qx 'AGENTCTL_INSTALL_ROLLBACK=binary_restored_bootstrap_retained' "$TMP/failure.err" || fail 'rollback boundary was not reported'
+
+if [ "$(uname -s)" = Darwin ]; then
+  if "$INSTALL" --binary "$SOURCE" --prefix "$TMP/require-signed-prefix" --require-signed --binary-only >/dev/null 2>"$TMP/require-signed.err"; then
+    fail '--require-signed accepted an unsigned binary on macOS'
+  fi
+  grep -q 'refusing to install unsigned or non-Developer-ID macOS binary' "$TMP/require-signed.err" || fail '--require-signed did not emit expected refusal'
+  [ ! -e "$TMP/require-signed-prefix/bin/agentctl" ] || fail '--require-signed mutated target before refusing'
+fi

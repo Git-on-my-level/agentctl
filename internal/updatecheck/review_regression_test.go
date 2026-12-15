@@ -66,7 +66,7 @@ func TestConcurrentDrainingOwnersInstallPending(t *testing.T) {
 	scanned := make(chan struct{})
 	releaseScan := make(chan struct{})
 	var scans atomic.Int32
-	options := ApplyOptions{Check: Options{CurrentVersion: "v0.3.3", StatePath: path, Getenv: func(string) string { return "" }}, Executable: executable, ReleaseBaseURL: server.URL, Client: server.Client(), OwnerIDs: func() ([]string, error) {
+	options := ApplyOptions{Check: Options{CurrentVersion: "v0.3.3", StatePath: path, Getenv: func(string) string { return "" }}, Executable: executable, ReleaseBaseURL: server.URL, Client: server.Client(), VerifySignature: noopVerifySignature, OwnerIDs: func() ([]string, error) {
 		if scans.Add(1) == 1 {
 			close(scanned)
 			<-releaseScan

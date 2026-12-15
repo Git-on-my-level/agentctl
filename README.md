@@ -93,7 +93,10 @@ scripts/install.sh --binary "$PWD/agentctl"
 agentctl doctor
 ```
 
-Releases are built for macOS and Linux on arm64 and amd64. The binary goes in
+Releases are built for macOS and Linux on arm64 and amd64. macOS release
+binaries are signed with a local Developer ID Application identity and stable
+code identifier (`io.agentctl.agentctl`, hardened runtime, secure timestamp)
+before archiving and checksums; Linux archives are unaffected. The binary goes in
 `~/.local/bin`, and the installer adds the agentctl skill to each agent CLI it
 detects. agentctl updates itself once a day; `agentctl update policy notify`
 or `off` changes that.

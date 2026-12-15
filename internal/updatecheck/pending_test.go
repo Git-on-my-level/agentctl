@@ -48,7 +48,7 @@ func TestPendingUpdateConvergesAfterOwnersDrain(t *testing.T) {
 	defer server.Close()
 	statePath := filepath.Join(testutil.TempDir(t), "state", "update-state.json")
 	owners := []string{"pid:101", "pid:202"}
-	options := ApplyOptions{Check: Options{CurrentVersion: "v0.3.3", StatePath: statePath, Endpoint: server.URL + "/latest", Client: server.Client(), Getenv: func(string) string { return "" }}, Executable: executable, ReleaseBaseURL: server.URL, Client: server.Client(), Explicit: true, OwnerIDs: func() ([]string, error) { return owners, nil }}
+	options := ApplyOptions{Check: Options{CurrentVersion: "v0.3.3", StatePath: statePath, Endpoint: server.URL + "/latest", Client: server.Client(), Getenv: func(string) string { return "" }}, Executable: executable, ReleaseBaseURL: server.URL, Client: server.Client(), Explicit: true, OwnerIDs: func() ([]string, error) { return owners, nil }, VerifySignature: noopVerifySignature}
 	_, err := Apply(context.Background(), options)
 	var failure *ApplyError
 	if !errors.As(err, &failure) || failure.Code != "live_owners_deferred" {

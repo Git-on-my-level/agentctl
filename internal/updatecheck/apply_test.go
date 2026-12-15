@@ -23,6 +23,8 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/testutil"
 )
 
+func noopVerifySignature(_ context.Context, _, _ string) error { return nil }
+
 func TestApplyUpdatesManagedInstallFromVerifiedArchive(t *testing.T) {
 	prefix := testutil.TempDir(t)
 	executable := filepath.Join(prefix, "bin", "agentctl-custom")
@@ -58,8 +60,11 @@ func TestApplyUpdatesManagedInstallFromVerifiedArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := Apply(context.Background(), ApplyOptions{
-		Check:      Options{CurrentVersion: "v0.3.3", StatePath: statePath, Endpoint: server.URL + "/latest", ReleasePageURL: server.URL + "/releases/latest", Client: server.Client(), Getenv: func(string) string { return "" }, Force: true},
-		Executable: executable, ReleaseBaseURL: server.URL + "/downloads", Client: server.Client(),
+		Check:           Options{CurrentVersion: "v0.3.3", StatePath: statePath, Endpoint: server.URL + "/latest", ReleasePageURL: server.URL + "/releases/latest", Client: server.Client(), Getenv: func(string) string { return "" }, Force: true},
+		Executable:      executable,
+		ReleaseBaseURL:  server.URL + "/downloads",
+		Client:          server.Client(),
+		VerifySignature: noopVerifySignature,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -507,7 +512,7 @@ func TestApplyRechecksOwnersImmediatelyBeforeInstall(t *testing.T) {
 	calls := 0
 	// No owners when the update starts; one starts while the archive downloads.
 	owners := func() (int, error) { calls++; return map[bool]int{true: 0, false: 1}[calls == 1], nil }
-	_, err := Apply(context.Background(), ApplyOptions{Check: Options{CurrentVersion: "v0.3.3", StatePath: statePath, Endpoint: server.URL + "/latest", Client: server.Client(), Getenv: func(string) string { return "" }}, Executable: executable, ReleaseBaseURL: server.URL, Client: server.Client(), LiveOwners: owners})
+	_, err := Apply(context.Background(), ApplyOptions{Check: Options{CurrentVersion: "v0.3.3", StatePath: statePath, Endpoint: server.URL + "/latest", Client: server.Client(), Getenv: func(string) string { return "" }}, Executable: executable, ReleaseBaseURL: server.URL, Client: server.Client(), LiveOwners: owners, VerifySignature: noopVerifySignature})
 	var applyError *ApplyError
 	if !errors.As(err, &applyError) || applyError.Code != "live_owners_deferred" || calls != 2 {
 		t.Fatalf("err=%v calls=%d", err, calls)
@@ -553,7 +558,7 @@ func TestApplyInstallsUnderLiveOwnersOnlyWithinJournalEpoch(t *testing.T) {
 			defer server.Close()
 			statePath := filepath.Join(testutil.TempDir(t), "state", "update-state.json")
 			result, err := Apply(context.Background(), ApplyOptions{Check: Options{CurrentVersion: "v0.3.3", StatePath: statePath, Endpoint: server.URL + "/latest", Client: server.Client(), Getenv: func(string) string { return "" }}, Executable: executable, ReleaseBaseURL: server.URL, Client: server.Client(),
-				LiveOwners: func() (int, error) { return 2, nil }, JournalCompatEpoch: test.epoch})
+				LiveOwners: func() (int, error) { return 2, nil }, JournalCompatEpoch: test.epoch, VerifySignature: noopVerifySignature})
 			installed, readErr := os.ReadFile(executable)
 			if readErr != nil {
 				t.Fatal(readErr)
@@ -596,7 +601,7 @@ func TestApplyWaitingAcrossEpochsDoesNotDownloadAgain(t *testing.T) {
 	defer server.Close()
 	statePath := filepath.Join(testutil.TempDir(t), "state", "update-state.json")
 	options := ApplyOptions{Check: Options{CurrentVersion: "v0.3.3", StatePath: statePath, Endpoint: server.URL + "/latest", Client: server.Client(), Getenv: func(string) string { return "" }}, Executable: executable, ReleaseBaseURL: server.URL, Client: server.Client(),
-		LiveOwners: func() (int, error) { return 1, nil }, JournalCompatEpoch: 7}
+		LiveOwners: func() (int, error) { return 1, nil }, JournalCompatEpoch: 7, VerifySignature: noopVerifySignature}
 	for attempt := 0; attempt < 3; attempt++ {
 		var applyError *ApplyError
 		if _, err := Apply(context.Background(), options); !errors.As(err, &applyError) || applyError.Code != "live_owners_deferred" {
@@ -610,5 +615,55 @@ func TestApplyWaitingAcrossEpochsDoesNotDownloadAgain(t *testing.T) {
 	options.JournalCompatEpoch = 8
 	if result, err := Apply(context.Background(), options); err != nil || !result.Updated {
 		t.Fatalf("result=%#v err=%v: same-epoch owners must not block", result, err)
+	}
+}
+
+func TestApplyRejectsInvalidSignatureBeforeExecution(t *testing.T) {
+	prefix := testutil.TempDir(t)
+	executable := filepath.Join(prefix, "bin", "agentctl")
+	oldBinary := []byte("#!/bin/sh\nexit 0\n")
+	writeManagedInstall(t, prefix, executable, oldBinary)
+	marker := filepath.Join(testutil.TempDir(t), "executed")
+	archiveName := fmt.Sprintf("agentctl_v0.3.4_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	candidate := []byte(fmt.Sprintf("#!/bin/sh\ntouch %q\necho '{\"journal_compat_epoch\":7}'\n", marker))
+	archive := releaseArchive(t, strings.TrimSuffix(archiveName, ".tar.gz"), candidate)
+	digest := sha256.Sum256(archive)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		switch {
+		case request.URL.Path == "/latest":
+			_ = json.NewEncoder(w).Encode(map[string]string{"tag_name": "v0.3.4"})
+		case strings.HasSuffix(request.URL.Path, "/SHA256SUMS"):
+			fmt.Fprintf(w, "%s  %s\n", hex.EncodeToString(digest[:]), archiveName)
+		case strings.HasSuffix(request.URL.Path, "/"+archiveName):
+			_, _ = w.Write(archive)
+		default:
+			http.NotFound(w, request)
+		}
+	}))
+	defer server.Close()
+	statePath := filepath.Join(testutil.TempDir(t), "state", "update-state.json")
+	_, err := Apply(context.Background(), ApplyOptions{
+		Check:              Options{CurrentVersion: "v0.3.3", StatePath: statePath, Endpoint: server.URL + "/latest", Client: server.Client(), Getenv: func(string) string { return "" }},
+		Executable:         executable,
+		ReleaseBaseURL:     server.URL,
+		Client:             server.Client(),
+		JournalCompatEpoch: 7,
+		VerifySignature: func(_ context.Context, _, _ string) error {
+			return errors.New("ad-hoc signature rejected")
+		},
+	})
+	var applyError *ApplyError
+	if !errors.As(err, &applyError) || applyError.Code != "signature_invalid" || applyError.Retryable {
+		t.Fatalf("applyError=%#v err=%v", applyError, err)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatal("candidate binary executed despite failed signature verification")
+	}
+	if installed, _ := os.ReadFile(executable); !bytes.Equal(installed, oldBinary) {
+		t.Fatalf("signature failure mutated executable: %q", installed)
+	}
+	state, stateErr := readState(statePath)
+	if stateErr != nil || state.Pending != nil || state.LastErrorCode != "signature_invalid" {
+		t.Fatalf("permanent signature failure left pending request: state=%+v err=%v", state, stateErr)
 	}
 }
