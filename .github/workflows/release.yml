@@ -72,8 +72,10 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
 
-  # Tagged releases are published from the macOS signing host after building and
-  # Developer ID signing darwin targets alongside Linux targets into one unified
-  # SHA256SUMS (`make release VERSION=vX.Y.Z && make check-release-security &&
-  # scripts/publish-release.sh vX.Y.Z dist`). Hosting runners do not hold the
-  # Developer ID signing key and must never publish unsigned macOS binaries.
+  # Tagged releases are published from a clean tagged checkout on the macOS
+  # signing host using a fresh per-release output directory so all 4 targets
+  # and one unified SHA256SUMS match the exact tag (`git checkout vX.Y.Z &&
+  # make release VERSION=vX.Y.Z DIST_DIR=dist/vX.Y.Z && make check-release-security
+  # DIST_DIR=dist/vX.Y.Z && scripts/publish-release.sh vX.Y.Z dist/vX.Y.Z`).
+  # Hosted runners do not hold the Developer ID key and must never publish
+  # unsigned macOS binaries.

@@ -15,7 +15,7 @@ command -v gh >/dev/null 2>&1 || die 'GitHub CLI is required'
 # Validate the complete local archive/checksum set again after the workflow's
 # artifact download. No unchecked or extra archive may enter publication, and
 # macOS release binaries must carry a verified Developer ID signature.
-python3 - "$DIST_DIR" "$TAG" "$ROOT/scripts/sign_darwin_release.py" "${CODESIGN_IDENTIFIER:-io.agentctl.agentctl}" <<'PY'
+python3 - "$DIST_DIR" "$TAG" "$ROOT/scripts/sign_darwin_release.py" "io.agentctl.agentctl" <<'PY'
 import hashlib
 import re
 import subprocess

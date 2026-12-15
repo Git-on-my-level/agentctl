@@ -42,6 +42,15 @@ class SigningTests(TestCase):
         with self.assertRaisesRegex(ValueError, "no valid"):
             signing.choose_identity("auto", {}, {})
 
+    def test_certificate_expirations_parses_openssl_fingerprint(self):
+        pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+        colon_fp = ":".join(self.newer[i:i + 2] for i in range(0, 40, 2))
+        output = f"sha1 Fingerprint={colon_fp}\nnotAfter=Sep 17 00:00:00 2031 GMT\n"
+        with mock.patch.object(signing, "run", return_value=output):
+            dates = signing.certificate_expirations(pem, {self.newer})
+        self.assertIn(self.newer, dates)
+        self.assertGreater(dates[self.newer], 0)
+
     def test_developer_id_signs_and_verifies(self):
         binary = Path("/tmp/agentctl-release")
         identities = f'1) {self.newer} "{self.name}"\n'

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Sign and verify macOS release binaries. Signing identities stay in the local Keychain."""
 import argparse
-import hashlib
 from pathlib import Path
 import re
 import ssl
@@ -33,10 +32,13 @@ def valid_identities(output):
 def certificate_expirations(pem_bundle, fingerprints):
     dates = {}
     for pem in re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pem_bundle, re.DOTALL):
-        fingerprint = hashlib.sha1(ssl.PEM_cert_to_DER_cert(pem)).hexdigest().upper()
-        if fingerprint in fingerprints:
-            end_date = run("/usr/bin/openssl", "x509", "-noout", "-enddate", input_text=pem + "\n").strip()
-            dates[fingerprint] = ssl.cert_time_to_seconds(end_date.removeprefix("notAfter="))
+        info = run("/usr/bin/openssl", "x509", "-noout", "-fingerprint", "-sha1", "-enddate", input_text=pem + "\n")
+        fp_match = re.search(r"fingerprint=([0-9a-f:]+)", info, re.IGNORECASE)
+        end_match = re.search(r"notAfter=(.+)", info)
+        if fp_match and end_match:
+            fingerprint = fp_match.group(1).replace(":", "").upper()
+            if fingerprint in fingerprints:
+                dates[fingerprint] = ssl.cert_time_to_seconds(end_match.group(1).strip())
     return dates
 
 
