@@ -157,6 +157,21 @@ wait
 	}
 	attentionAt := waitForAttentionObservation(t, a, journalPath, id)
 	waitForSourceEvent(t, a, journalPath, id, "stderr")
+	journal, problem := a.openWrite(common{journalPath: journalPath})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	parent, err := journal.GetExecution(ctx, id)
+	if err != nil {
+		journal.Close()
+		t.Fatal(err)
+	}
+	if parent.Delegation == nil || parent.Delegation.NativePlan == nil || nativeSessionID(parent) == "" {
+		journal.Close()
+		t.Fatalf("approval-waiting parent is not resumable: %+v", parent)
+	}
+	child := addExitChild(t, journal, parent, true)
+	journal.Close()
 	fakeNow.Store(attentionAt.Add(nativeApprovalWaitTimeout - time.Nanosecond).UnixNano())
 	select {
 	case code := <-done:
@@ -175,6 +190,9 @@ wait
 	}
 	assertProcessExited(t, launcherPID)
 	assertProcessExited(t, childPID)
+	if marker, err := os.ReadFile(approvalMarker); err != nil || strings.TrimSpace(string(marker)) != id.String() {
+		t.Fatalf("approval timeout admitted a successor: marker=%q err=%v", marker, err)
+	}
 	if !strings.Contains(stdout.String(), nativeApprovalWaitDiagnostic) || !strings.Contains(stdout.String(), "10 minutes") {
 		t.Fatalf("delegate did not return the stable timeout failure: %s", stdout.String())
 	}
@@ -187,7 +205,7 @@ wait
 	if resultCode := a.run(ctx, []string{"--output", "json", "--journal", journalPath, "result", id.String()}); resultCode != 0 || !strings.Contains(stdout.String(), nativeApprovalWaitDiagnostic) {
 		t.Fatalf("result collection lost failure: exit=%d output=%s", resultCode, stdout.String())
 	}
-	journal, problem := a.openRead(common{journalPath: journalPath})
+	journal, problem = a.openRead(common{journalPath: journalPath})
 	if problem != nil {
 		t.Fatal(problem)
 	}
@@ -195,6 +213,26 @@ wait
 	stored, err := journal.GetOutcome(ctx, id)
 	if err != nil || stored.State != model.StateFailed || stored.Failure == nil || stored.Failure.Code != nativeApprovalWaitDiagnostic {
 		t.Fatalf("stored failure=%+v err=%v", stored, err)
+	}
+	executions, err := journal.ListExecutions(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, execution := range executions {
+		if execution.AutoContinuationOf != nil && *execution.AutoContinuationOf == id {
+			t.Fatalf("approval timeout admitted continuation %s", execution.ID)
+		}
+	}
+	failedParent, err := journal.GetExecution(ctx, id)
+	if err != nil || failedParent.ChildExitGuard == nil || failedParent.ChildExitGuard.AutoContinue != "parent_interrupted" || failedParent.ChildExitGuard.ContinuationID != nil {
+		t.Fatalf("approval timeout child-exit guard=%+v err=%v", failedParent.ChildExitGuard, err)
+	}
+	if len(failedParent.UncollectedChildren) != 1 || failedParent.UncollectedChildren[0].ID != child.ID {
+		t.Fatalf("approval timeout lost outstanding-child evidence: %+v", failedParent.UncollectedChildren)
+	}
+	collectArgv := failedParent.UncollectedChildren[0].CollectArgv
+	if len(collectArgv) == 0 || !strings.Contains(strings.Join(collectArgv, " "), "await") || !strings.Contains(strings.Join(collectArgv, " "), child.ID.String()) {
+		t.Fatalf("approval timeout lost explicit collection command: %v", collectArgv)
 	}
 }
 

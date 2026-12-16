@@ -91,6 +91,10 @@ func (a *app) checkChildExit(ctx context.Context, c common, journal *store.Journ
 	}
 	execution.UncollectedChildren = children
 	switch {
+	case execution.SourceState != nil && *execution.SourceState == nativeApprovalWaitDiagnostic:
+		// Approval timeout must return to its parent. Keep the child snapshot
+		// and collection commands, but never admit an automatic collection turn.
+		guard.AutoContinue = "parent_interrupted"
 	case execution.OpenCodeRecoveryPending(now):
 		// The failure already scheduled a same-session turn. Keep child
 		// collection evidence without starting a competing continuation.
