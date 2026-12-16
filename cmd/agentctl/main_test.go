@@ -1276,6 +1276,55 @@ func TestAssistantResultSourceAcceptsTerminalAndFallback(t *testing.T) {
 	}
 }
 
+func TestRunGrokDeadlineAfterStreamedSuccess(t *testing.T) {
+	root := testutil.TempDir(t)
+	journalPath := filepath.Join(root, "state", "journal.db")
+	grok := filepath.Join(root, "grok")
+	const script = `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "grok 1.0.112"; exit 0; fi
+cat <<'JSON'
+{
+  "type": "result",
+  "subtype": "success",
+  "session_id": "fixture-grok",
+  "result": "stale answer"
+}
+JSON
+exec sleep 30
+`
+	if err := os.WriteFile(grok, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	code := a.run(context.Background(), []string{"--journal", journalPath, "run", "--adapter", "grok", "--timeout", "2s", "--", grok, "--output-format", "json", "-p", "test"})
+	if code != output.ExitCodeFor(output.CodeTimeout) {
+		t.Fatalf("expected timeout, exit=%d output=%s", code, stdout.String())
+	}
+	var doc output.ErrorDocument
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	rawID, _ := doc.Error.Details["execution_id"].(string)
+	id, err := ids.ParseExecutionID(rawID)
+	if err != nil {
+		t.Fatalf("%v %s", err, stdout.String())
+	}
+	journal, err := store.Open(journalPath, store.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	execution, err := journal.GetExecution(context.Background(), id)
+	if err != nil || execution.State != model.StateCancelled || nativeSessionID(execution) != "fixture-grok" {
+		t.Fatalf("expected cancellation after observing Grok session, state=%s session=%q err=%v", execution.State, nativeSessionID(execution), err)
+	}
+	outcome, err := journal.GetOutcome(context.Background(), id)
+	if err != nil || outcome.State != model.StateCancelled || outcome.Content != nil {
+		t.Fatalf("unexpected outcome after deadline: %+v err=%v", outcome, err)
+	}
+}
+
 func TestRunTimeoutTerminalizesExecution(t *testing.T) {
 	journalPath := filepath.Join(testutil.TempDir(t), "state", "journal.db")
 	var stdout, stderr bytes.Buffer
