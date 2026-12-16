@@ -1,6 +1,9 @@
 package adapter
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -45,6 +48,53 @@ func grokResumeArgv(base []string, sessionID, delivery string) ([]string, error)
 	}
 	base = withoutSessionSelection(base[:len(base)-1], "-r", "--resume")
 	return append(base, "-r", sessionID, "-p"), nil
+}
+
+// Grok 1.0.112 pretty-prints JSON amid line-oriented hook notices.
+// Track nesting across scanner reads so each byte is examined once and
+// nested results never become independent frames. The scanner bounds each
+// frame, while ingest applies the cumulative progress budget.
+func splitGrokFrames() bufio.SplitFunc {
+	var scanned, depth int
+	var quoted, escaped bool
+	return func(data []byte, atEOF bool) (int, []byte, error) {
+		if scanned == 0 {
+			body := bytes.TrimLeft(data, " \t\r\n")
+			if len(body) == 0 {
+				return len(data), nil, nil
+			}
+			if body[0] != '{' && body[0] != '[' {
+				return bufio.ScanLines(data, atEOF)
+			}
+			scanned = len(data) - len(body)
+		}
+		for ; scanned < len(data); scanned++ {
+			c := data[scanned]
+			switch {
+			case escaped:
+				escaped = false
+			case quoted && c == '\\':
+				escaped = true
+			case c == '"':
+				quoted = !quoted
+			case quoted:
+				continue
+			case c == '{' || c == '[':
+				depth++
+			case c == '}' || c == ']':
+				depth--
+				if depth == 0 {
+					end := scanned + 1
+					scanned = 0
+					if !json.Valid(data[:end]) {
+						return 0, nil, bufio.ErrFinalToken
+					}
+					return end, data[:end], nil
+				}
+			}
+		}
+		return 0, nil, nil
+	}
 }
 
 type grokParser struct{}

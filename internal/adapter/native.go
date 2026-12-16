@@ -1760,6 +1760,8 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 		}
 		if len(document) > limit {
 			record.addParseWarning(diagnosticStreamLimitExceeded)
+			// Keep draining so the child can finish writing and exit.
+			_, _ = io.Copy(io.Discard, r)
 			return
 		}
 		record.ingest(document, false)
@@ -1767,6 +1769,11 @@ func (a *NativeAdapter) readPipe(record *processRecord, r io.Reader, stderr bool
 	}
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 4096), maxStructuredRecordBytes)
+	if _, grok := record.parser.(grokParser); grok && !stderr {
+		scanner.Split(splitGrokFrames())
+		// A malformed or oversized frame can stop scanning before EOF.
+		defer io.Copy(io.Discard, r)
+	}
 	for scanner.Scan() {
 		record.ingest(scanner.Bytes(), stderr)
 	}
@@ -1845,11 +1852,19 @@ func (a *NativeAdapter) recordFor(ref SourceRef) *processRecord {
 	return nil
 }
 
+// A streamed Grok answer is provisional until finish reconciles the exit
+// status and cancellation under the same lock. Keep the session observable
+// while the child is still running, without publishing a stale success.
+func (p *processRecord) resultReadyLocked() bool {
+	_, grok := p.parser.(grokParser)
+	return p.result != nil && (!grok || !p.result.Success || p.exitCode != nil)
+}
+
 func (a *NativeAdapter) session(record *processRecord) Session {
 	record.mu.Lock()
 	defer record.mu.Unlock()
 	state, live := StateRunning, LivenessAlive
-	if record.result != nil {
+	if record.resultReadyLocked() {
 		state = record.result.State
 		live = LivenessExited
 	} else {
@@ -1873,7 +1888,7 @@ func (a *NativeAdapter) session(record *processRecord) Session {
 func (a *NativeAdapter) currentResult(record *processRecord) *Result {
 	record.mu.Lock()
 	defer record.mu.Unlock()
-	if record.result == nil {
+	if !record.resultReadyLocked() {
 		return nil
 	}
 	v := *record.result
@@ -2065,7 +2080,7 @@ func (a *NativeAdapter) Result(ctx context.Context, req ResultRequest) (Result, 
 	if record := a.recordFor(req.Ref); record != nil {
 		record.mu.Lock()
 		defer record.mu.Unlock()
-		if record.result != nil {
+		if record.resultReadyLocked() {
 			result := *record.result
 			result.SessionRef = record.ref
 			result.Data = cloneMap(record.result.Data)
