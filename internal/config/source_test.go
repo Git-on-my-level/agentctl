@@ -377,3 +377,62 @@ func TestSourceUpdateRejectsNonFastForwardAndPreservesAppliedState(t *testing.T)
 		t.Fatalf("non-fast-forward changed applied state: %#v", status)
 	}
 }
+
+func TestSourceUpdateSecuresGroupWritableManagedBundle(t *testing.T) {
+	remote, author, configPath, checkout := sourceFixture(t)
+	ctx := context.Background()
+	if _, err := InitSource(ctx, configPath, SourceSpec{Remote: remote, CheckoutPath: checkout}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	bundlePath := filepath.Join(checkout, defaultSourceBundle)
+	// A host with umask 0002 has Git check the bundle out group writable.
+	if err := os.Chmod(bundlePath, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadBundle(bundlePath); !errors.Is(err, ErrUnmanaged) {
+		t.Fatalf("LoadBundle accepted a group-writable bundle: %v", err)
+	}
+	status, err := SourceStatusReadOnly(ctx, configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.InSync || !containsString(status.Drift, "checkout_bundle") {
+		t.Fatalf("group-writable bundle was not reported as drift: %#v", status)
+	}
+	update, err := UpdateSource(ctx, configPath, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !update.Status.InSync || !update.Status.CheckoutClean {
+		t.Fatalf("no-op update did not secure the bundle: %#v", update.Status)
+	}
+
+	// A fetched revision checked out group writable is secured too.
+	if err := os.WriteFile(filepath.Join(author, "README.md"), []byte("docs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, author, "add", "README.md")
+	runGitTest(t, author, "commit", "--quiet", "-m", "docs")
+	runGitTest(t, author, "push", "--quiet", "origin", "main")
+	if err := os.Chmod(bundlePath, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	update, err = UpdateSource(ctx, configPath, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !update.Changed || !update.Status.InSync {
+		t.Fatalf("update did not stay in sync: %#v", update)
+	}
+	status, err = SourceStatusReadOnly(ctx, configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(bundlePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.InSync || info.Mode().Perm()&0o022 != 0 {
+		t.Fatalf("status=%#v bundle mode=%o", status, info.Mode().Perm())
+	}
+}

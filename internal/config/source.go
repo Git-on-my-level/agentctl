@@ -132,6 +132,9 @@ func RestoreSourceWithGit(ctx context.Context, git SourceGit, configPath string)
 	if strings.TrimSpace(string(commitBytes)) != state.AppliedCommit {
 		return SourceUpdate{}, fmt.Errorf("%w: managed checkout revision differs from applied state", ErrConflict)
 	}
+	if err := secureManagedBundleMode(state.Spec); err != nil {
+		return SourceUpdate{}, err
+	}
 	bundlePath := filepath.Join(state.Spec.CheckoutPath, filepath.FromSlash(state.Spec.BundlePath))
 	bundle, provenance, err := LoadBundle(bundlePath)
 	if err != nil {
@@ -378,6 +381,9 @@ func InitSourceWithGit(ctx context.Context, git SourceGit, configPath string, sp
 	if _, err := git.Run(ctx, stagingPath, "checkout", "--detach", "--force", commit); err != nil {
 		return SourceUpdate{}, err
 	}
+	if err := secureManagedBundleMode(stagedSpec); err != nil {
+		return SourceUpdate{}, err
+	}
 	if err := os.Rename(stagingPath, spec.CheckoutPath); err != nil {
 		return SourceUpdate{}, fmt.Errorf("activate config source checkout: %w", err)
 	}
@@ -478,6 +484,9 @@ func UpdateSourceWithGit(ctx context.Context, git SourceGit, configPath string, 
 	}
 	materialized := applyHostLocalConfig(previousConfig, MaterializeBundle(bundle))
 	if commit == state.AppliedCommit && bundleDigest == state.BundleSHA256 && configsEqual(previousConfig, materialized) {
+		if err := secureManagedBundleMode(state.Spec); err != nil {
+			return SourceUpdate{}, err
+		}
 		migrated := state.SchemaVersion != SourceSchemaVersion
 		if migrated {
 			state.SchemaVersion, state.LiveSHA256 = SourceSchemaVersion, currentLive
@@ -492,6 +501,9 @@ func UpdateSourceWithGit(ctx context.Context, git SourceGit, configPath string, 
 		return SourceUpdate{Changed: migrated, Status: status}, nil
 	}
 	if _, err := git.Run(ctx, state.Spec.CheckoutPath, "checkout", "--detach", "--force", commit); err != nil {
+		return SourceUpdate{}, err
+	}
+	if err := secureManagedBundleMode(state.Spec); err != nil {
 		return SourceUpdate{}, err
 	}
 	rollback := func(cause error) error {
@@ -717,6 +729,23 @@ func fetchSource(ctx context.Context, git SourceGit, spec SourceSpec) (string, B
 	}
 	digest := sha256.Sum256(bundleBytes)
 	return commit, bundle, hex.EncodeToString(digest[:]), nil
+}
+
+// secureManagedBundleMode strips group and world write bits from the bundle in
+// agentctl's own checkout. Git creates files with the process umask, so a host
+// with umask 0002 checks the bundle out 0664, which LoadBundle rightly rejects
+// for an arbitrary bundle path. Git tracks only the executable bit, so this
+// leaves the checkout clean.
+func secureManagedBundleMode(spec SourceSpec) error {
+	path := filepath.Join(spec.CheckoutPath, filepath.FromSlash(spec.BundlePath))
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 == 0 {
+		return nil
+	}
+	if err := os.Chmod(path, info.Mode().Perm()&^0o022); err != nil {
+		return fmt.Errorf("secure managed config bundle mode: %w", err)
+	}
+	return nil
 }
 
 func verifyManagedCheckout(ctx context.Context, git SourceGit, spec SourceSpec) error {
