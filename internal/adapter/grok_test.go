@@ -2,10 +2,12 @@ package adapter
 
 import (
 	"fmt"
+	"io"
 	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 func TestGrokStream(t *testing.T) {
@@ -135,4 +137,119 @@ func fakeExitError(t *testing.T, code int) error {
 		t.Fatal("expected a nonzero exit")
 	}
 	return err
+}
+
+func readGrokStdout(stdout io.Reader) *processRecord {
+	a := NewGrok().(*NativeAdapter)
+	p := &processRecord{parser: a.config.Parser, wholeStdout: a.config.WholeStdout, ref: SourceRef{Adapter: "grok"}, done: make(chan struct{})}
+	p.pipes.Add(1)
+	a.readPipe(p, stdout, false)
+	return p
+}
+
+func TestGrokTerminalAfterProgressBudget(t *testing.T) {
+	progress := `{"type":"assistant","text":"` + strings.Repeat("x", 4096) + `"}` + "\n"
+	prefix := strings.Repeat(progress, defaultOutputLimit/len(progress)+1)
+	p := readGrokStdout(strings.NewReader(prefix + `{"type":"result","result":"final"}`))
+	p.finish(nil)
+	if p.result == nil || !p.result.Success || p.result.Content != "final" {
+		t.Fatalf("lost terminal frame after %d bytes of progress", len(prefix))
+	}
+}
+
+func TestGrokFragmentedFrames(t *testing.T) {
+	const stream = `Hooks loaded with 2 errors.
+[
+  {"type":"result","result":"injected"}
+]
+{"type":"assistant","text":"escaped quote \" and braces } ]"}
+{"type":"result","result":"final { \\"}`
+	p := readGrokStdout(iotest.OneByteReader(strings.NewReader(stream)))
+	p.finish(nil)
+	if p.result == nil || !p.result.Success || p.result.Content != `final { \` {
+		t.Fatalf("unexpected fragmented result: %+v", p.result)
+	}
+}
+
+func TestGrokLargeTerminalDocument(t *testing.T) {
+	answer := strings.Repeat("x", 1<<20)
+	document := fmt.Sprintf(`{
+  "type": "result",
+  "text": %q,
+  "result": %q
+}`, answer, answer)
+	p := readGrokStdout(strings.NewReader(document))
+	p.finish(nil)
+	if p.result == nil || !p.result.Success || p.result.Content != answer || p.result.ContentTruncated {
+		t.Fatalf("lost or truncated answer from %d-byte terminal document", len(document))
+	}
+}
+
+func TestGrokDrainsOversizedStdout(t *testing.T) {
+	stdout := strings.NewReader(`{"type":"result","result":"` + strings.Repeat("x", maxStructuredRecordBytes+(256<<10)) + `"}`)
+	p := readGrokStdout(stdout)
+	if remaining := stdout.Len(); remaining != 0 {
+		t.Fatalf("left %d bytes unread on stdout", remaining)
+	}
+	if p.result != nil || !reflect.DeepEqual(p.parseWarnings, []string{diagnosticRecordTooLarge}) {
+		t.Fatalf("expected only a record size warning, got result=%t warnings=%v", p.result != nil, p.parseWarnings)
+	}
+}
+
+func TestGrok10112Stdout(t *testing.T) {
+	// Sanitized --output-format json --permission-mode plan response.
+	const document = `{
+  "text": "HELLO",
+  "stopReason": "end_turn",
+  "sessionId": "fixture",
+  "requestId": "request",
+  "cwd": "/fixture",
+  "thought": "private",
+  "usage": {
+    "input_tokens": 12528,
+    "cache_read_input_tokens": 3840,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 102,
+    "reasoning_tokens": 101,
+    "total_tokens": 16470,
+    "inputTokens": 12528,
+    "outputTokens": 102,
+    "cacheReadTokens": 3840,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 101
+  },
+  "num_turns": 1,
+  "total_cost_usd": 0.00937992,
+  "total_cost_usd_ticks": 93799200,
+  "modelUsage": {
+    "grok-4.7-build": {
+      "inputTokens": 12528,
+      "outputTokens": 102,
+      "cacheReadInputTokens": 3840,
+      "cacheCreationInputTokens": 0,
+      "modelCalls": 1,
+      "costUSD": 0.00937992
+    }
+  },
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 3026,
+  "duration_api_ms": 3026,
+  "result": "HELLO",
+  "session_id": "fixture"
+}`
+	answer := strings.Repeat("HELLO", 1200)
+	p := readGrokStdout(strings.NewReader("Hooks loaded with 2 errors. See /hooks or grok inspect.\n" + strings.ReplaceAll(document, "HELLO", answer)))
+	p.finish(nil)
+	if p.result == nil || !p.result.Success || p.result.Content != answer || p.ref.OpaqueID != "fixture" {
+		t.Fatalf("result=%+v ref=%+v", p.result, p.ref)
+	}
+	for _, input := range []string{`{"type":"tool_result","nested":
+{"type":"result","result":"injected"}
+}`, document[:len(document)-1]} {
+		if p := readGrokStdout(strings.NewReader(input)); p.result != nil {
+			t.Fatalf("unexpected terminal result: %+v", p.result)
+		}
+	}
 }
