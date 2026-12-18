@@ -241,3 +241,43 @@ func TestResolveAppliesActiveOverridesAndIgnoresExpired(t *testing.T) {
 		t.Fatalf("expected multica-worker-2 after excluding multica-worker-1, got %+v", resExcl)
 	}
 }
+
+func TestResolveT3FiltersUnmappedAndFailsClosedOnAllExplicitOnly(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	reset := now.Add(48 * time.Hour)
+	profile := testRoutingProfile(false)
+	profile.Capacity.Pools["unmapped_only"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "opencode", Model: "morph/morph-dsv41flash-1214", Account: "morph"},
+		},
+	}
+	profile.Capacity.Pools["devin_only"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "devin", Model: "swe-2-high", Account: "devin"},
+		},
+	}
+	profile.RoutingPolicy.WorkTypes["unmapped_work"] = config.WorkTypePolicy{
+		Pools: []string{"unmapped_only"}, TaskLength: "short",
+	}
+	profile.RoutingPolicy.WorkTypes["devin_work"] = config.WorkTypePolicy{
+		Pools: []string{"devin_only"}, TaskLength: "long",
+	}
+	facts := &capacity.Facts{
+		SchemaVersion: 1,
+		GeneratedAt:   now,
+		Accounts: []capacity.Account{
+			{ID: "morph", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.10, ResetsAt: &reset}}},
+			{ID: "devin", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.10, ResetsAt: &reset}}},
+		},
+	}
+
+	if _, err := Resolve(ResolveRequest{Work: "unmapped_work", Mode: ResolveModeT3}, profile, facts, nil, nil, now); err == nil {
+		t.Fatalf("expected unmapped T3 account to be filtered out instead of leaking raw account name")
+	}
+	if _, err := Resolve(ResolveRequest{Work: "devin_work", Mode: ResolveModeT3}, profile, facts, nil, nil, now); err == nil {
+		t.Fatalf("expected all-explicit_only pool without override to fail closed in T3 mode")
+	}
+	if _, err := Resolve(ResolveRequest{Work: "devin_work", State: "local_dirty", Mode: ResolveModeCLI}, profile, facts, nil, nil, now); err == nil {
+		t.Fatalf("expected all-explicit_only pool without override to fail closed in CLI mode")
+	}
+}

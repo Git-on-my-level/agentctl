@@ -176,6 +176,9 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 		if err != nil {
 			return ResolveResult{}, err
 		}
+		if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
+			return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+		}
 		applyPoolScore(&res, scored, instanceMap, true)
 		res.Reason = buildResolveReason(res)
 		return res, nil
@@ -233,6 +236,9 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 			if profile.Capacity != nil && len(profile.Capacity.Pools) > 0 {
 				scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
 				if err == nil {
+					if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
+						return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+					}
 					applyPoolScore(&res, scored, nil, false)
 				}
 			} else if len(workPolicy.Pools) > 0 {
@@ -257,6 +263,9 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 		if profile.Capacity != nil && len(profile.Capacity.Pools) > 0 {
 			scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
 			if err == nil {
+				if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
+					return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+				}
 				applyPoolScore(&res, scored, nil, false)
 			}
 		} else if len(workPolicy.Pools) > 0 {
@@ -459,11 +468,15 @@ func scorePoolSet(
 			}
 			t3Inst := ""
 			if t3Mode {
-				inst, ok := lookupT3Instance(cand.Account, instanceMap)
-				if len(instanceMap) > 0 && !ok {
+				var ok bool
+				if len(instanceMap) > 0 {
+					t3Inst, ok = lookupT3Instance(cand.Account, instanceMap)
+				} else {
+					t3Inst, ok = accountToT3Instance(cand.Account, nil)
+				}
+				if !ok {
 					continue
 				}
-				t3Inst = inst
 			}
 			pinned := directives.isPinned(cand.Account, poolName, harness, provider)
 			preferred := directives.isPreferred(cand.Account, poolName, harness, provider)
@@ -613,11 +626,15 @@ func appendOverriddenEntries(
 			}
 			t3Inst := ""
 			if t3Mode {
-				inst, ok := lookupT3Instance(cand.Account, instanceMap)
-				if len(instanceMap) > 0 && !ok {
+				var ok bool
+				if len(instanceMap) > 0 {
+					t3Inst, ok = lookupT3Instance(cand.Account, instanceMap)
+				} else {
+					t3Inst, ok = accountToT3Instance(cand.Account, nil)
+				}
+				if !ok {
 					continue
 				}
-				t3Inst = inst
 			}
 			dedupKey := strings.Join([]string{harness, cand.Model, cand.Effort, cand.Account}, "\x00")
 			if _, dup := seen[dedupKey]; dup {
@@ -1015,38 +1032,44 @@ func T3InstanceToAccount(instanceID string) string {
 }
 
 // AccountToT3Instance maps a capacity account ID to a T3 providerInstanceId,
-// preferring an explicit instanceMap from --instances when present.
+// preferring an explicit instanceMap from --instances when present. Returns ""
+// when the account has no known T3 provider instance mapping.
 func AccountToT3Instance(account string, instanceMap map[string]string) string {
+	inst, _ := accountToT3Instance(account, instanceMap)
+	return inst
+}
+
+func accountToT3Instance(account string, instanceMap map[string]string) (string, bool) {
 	if inst, ok := lookupT3Instance(account, instanceMap); ok {
-		return inst
+		return inst, true
 	}
 	acct := strings.ToLower(strings.TrimSpace(account))
 	switch acct {
 	case "claude-1":
-		return "claudeAgent"
+		return "claudeAgent", true
 	case "claude-2":
-		return "claudeAgent_2"
+		return "claudeAgent_2", true
 	case "codex":
-		return "codex"
+		return "codex", true
 	case "codex-2":
-		return "codex_2"
+		return "codex_2", true
 	case "cursor-1", "cursor-2":
-		return "cursor"
+		return "cursor", true
 	case "antigravity":
-		return "antigravity"
+		return "antigravity", true
 	case "devin":
-		return "devin"
+		return "devin", true
 	default:
 		if suffix, ok := strings.CutPrefix(acct, "claude-"); ok && suffix != "" {
-			return "claudeAgent_" + suffix
+			return "claudeAgent_" + suffix, true
 		}
 		if suffix, ok := strings.CutPrefix(acct, "codex-"); ok && suffix != "" {
-			return "codex_" + suffix
+			return "codex_" + suffix, true
 		}
 		if suffix, ok := strings.CutPrefix(acct, "cursor-"); ok && suffix != "" {
-			return "cursor_" + suffix
+			return "cursor_" + suffix, true
 		}
-		return acct
+		return "", false
 	}
 }
 

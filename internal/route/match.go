@@ -157,22 +157,22 @@ func matchModels(tokens []string, models []ModelRecord) []ModelHit {
 	type key struct{ adapter, model string }
 	best := map[key]ModelHit{}
 	for _, model := range models {
-		keywords := append([]string(nil), model.Aliases...)
+		exactKeywords := append([]string(nil), model.Aliases...)
+		var fuzzyKeywords []string
 		if model.Model == "" {
 			// Family records own adapter/family vocabulary. Keep that reviewed
 			// vocabulary exact so ordinary prose such as "open" or "code" does
 			// not become an OpenAI/Codex selector.
-			keywords = append([]string{model.Adapter}, keywords...)
+			exactKeywords = append([]string{model.Adapter}, exactKeywords...)
 		} else {
-			// A concrete preference is selected by its model slug or explicit
-			// aliases, never merely because it shares an adapter with another
-			// preferred model.
-			keywords = append([]string{model.Model}, keywords...)
+			// A concrete preference is selected by exact alias match (so prose
+			// like "open" never fuzzy-matches "opencode") or by its model slug.
+			fuzzyKeywords = []string{model.Model}
 		}
 		for _, tok := range tokens {
-			score, kind := scoreToken(tok, keywords)
-			if model.Model == "" && kind != "exact" {
-				continue
+			score, kind := scoreTokenExact(tok, exactKeywords)
+			if score == 0 && len(fuzzyKeywords) > 0 {
+				score, kind = scoreToken(tok, fuzzyKeywords)
 			}
 			if score == 0 {
 				continue
@@ -231,6 +231,16 @@ func filterModelHitsByTokenQuality(hits []ModelHit) []ModelHit {
 		}
 	}
 	return out
+}
+
+func scoreTokenExact(token string, keywords []string) (int, string) {
+	for _, raw := range keywords {
+		kw := normalizeKeyword(raw)
+		if kw != "" && token == kw {
+			return scoreExact, "exact"
+		}
+	}
+	return 0, ""
 }
 
 func scoreToken(token string, keywords []string) (int, string) {
