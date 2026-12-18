@@ -42,12 +42,12 @@ const HeadroomFloor = 0.05
 
 // Reason says why a candidate was chosen. Values are stable identifiers.
 const (
-	ReasonSoonestReset          = "soonest_reset"
-	ReasonDrainBeforeReset      = "drain_before_reset"
+	ReasonSoonestReset           = "soonest_reset"
+	ReasonDrainBeforeReset       = "drain_before_reset"
 	ReasonCrossProviderStranding = "cross_provider_stranding"
-	ReasonConfiguredOrder       = "configured_order"
-	ReasonAllOverThreshold      = "all_over_threshold"
-	ReasonAllExplicitOnly       = "all_explicit_only"
+	ReasonConfiguredOrder        = "configured_order"
+	ReasonAllOverThreshold       = "all_over_threshold"
+	ReasonAllExplicitOnly        = "all_explicit_only"
 )
 
 // ScoringPolicy configures dynamic ceilings, banked-reset unlock, and

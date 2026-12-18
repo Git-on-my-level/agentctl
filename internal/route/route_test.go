@@ -4,13 +4,13 @@ import "testing"
 
 func TestAdapterForModelFamily(t *testing.T) {
 	cases := map[string]string{
-		"":         "",
-		"auto":     "",
-		"openclaw": "openclaw",
-		"zcode":    "zcode",
-		"devin":    "devin",
-		"swe":      "devin",
-		"fusion":   "devin",
+		"":             "",
+		"auto":         "",
+		"openclaw":     "openclaw",
+		"zcode":        "zcode",
+		"devin":        "devin",
+		"swe":          "devin",
+		"fusion":       "devin",
 		"glm":          "omp",
 		"open_weight":  "omp",
 		"opencode":     "opencode",
