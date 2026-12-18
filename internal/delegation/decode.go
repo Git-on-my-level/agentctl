@@ -19,7 +19,7 @@ const (
 
 var allowedKeys = map[string]map[string]struct{}{
 	"$":                   {"schema_version": {}, "request_key": {}, "selector": {}},
-	"$.selector":          {"harness": {}, "family": {}, "version": {}, "model": {}, "host": {}, "pool": {}, "settings": {}},
+	"$.selector":          {"harness": {}, "family": {}, "version": {}, "model": {}, "host": {}, "pool": {}, "work": {}, "state": {}, "settings": {}},
 	"$.selector.settings": {"speed": {}, "effort": {}, "access": {}, "auto_compact_window": {}, "environment": {}, "branch": {}, "repo": {}, "handoff_contract": {}},
 }
 
@@ -258,12 +258,18 @@ func validateRequest(req Request) error {
 	if strings.TrimSpace(req.RequestKey) == "" {
 		return requestError("required_field", "request_key is required", "$.request_key", "$")
 	}
-	if strings.TrimSpace(req.Selector.Pool) != "" {
+	if strings.TrimSpace(req.Selector.Work) != "" {
+		if err := validateWorkSelector(req.Selector); err != nil {
+			return err
+		}
+	} else if strings.TrimSpace(req.Selector.State) != "" {
+		return requestError("state_requires_work", "selector.state requires selector.work", "$.selector.state", "$.selector")
+	} else if strings.TrimSpace(req.Selector.Pool) != "" {
 		if err := validatePoolSelector(req.Selector); err != nil {
 			return err
 		}
 	} else if !selectorConstraintPresent(req.Selector) {
-		return requestError("required_constraint", "selector requires family, model or pool", "$.selector", "$.selector")
+		return requestError("required_constraint", "selector requires family, model, pool, or work", "$.selector", "$.selector")
 	}
 	if req.Selector.Settings != nil {
 		switch strings.ToLower(strings.TrimSpace(req.Selector.Settings.Access)) {
@@ -275,6 +281,30 @@ func validateRequest(req Request) error {
 		case "", HandoffContractDefault, HandoffContractNone:
 		default:
 			return requestError("invalid_handoff_contract", "settings.handoff_contract must be default or none", "$.selector.settings.handoff_contract", "$.selector.settings")
+		}
+	}
+	return nil
+}
+
+// validateWorkSelector refuses constraints that routing_policy decides.
+func validateWorkSelector(sel Selector) error {
+	for _, field := range []struct{ name, value string }{
+		{"pool", sel.Pool},
+		{"harness", sel.Harness},
+		{"family", sel.Family},
+		{"version", sel.Version},
+		{"model", sel.Model},
+	} {
+		if strings.TrimSpace(field.value) != "" {
+			return requestError("work_conflict", "work cannot be combined with "+field.name, "$.selector."+field.name, "$.selector")
+		}
+	}
+	if sel.Settings != nil {
+		if strings.TrimSpace(sel.Settings.Speed) != "" {
+			return requestError("work_conflict", "work cannot be combined with speed", "$.selector.settings.speed", "$.selector.settings")
+		}
+		if strings.TrimSpace(sel.Settings.Effort) != "" {
+			return requestError("work_conflict", "work cannot be combined with effort", "$.selector.settings.effort", "$.selector.settings")
 		}
 	}
 	return nil

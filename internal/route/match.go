@@ -75,28 +75,6 @@ var glueWords = map[string]struct{}{
 	"please": {}, "at": {}, "in": {}, "from": {},
 }
 
-// BuiltinModelCatalog is the reviewed family→adapter map used when config
-// has no preferred[] entries. Model slugs stay empty so callers still pick
-// the native default.
-func BuiltinModelCatalog() []ModelRecord {
-	return []ModelRecord{
-		{Adapter: "codex", Aliases: []string{"gpt", "openai", "openai-gpt", "codex"}},
-		{Adapter: "claude", Aliases: []string{"claude", "anthropic", "anthropic-claude"}},
-		{Adapter: "cursor", Aliases: []string{"cursor", "composer", "grok", "cursor-composer", "cursor-grok"}},
-		{Adapter: "omp", Aliases: []string{"glm", "omp", "open-weight", "open_weight", "openweight"}},
-		{Adapter: "openclaw", Aliases: []string{"openclaw"}},
-		{Adapter: "hermes", Aliases: []string{"hermes"}},
-		{Adapter: "antigravity", Aliases: []string{"antigravity", "agy"}},
-		{Adapter: "opencode", Aliases: []string{"opencode"}},
-		{Adapter: "zcode", Aliases: []string{"zcode"}},
-		{Adapter: "devin", Aliases: []string{"devin", "swe", "swe-2", "swe-2-high", "fusion"}},
-		// Cloud is never reached through a family alias, only by its own name.
-		{Adapter: "devin-cloud", Aliases: []string{"devin-cloud"}},
-		{Adapter: "codex-cloud", Aliases: []string{"codex-cloud"}},
-		{Adapter: "claude-cloud", Aliases: []string{"claude-cloud"}},
-	}
-}
-
 func Tokenize(query string) []string {
 	raw := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool {
 		return unicode.IsSpace(r) || r == ',' || r == '/'

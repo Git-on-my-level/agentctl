@@ -1,0 +1,243 @@
+package route
+
+import (
+	"testing"
+	"time"
+
+	"github.com/Git-on-my-level/agentctl/internal/capacity"
+	"github.com/Git-on-my-level/agentctl/internal/config"
+)
+
+func testRoutingProfile(withCloud bool) config.Profile {
+	pools := map[string]config.CapacityPool{
+		"implement": {
+			Candidates: []config.CapacityCandidate{
+				{Harness: "codex", Model: "gpt-5.4", Account: "codex"},
+				{Harness: "codex", Model: "gpt-5.4", Account: "codex-2"},
+				{Harness: "devin", Model: "swe-2-high", Account: "devin"},
+			},
+		},
+		"ui": {
+			Candidates: []config.CapacityCandidate{
+				{Harness: "claude", Model: "claude-opus-4-6", Account: "claude-1"},
+				{Harness: "claude", Model: "claude-opus-4-6", Account: "claude-2"},
+			},
+		},
+		"astra": {
+			Candidates: []config.CapacityCandidate{
+				{Harness: "codex", Model: "gpt-5.4", Effort: "xhigh", Account: "codex"},
+				{Harness: "codex", Model: "gpt-5.4", Effort: "xhigh", Account: "codex-2"},
+			},
+		},
+		"review": {
+			Candidates: []config.CapacityCandidate{
+				{Harness: "codex", Model: "gpt-5.4", Account: "codex"},
+				{Harness: "codex", Model: "gpt-5.4", Account: "codex-2"},
+			},
+		},
+	}
+	if withCloud {
+		pools["cloud-codex"] = config.CapacityPool{
+			Candidates: []config.CapacityCandidate{
+				{Harness: "codex-cloud", Model: "gpt-5.4", Account: "codex", Environments: map[string]string{"owner/repo": "env-codex-1"}},
+				{Harness: "codex-cloud", Model: "gpt-5.4", Account: "codex-2", Environments: map[string]string{"owner/repo": "env-codex-2"}},
+			},
+		}
+		pools["cloud-claude"] = config.CapacityPool{
+			Candidates: []config.CapacityCandidate{
+				{Harness: "claude-cloud", Model: "claude-opus-4-6", Account: "claude-1", Environments: map[string]string{"owner/repo": "env_claude_1"}},
+				{Harness: "claude-cloud", Model: "claude-opus-4-6", Account: "claude-2", Environments: map[string]string{"owner/repo": "env_claude_2"}},
+			},
+		}
+	}
+	return config.Profile{
+		Route: &config.Route{
+			ThisHost: "m1-mac-studio",
+			Hosts:    map[string]string{"studio": "m1-mac-studio", "worker1": "multica-worker-1"},
+			SSHHosts: map[string]string{"multica-worker-1": "multica-worker-1.tail"},
+		},
+		Capacity: &config.Capacity{Pools: pools},
+		RoutingPolicy: &config.RoutingPolicy{
+			SchemaVersion: 1,
+			Accounts: map[string]config.AccountPolicy{
+				"devin": {RoutingMode: capacity.RoutingModeExplicitOnly, ReservedFor: []string{"ios", "grok-bot"}},
+			},
+			WorkTypes: map[string]config.WorkTypePolicy{
+				"coding":      {Pools: []string{"implement", "ui"}, CloudPools: []string{"cloud-codex", "cloud-claude"}, QualityStrict: false, TaskLength: "long"},
+				"hard_coding": {Pools: []string{"astra"}, CloudPools: []string{"cloud-codex"}, QualityStrict: true, TaskLength: "long"},
+				"review":      {Pools: []string{"review"}, CloudPools: []string{"cloud-codex"}, QualityStrict: true, TaskLength: "short"},
+			},
+			StatePools: map[string]config.StatePoolPolicy{
+				"code_only":   {Priority: []string{"cloud", "worker_vm", "idle_mac", "local"}, Requires: nil},
+				"prod_ro":     {Priority: []string{"prod_ro", "local"}, Requires: []string{"prod-ro"}},
+				"macos_xcode": {Priority: []string{"macos_xcode"}, Requires: []string{"macos", "xcode"}},
+				"local_dirty": {Priority: []string{"local"}, Requires: []string{"local"}},
+			},
+			HostCapabilities: map[string][]string{
+				"omi-control-01":   {"linux", "prod-ro"},
+				"multica-worker-1": {"linux", "worker_vm", "code_only"},
+				"multica-worker-2": {"linux", "worker_vm", "code_only"},
+				"m1-mac-studio":    {"macos", "xcode", "macos_xcode", "desktop-e2e", "prod-ro"},
+				"omi-mac-mini":     {"macos", "xcode", "macos_xcode", "idle_mac"},
+			},
+		},
+	}
+}
+
+func TestResolveCLIModeCloudFirstThenWorkerVMFallback(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	codexReset := now.Add(72 * time.Hour)
+	codex2Reset := now.Add(70 * time.Hour)
+	creditExp := now.Add(7 * 24 * time.Hour)
+	claude2Reset := now.Add(10 * time.Hour)
+	devinReset := now.Add(5 * time.Hour)
+
+	facts := &capacity.Facts{
+		SchemaVersion: 1,
+		GeneratedAt:   now,
+		Accounts: []capacity.Account{
+			{ID: "devin", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.10, ResetsAt: &devinReset}}},
+			{ID: "codex", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.39, ResetsAt: &codexReset}}},
+			{
+				ID:                        "codex-2",
+				Windows:                   []capacity.Window{{Name: "weekly", UsedRatio: 0.95, ResetsAt: &codex2Reset}},
+				ResetCreditsAvailable:     1.0,
+				ResetCreditsNextExpiresAt: &creditExp,
+			},
+			{ID: "claude-2", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.90, ResetsAt: &claude2Reset}}},
+		},
+	}
+
+	// With cloud pools configured: cloud wins first; devin (explicit_only) is skipped;
+	// codex-2 unlocks to 1.00 via expiring reset credit.
+	res, err := Resolve(ResolveRequest{Work: "coding", State: "code_only", Mode: ResolveModeCLI, Repo: "owner/repo"}, testRoutingProfile(true), facts, nil, nil, now)
+	if err != nil {
+		t.Fatalf("Resolve cloud: %v", err)
+	}
+	if res.Placement != "cloud" || res.Account == "devin" {
+		t.Fatalf("expected cloud placement and non-devin account: %+v", res)
+	}
+
+	// Without cloud pools: falls through to worker_vm (multica-worker-1)!
+	resVM, err := Resolve(ResolveRequest{Work: "coding", State: "code_only", Mode: ResolveModeCLI}, testRoutingProfile(false), facts, nil, nil, now)
+	if err != nil {
+		t.Fatalf("Resolve worker_vm: %v", err)
+	}
+	if resVM.Placement != "worker_vm" || resVM.Host != "multica-worker-1" {
+		t.Fatalf("expected worker_vm / multica-worker-1, got %+v", resVM)
+	}
+	if resVM.Account == "devin" {
+		t.Fatalf("devin explicit_only leaked into auto coding selection: %+v", resVM)
+	}
+}
+
+func TestResolveT3ModeEmitsProviderInstanceIDAndCrossProviderStranding(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	in10h := now.Add(10 * time.Hour)
+	in12h := now.Add(12 * time.Hour)
+	in96h := now.Add(96 * time.Hour)
+
+	facts := &capacity.Facts{
+		SchemaVersion: 1,
+		GeneratedAt:   now,
+		Accounts: []capacity.Account{
+			{ID: "claude-2", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.90, ResetsAt: &in10h}}},
+			{ID: "claude-1", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.30, ResetsAt: &in96h}}},
+			{ID: "codex-2", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.20, ResetsAt: &in12h}}},
+			{ID: "codex", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.40, ResetsAt: &in96h}}},
+		},
+	}
+
+	res, err := Resolve(ResolveRequest{
+		Work:      "coding",
+		State:     "code_only",
+		Mode:      ResolveModeT3,
+		Instances: []string{"claudeAgent", "claudeAgent_2", "codex", "codex_2"},
+	}, testRoutingProfile(true), facts, nil, nil, now)
+	if err != nil {
+		t.Fatalf("Resolve t3: %v", err)
+	}
+	// coding has quality_strict=false; codex-2 has much higher stranded rate than claude-2.
+	if res.Account != "codex-2" || res.T3ProviderInstanceID != "codex_2" || res.SelectionReason != capacity.ReasonCrossProviderStranding {
+		t.Fatalf("expected codex-2 / codex_2 via cross_provider_stranding, got %+v", res)
+	}
+	if res.EffectiveCeiling != 0.95 {
+		t.Fatalf("effective_ceiling=%v want 0.95", res.EffectiveCeiling)
+	}
+}
+
+func TestResolveMulticaModeEmitsRequiresAndCapabilityHosts(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	reset := now.Add(24 * time.Hour)
+	facts := &capacity.Facts{
+		SchemaVersion: 1,
+		GeneratedAt:   now,
+		Accounts:      []capacity.Account{{ID: "codex", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.25, ResetsAt: &reset}}}},
+	}
+
+	// macos_xcode -> requires ["macos", "xcode"], hosts m1-mac-studio & omi-mac-mini.
+	resMac, err := Resolve(ResolveRequest{Work: "hard_coding", State: "macos_xcode", Mode: ResolveModeMultica}, testRoutingProfile(true), facts, nil, nil, now)
+	if err != nil {
+		t.Fatalf("Resolve multica macos_xcode: %v", err)
+	}
+	if resMac.Placement != "macos_xcode" || len(resMac.MulticaRequires) != 2 || resMac.MulticaRequires[0] != "macos" || resMac.MulticaRequires[1] != "xcode" {
+		t.Fatalf("unexpected macos_xcode multica result: %+v", resMac)
+	}
+	if len(resMac.Hosts) != 2 || resMac.Hosts[0] != "m1-mac-studio" || resMac.Hosts[1] != "omi-mac-mini" {
+		t.Fatalf("unexpected macos_xcode hosts: %+v", resMac.Hosts)
+	}
+
+	// prod_ro -> matches normalized "prod-ro" on omi-control-01 & m1-mac-studio.
+	resProd, err := Resolve(ResolveRequest{Work: "review", State: "prod_ro", Mode: ResolveModeMultica}, testRoutingProfile(false), facts, nil, nil, now)
+	if err != nil {
+		t.Fatalf("Resolve multica prod_ro: %v", err)
+	}
+	if resProd.Placement != "prod_ro" || len(resProd.MulticaRequires) != 1 || resProd.MulticaRequires[0] != "prod-ro" {
+		t.Fatalf("unexpected prod_ro result: %+v", resProd)
+	}
+	if resProd.EffectiveCeiling != 0.98 {
+		t.Fatalf("review is task_length=short, expected effective_ceiling=0.98, got %v", resProd.EffectiveCeiling)
+	}
+}
+
+func TestResolveAppliesActiveOverridesAndIgnoresExpired(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	reset := now.Add(48 * time.Hour)
+	facts := &capacity.Facts{
+		SchemaVersion: 1,
+		GeneratedAt:   now,
+		Accounts: []capacity.Account{
+			{ID: "devin", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.10, ResetsAt: &reset}}},
+			{ID: "codex", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.20, ResetsAt: &reset}}},
+			{ID: "claude-1", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.30, ResetsAt: &reset}}},
+		},
+	}
+
+	// Active pin override unlocks explicit_only devin!
+	expFuture := now.Add(2 * time.Hour)
+	expPast := now.Add(-time.Minute)
+	overrides := []RouteOverride{
+		{ID: "ov-expired", Action: OverrideActionPin, Target: "claude-1", ExpiresAt: &expPast},
+		{ID: "ov-pin-devin", Action: OverrideActionPin, Target: "devin", Work: []string{"coding"}, ExpiresAt: &expFuture, Reason: "ios sprint"},
+	}
+
+	res, err := Resolve(ResolveRequest{Work: "coding", State: "local_dirty", Mode: ResolveModeCLI}, testRoutingProfile(false), facts, overrides, nil, now)
+	if err != nil {
+		t.Fatalf("Resolve with pin override: %v", err)
+	}
+	if res.Account != "devin" || len(res.ActiveOverrides) != 1 || res.ActiveOverrides[0].ID != "ov-pin-devin" {
+		t.Fatalf("expected active pin override to select devin and ignore expired: %+v", res)
+	}
+
+	// Active exclude override removes multica-worker-1 and picks multica-worker-2.
+	exclOverrides := []RouteOverride{
+		{ID: "ov-excl-w1", Action: OverrideActionExclude, Target: "multica-worker-1", ExpiresAt: &expFuture, Reason: "maintenance"},
+	}
+	resExcl, err := Resolve(ResolveRequest{Work: "coding", State: "code_only", Mode: ResolveModeCLI}, testRoutingProfile(false), facts, exclOverrides, nil, now)
+	if err != nil {
+		t.Fatalf("Resolve with exclude override: %v", err)
+	}
+	if resExcl.Host != "multica-worker-2" {
+		t.Fatalf("expected multica-worker-2 after excluding multica-worker-1, got %+v", resExcl)
+	}
+}

@@ -83,6 +83,7 @@ type Profile struct {
 	Multica          *Multica           `json:"multica,omitempty"`
 	AgentPreferences *AgentPreferences  `json:"agent_preferences,omitempty"`
 	Route            *Route             `json:"route,omitempty"`
+	RoutingPolicy    *RoutingPolicy     `json:"routing_policy,omitempty"`
 	Delegation       *DelegationPolicy  `json:"delegation,omitempty"`
 	Admission        *admission.Config  `json:"admission,omitempty"`
 	Capacity         *Capacity          `json:"capacity,omitempty"`
@@ -266,6 +267,11 @@ func (c Config) Validate() error {
 		if profile.Route != nil {
 			if err := profile.Route.Validate(); err != nil {
 				return fmt.Errorf("profile %q route: %w", name, err)
+			}
+		}
+		if profile.RoutingPolicy != nil {
+			if err := profile.RoutingPolicy.Validate(); err != nil {
+				return fmt.Errorf("profile %q: %w", name, err)
 			}
 		}
 		if err := profile.Admission.Validate(); err != nil {

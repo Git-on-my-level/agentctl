@@ -41,7 +41,12 @@ type Selector struct {
 	// Model. The delegate command may also route a family or model through
 	// the one pool that runs exactly that harness and model; this package
 	// never does.
-	Pool     string    `json:"pool,omitempty"`
+	Pool string `json:"pool,omitempty"`
+	// Work and State select a declarative routing_policy work type and optional
+	// state pool (default "code_only"), which delegate resolves into a pool and
+	// placement before pool selection.
+	Work     string    `json:"work,omitempty"`
+	State    string    `json:"state,omitempty"`
 	Settings *Settings `json:"settings,omitempty"`
 }
 

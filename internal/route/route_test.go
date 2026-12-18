@@ -11,11 +11,17 @@ func TestAdapterForModelFamily(t *testing.T) {
 		"devin":    "devin",
 		"swe":      "devin",
 		"fusion":   "devin",
-		"glm":      "omp",
-		"opencode": "opencode",
-		"gpt":      "codex",
-		"grok":     "cursor",
-		"claude":   "claude",
+		"glm":          "omp",
+		"open_weight":  "omp",
+		"opencode":     "opencode",
+		"gpt":          "codex",
+		"grok":         "cursor",
+		"claude":       "claude",
+		"swe-2":        "devin",
+		"codex-cloud":  "codex-cloud",
+		"claude-cloud": "claude-cloud",
+		"cursor-cloud": "cursor-cloud",
+		"devin-cloud":  "devin-cloud",
 	}
 	for in, want := range cases {
 		got, err := AdapterForModelFamily(in)
