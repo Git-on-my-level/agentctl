@@ -2,7 +2,6 @@ package adapter
 
 import (
 	"runtime"
-
 	"strings"
 
 	"github.com/Git-on-my-level/agentctl/internal/admission"
@@ -33,11 +32,15 @@ func mergeEnvironment(env, overrides []string) []string {
 // itself before coordinating further work. Explicit LaunchRequest.Env entries
 // are applied after this filter, so a caller can set a child-specific value.
 func WithoutCallerDeclaration(env []string) []string {
+	return withoutEnvironmentKeys(env, CallerHarnessEnv, CallerProviderEnv, CallerSessionEnv, admission.PriorityEnv)
+}
+
+func withoutEnvironmentKeys(env []string, keys ...string) []string {
 	filtered := make([]string, 0, len(env))
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
 		declared := false
-		for _, name := range []string{CallerHarnessEnv, CallerProviderEnv, CallerSessionEnv, admission.PriorityEnv} {
+		for _, name := range keys {
 			if key == name || (runtime.GOOS == "windows" && strings.EqualFold(key, name)) {
 				declared = true
 			}

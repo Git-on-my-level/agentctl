@@ -12,13 +12,14 @@ func TestDynamicCeilingBaseAndFinalDrainRamp(t *testing.T) {
 	scoring := DefaultScoringPolicy()
 
 	// Far from reset (48h): base_ceiling_long = 0.95, base_ceiling_short = 0.98.
+	expiry := testNow.Add(7 * 24 * time.Hour) // A banked credit does not change default ceilings.
 	far := testNow.Add(48 * time.Hour)
-	if got, unlocked := DynamicCeiling(scoring, &far, 0, nil, testNow); got != 0.95 || unlocked {
+	if got, unlocked := DynamicCeiling(scoring, &far, 1, &expiry, testNow); got != 0.95 || unlocked {
 		t.Fatalf("far long ceiling=%v unlocked=%v want 0.95 false", got, unlocked)
 	}
 	shortScoring := scoring
 	shortScoring.TaskLength = TaskLengthShort
-	if got, unlocked := DynamicCeiling(shortScoring, &far, 0, nil, testNow); got != 0.98 || unlocked {
+	if got, unlocked := DynamicCeiling(shortScoring, &far, 1, &expiry, testNow); got != 0.98 || unlocked {
 		t.Fatalf("far short ceiling=%v unlocked=%v want 0.98 false", got, unlocked)
 	}
 
@@ -29,7 +30,7 @@ func TestDynamicCeilingBaseAndFinalDrainRamp(t *testing.T) {
 	}
 	// Midpoint at 3h: linear ramp halfway from 0.95 to 0.99 = 0.97.
 	at3h := testNow.Add(3 * time.Hour)
-	if got, _ := DynamicCeiling(scoring, &at3h, 0, nil, testNow); got != 0.97 {
+	if got, unlocked := DynamicCeiling(scoring, &at3h, 1, &expiry, testNow); got != 0.97 || unlocked {
 		t.Fatalf("at 3h ceiling=%v want 0.97", got)
 	}
 	// At 1.5h: 75% of ramp -> 0.98.
@@ -72,6 +73,7 @@ func TestDynamicCeilingBaseAndFinalDrainRamp(t *testing.T) {
 
 func TestBankedResetUnlockLiftsCeilingToOne(t *testing.T) {
 	scoring := DefaultScoringPolicy()
+	scoring.BankedResetUnlockDays = 10
 	farReset := testNow.Add(72 * time.Hour)
 	expWithin := testNow.Add(7 * 24 * time.Hour)  // 7d <= 10d -> unlocked
 	expBeyond := testNow.Add(80 * 24 * time.Hour) // 80d > 10d -> locked

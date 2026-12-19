@@ -103,3 +103,18 @@ func TestRoutingPolicyValidationRejectsInvalidInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestBankedResetUnlockDefaultsOff(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"scoring":{"banked_reset_unlock_days":0}}`} {
+		var policy RoutingPolicy
+		if err := json.Unmarshal([]byte(raw), &policy); err != nil {
+			t.Fatal(err)
+		}
+		if err := policy.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if got := policy.EffectiveScoring("long", false).BankedResetUnlockDays; got != 0 {
+			t.Fatalf("%s: unlock days=%v", raw, got)
+		}
+	}
+}
