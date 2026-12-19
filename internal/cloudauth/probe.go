@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
@@ -106,8 +107,15 @@ func ProbeInDir(ctx context.Context, harness, executable, dir string, now time.T
 		return check
 	}
 	var env []string
-	if harness == CursorCloud {
-		executable, env = CursorCloudInvocation(executable)
+	switch harness {
+	case CursorCloud:
+		var extra []string
+		executable, extra = CursorCloudInvocation(executable)
+		env = append(os.Environ(), extra...)
+	case CodexCloud:
+		// Match adapter.NativeAdapter.Launch: drop inherited CODEX_HOME so
+		// preflight checks the same account home that Launch will execute.
+		env = withoutEnvKey(os.Environ(), "CODEX_HOME")
 	}
 	stdout, stderr, exitCode, notFound := run(ctx, executable, dir, env, args)
 	if notFound {
@@ -184,8 +192,8 @@ func run(ctx context.Context, executable, dir string, env, args []string) (stdou
 		cmd.Dir = dir
 	}
 	cmd.Stdin = nil
-	if len(env) != 0 {
-		cmd.Env = append(os.Environ(), env...)
+	if env != nil {
+		cmd.Env = env
 	}
 	// A launcher whose child keeps the pipes open must not hold the probe.
 	cmd.WaitDelay = time.Second
@@ -310,6 +318,19 @@ func safeWord(value string) string {
 		}
 	}
 	return value
+}
+
+// withoutEnvKey strips every entry whose key matches name.
+func withoutEnvKey(env []string, name string) []string {
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if key == name || (runtime.GOOS == "windows" && strings.EqualFold(key, name)) {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return filtered
 }
 
 // boundedBuffer keeps the first limit bytes and discards the rest, so a

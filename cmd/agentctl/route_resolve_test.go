@@ -152,7 +152,7 @@ func TestRouteResolveCLIT3AndMulticaModes(t *testing.T) {
 		t.Fatalf("unexpected cli resolve result: %+v", env.Result)
 	}
 
-	// 2. T3 mode: emits t3_provider_instance_id and respects banked-reset unlock on codex-2 (ceiling 1.00).
+	// 2. T3 mode: emits t3_provider_instance_id and keeps the short-task ceiling despite the credit.
 	code, out, errOut = runRouteCLI(t, a, configPath, "route", "resolve", "--work", "review", "--mode", "t3", "--instances", "codex,codex_2", "--output", "json")
 	if code != 0 {
 		t.Fatalf("t3 resolve failed (%d): stdout=%s stderr=%s", code, out, errOut)
@@ -160,7 +160,7 @@ func TestRouteResolveCLIT3AndMulticaModes(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &env); err != nil || !env.OK {
 		t.Fatalf("decode t3 resolve: %v %s", err, out)
 	}
-	if env.Result.Account != "codex-2" || env.Result.T3ProviderInstanceID != "codex_2" || env.Result.EffectiveCeiling != 1.0 || !env.Result.BankedResetUnlocked {
+	if env.Result.Account != "codex-2" || env.Result.T3ProviderInstanceID != "codex_2" || env.Result.EffectiveCeiling != 0.98 || env.Result.BankedResetUnlocked {
 		t.Fatalf("unexpected t3 resolve result: %+v", env.Result)
 	}
 
@@ -182,7 +182,10 @@ func TestRouteResolveCLIT3AndMulticaModes(t *testing.T) {
 		t.Fatalf("text resolve failed (%d): stdout=%s stderr=%s", code, textOut, errOut)
 	}
 	code, statusOut, errOut := runRouteCLI(t, a, configPath, "route", "status", "--output", "json")
-	if code != 0 || !strings.Contains(statusOut, `"routing_policy_configured":true`) {
+	if code != 0 || !strings.Contains(statusOut, `"routing_policy_configured":true`) ||
+		!strings.Contains(statusOut, `"reset_credits_available":1`) ||
+		!strings.Contains(statusOut, `"reset_credits_next_expires_at":"2026-12-26T06:00:00Z"`) ||
+		strings.Contains(statusOut, `"banked_reset_unlocked":true`) {
 		t.Fatalf("route status failed (%d): stdout=%s stderr=%s", code, statusOut, errOut)
 	}
 }

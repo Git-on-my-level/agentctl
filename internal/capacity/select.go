@@ -32,7 +32,7 @@ const (
 	DefaultShortWindowCeiling    = 0.90
 	DefaultFinalDrainHours       = 6.0
 	DefaultFinalDrainCeiling     = 0.99
-	DefaultBankedResetUnlockDays = 10.0
+	DefaultBankedResetUnlockDays = 0.0
 )
 
 // HeadroomFloor is the least room, as a share of the window, that a candidate
