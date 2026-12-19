@@ -508,6 +508,19 @@ func TestOpenCodeProviderInvalidRequestOutcome(t *testing.T) {
 	}
 }
 
+func TestCodexRolloutEvidenceFailureStaysSpecific(t *testing.T) {
+	result := adapter.Result{
+		State: adapter.StateFailed,
+		Error: "Codex completed a turn, but its current rollout could not be verified.",
+		Data:  map[string]any{"diagnostic_code": "codex_rollout_evidence_unavailable", "failure_category": "native", "failure_structured": true},
+	}
+	e := model.Execution{ID: ids.ExecutionID("exec-abandon-abandon-abandon-abandon-abandon-aisle"), OriginHostID: ids.HostID("host-yard-total-plastic-uncover-drip-angry"), Adapter: "codex", State: model.StateFailed}
+	outcome := withAllowlistedFailure(buildOutcome(e, result, time.Now().UTC(), false))
+	if outcome.Failure == nil || outcome.Failure.Code != "codex_rollout_evidence_unavailable" || outcome.Failure.Kind != "observation" || outcome.Failure.Retryable || outcome.Failure.Message != "Codex completed a turn, but its current rollout could not be verified." {
+		t.Fatalf("%+v", outcome.Failure)
+	}
+}
+
 func TestDelegateExecutionErrorReportsRecoveryChain(t *testing.T) {
 	chain := []ids.ExecutionID{"exec-root", "exec-retry"}
 	execution := model.Execution{ID: "exec-root", State: model.StateFailed, RecoveryChain: chain}
