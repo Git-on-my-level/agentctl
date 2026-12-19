@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -18,6 +19,22 @@ const (
 	ModeDrainBeforeReset = "drain_before_reset"
 )
 
+// Routing modes for accounts.
+const (
+	RoutingModeAuto         = "auto"
+	RoutingModeExplicitOnly = "explicit_only"
+
+	TaskLengthLong  = "long"
+	TaskLengthShort = "short"
+
+	DefaultBaseCeilingLong       = 0.95
+	DefaultBaseCeilingShort      = 0.98
+	DefaultShortWindowCeiling    = 0.90
+	DefaultFinalDrainHours       = 6.0
+	DefaultFinalDrainCeiling     = 0.99
+	DefaultBankedResetUnlockDays = 10.0
+)
+
 // HeadroomFloor is the least room, as a share of the window, that a candidate
 // must keep below its threshold to stay eligible. It stops an account that is
 // nearly full from winning on a short reset.
@@ -25,18 +42,84 @@ const HeadroomFloor = 0.05
 
 // Reason says why a candidate was chosen. Values are stable identifiers.
 const (
-	ReasonSoonestReset     = "soonest_reset"
-	ReasonDrainBeforeReset = "drain_before_reset"
-	ReasonConfiguredOrder  = "configured_order"
-	ReasonAllOverThreshold = "all_over_threshold"
+	ReasonSoonestReset           = "soonest_reset"
+	ReasonDrainBeforeReset       = "drain_before_reset"
+	ReasonCrossProviderStranding = "cross_provider_stranding"
+	ReasonConfiguredOrder        = "configured_order"
+	ReasonAllOverThreshold       = "all_over_threshold"
+	ReasonAllExplicitOnly        = "all_explicit_only"
 )
+
+// ScoringPolicy configures dynamic ceilings, banked-reset unlock, and
+// cross-provider stranding tie-breaks for drain_before_reset selection.
+type ScoringPolicy struct {
+	BaseCeilingLong       float64
+	BaseCeilingShort      float64
+	ShortWindowCeiling    float64
+	FinalDrainHours       float64
+	FinalDrainCeiling     float64
+	BankedResetUnlockDays float64
+	TaskLength            string
+	QualityStrict         bool
+}
+
+// DefaultScoringPolicy returns the routing-policy-v1 scoring defaults.
+func DefaultScoringPolicy() ScoringPolicy {
+	return ScoringPolicy{
+		BaseCeilingLong:       DefaultBaseCeilingLong,
+		BaseCeilingShort:      DefaultBaseCeilingShort,
+		ShortWindowCeiling:    DefaultShortWindowCeiling,
+		FinalDrainHours:       DefaultFinalDrainHours,
+		FinalDrainCeiling:     DefaultFinalDrainCeiling,
+		BankedResetUnlockDays: DefaultBankedResetUnlockDays,
+		TaskLength:            TaskLengthLong,
+	}
+}
+
+func normalizeScoring(in ScoringPolicy) ScoringPolicy {
+	if in.BaseCeilingLong == 0 && in.BaseCeilingShort == 0 && in.ShortWindowCeiling == 0 &&
+		in.FinalDrainHours == 0 && in.FinalDrainCeiling == 0 && in.BankedResetUnlockDays == 0 {
+		out := DefaultScoringPolicy()
+		out.TaskLength = in.TaskLength
+		out.QualityStrict = in.QualityStrict
+		in = out
+	}
+	if in.BaseCeilingLong <= 0 {
+		in.BaseCeilingLong = DefaultBaseCeilingLong
+	}
+	if in.BaseCeilingShort <= 0 {
+		in.BaseCeilingShort = DefaultBaseCeilingShort
+	}
+	if in.ShortWindowCeiling <= 0 {
+		in.ShortWindowCeiling = DefaultShortWindowCeiling
+	}
+	if in.FinalDrainCeiling <= 0 {
+		in.FinalDrainCeiling = DefaultFinalDrainCeiling
+	}
+	if in.FinalDrainHours < 0 {
+		in.FinalDrainHours = 0
+	}
+	if in.BankedResetUnlockDays < 0 {
+		in.BankedResetUnlockDays = 0
+	}
+	if strings.ToLower(strings.TrimSpace(in.TaskLength)) == TaskLengthShort {
+		in.TaskLength = TaskLengthShort
+	} else {
+		in.TaskLength = TaskLengthLong
+	}
+	return in
+}
 
 // Candidate is one pool entry, reduced to what selection needs.
 type Candidate struct {
-	Account   string
-	Windows   []string
-	Threshold float64
-	Exempt    bool
+	Account         string
+	Provider        string
+	Windows         []string
+	Threshold       float64
+	Exempt          bool
+	RoutingMode     string
+	AllowExplicit   bool
+	CeilingOverride *float64
 }
 
 // Launch is one local pool execution. A nil TerminalAt means work is still in
@@ -56,6 +139,7 @@ type Input struct {
 	Policy       Policy
 	Epsilon      float64
 	ExpectedCost float64
+	Scoring      *ScoringPolicy
 	MaxAge       time.Duration
 	Now          time.Time
 }
@@ -63,23 +147,29 @@ type Input struct {
 // Evaluation explains how one candidate looked at selection time. Pressure is
 // the used ratio plus the debit for recent launches, the figure eligibility uses.
 type Evaluation struct {
-	Account        string
-	UsageKnown     bool
-	UsedRatio      float64
-	Window         string
-	ResetsAt       *time.Time
-	Threshold      float64
-	Exempt         bool
-	Eligible       bool
-	RecentLaunches int
+	Account          string
+	Provider         string
+	UsageKnown       bool
+	UsedRatio        float64
+	Window           string
+	ResetsAt         *time.Time
+	Threshold        float64
+	EffectiveCeiling float64
+	Exempt           bool
+	Eligible         bool
+	ExplicitOnly     bool
+	RecentLaunches   int
 	// Exhausted means a fresh observation reports a limiting window at or
 	// past its limit, where further work can spend paid credits.
-	Exhausted       bool
-	pressure        float64
-	drainPressure   *big.Rat
-	rankingReset    *time.Time
-	rankingPressure *big.Rat
-	unusableWindow  bool
+	Exhausted           bool
+	BankedResetUnlocked bool
+	HoursToReset        *float64
+	StrandedRate        float64
+	pressure            float64
+	drainPressure       *big.Rat
+	rankingReset        *time.Time
+	rankingPressure     *big.Rat
+	unusableWindow      bool
 }
 
 // Choice is the selected candidate index, why, and every evaluation in pool order.
@@ -127,8 +217,29 @@ func Select(input Input) Choice {
 		eligible = withRoom
 	}
 	if len(eligible) == 0 {
-		choice.Index, choice.Reason = leastUsed(evaluations), ReasonAllOverThreshold
+		nonExplicit := make([]int, 0, len(evaluations))
+		for i, evaluation := range evaluations {
+			if !evaluation.ExplicitOnly {
+				nonExplicit = append(nonExplicit, i)
+			}
+		}
+		if len(nonExplicit) == 0 {
+			choice.Index, choice.Reason = leastUsedIndexes(evaluations, allIndexes(len(evaluations))), ReasonAllExplicitOnly
+			return choice
+		}
+		choice.Index, choice.Reason = leastUsedIndexes(evaluations, nonExplicit), ReasonAllOverThreshold
 		return choice
+	}
+	if input.Scoring != nil && !input.Scoring.QualityStrict && mode == ModeDrainBeforeReset {
+		if idx, usedCrossProvider := selectCrossProvider(evaluations, eligible); usedCrossProvider {
+			choice.Index = idx
+			if evaluations[idx].rankingReset == nil {
+				choice.Reason = ReasonConfiguredOrder
+			} else {
+				choice.Reason = ReasonCrossProviderStranding
+			}
+			return choice
+		}
 	}
 	choice.Index = soonestReset(evaluations, eligible)
 	switch {
@@ -144,7 +255,12 @@ func Select(input Input) Choice {
 
 func evaluateCandidates(input Input, mode string) []Evaluation {
 	var budget *drainBudget
+	var scoring *ScoringPolicy
 	if mode == ModeDrainBeforeReset {
+		if input.Scoring != nil {
+			normalized := normalizeScoring(*input.Scoring)
+			scoring = &normalized
+		}
 		ceiling := new(big.Rat).Sub(big.NewRat(1, 1), decimalRatio(input.Epsilon))
 		threshold, _ := ceiling.Float64()
 		ceiling.Sub(ceiling, decimalRatio(input.ExpectedCost))
@@ -152,7 +268,11 @@ func evaluateCandidates(input Input, mode string) []Evaluation {
 	}
 	evaluations := make([]Evaluation, len(input.Candidates))
 	for i, candidate := range input.Candidates {
-		evaluations[i] = evaluate(candidate, input, budget)
+		if scoring != nil {
+			evaluations[i] = evaluateScored(candidate, input, budget, *scoring)
+		} else {
+			evaluations[i] = evaluate(candidate, input, budget)
+		}
 	}
 	return evaluations
 }
@@ -175,14 +295,322 @@ func (budget *drainBudget) pressure(used float64, recent int) *big.Rat {
 	return debit.Add(debit, decimalRatio(used))
 }
 
+func findAccount(facts *Facts, id string) *Account {
+	if facts == nil {
+		return nil
+	}
+	for i := range facts.Accounts {
+		if facts.Accounts[i].ID == id {
+			return &facts.Accounts[i]
+		}
+	}
+	return nil
+}
+
+// EffectiveProvider infers the provider family from an explicit provider string
+// or an account identifier (e.g. "claude-1" -> "claude", "codex-2" -> "codex").
+func EffectiveProvider(provider, account string) string {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	if p == "" {
+		p = strings.ToLower(strings.TrimSpace(account))
+		if prefix, _, ok := strings.Cut(p, "-"); ok && prefix != "" {
+			p = prefix
+		}
+	}
+	switch p {
+	case "antigravity", "neon", "gemini":
+		return "gemini"
+	case "anthropic", "claude", "claude-cloud", "claudeagent":
+		return "claude"
+	case "openai", "codex", "codex-cloud":
+		return "codex"
+	case "cursor", "cursor-cloud":
+		return "cursor"
+	case "devin", "devin-cloud":
+		return "devin"
+	case "zcode", "zai":
+		return "zai"
+	case "xai", "grok":
+		return "xai"
+	default:
+		return p
+	}
+}
+
+func isShortWindow(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return lower == "5h" || strings.HasSuffix(lower, "-5h")
+}
+
+func isExplicitOnlySkipped(candidate Candidate) bool {
+	return strings.EqualFold(strings.TrimSpace(candidate.RoutingMode), RoutingModeExplicitOnly) && !candidate.AllowExplicit
+}
+
+// DynamicCeiling computes the effective long-window ceiling under scoring rules:
+// 1. Banked-reset unlock: reset_credits_available > 0 with expiry within unlock_days -> 1.00.
+// 2. Final-drain ramp: when hours_to_reset <= final_drain_hours -> linear ramp base -> final_drain_ceiling.
+// 3. Base ceiling: base_ceiling_short for "short", base_ceiling_long for "long".
+func DynamicCeiling(scoring ScoringPolicy, resetsAt *time.Time, creditsAvailable float64, creditsExpiresAt *time.Time, now time.Time) (ceiling float64, bankedUnlocked bool) {
+	scoring = normalizeScoring(scoring)
+	base := scoring.BaseCeilingLong
+	if scoring.TaskLength == TaskLengthShort {
+		base = scoring.BaseCeilingShort
+	}
+	if creditsAvailable > 0 && creditsExpiresAt != nil && creditsExpiresAt.After(now) && scoring.BankedResetUnlockDays > 0 {
+		unlockWindow := time.Duration(scoring.BankedResetUnlockDays * float64(24*time.Hour))
+		if creditsExpiresAt.Sub(now) <= unlockWindow {
+			return 1.0, true
+		}
+	}
+	if resetsAt != nil && resetsAt.After(now) && scoring.FinalDrainHours > 0 {
+		hours := resetsAt.Sub(now).Hours()
+		if hours <= scoring.FinalDrainHours {
+			if hours < 0 {
+				hours = 0
+			}
+			fraction := 1.0 - (hours / scoring.FinalDrainHours)
+			c := base + (scoring.FinalDrainCeiling-base)*fraction
+			if c < base {
+				c = base
+			}
+			return roundCeiling(c), false
+		}
+	}
+	return roundCeiling(base), false
+}
+
+func roundCeiling(v float64) float64 {
+	return math.Round(v*1e6) / 1e6
+}
+
+func windowDurationHours(name string) float64 {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case lower == "5h" || strings.HasSuffix(lower, "-5h"):
+		return 5.0
+	case lower == "monthly" || lower == "total" || lower == "cursor" || lower == "third-party":
+		return 720.0
+	default:
+		return 168.0
+	}
+}
+
+func projectedAtReset(window Window, pressure, hoursToReset float64) float64 {
+	if window.ProjectedAtReset != nil {
+		return clampUnit(*window.ProjectedAtReset)
+	}
+	windowHours := windowDurationHours(window.Name)
+	elapsed := windowHours - hoursToReset
+	if hoursToReset >= windowHours || elapsed < 1.0 {
+		return clampUnit(pressure)
+	}
+	return clampUnit(pressure * (windowHours / elapsed))
+}
+
+func clampUnit(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+type evaluatedWindow struct {
+	window        Window
+	ratio         float64
+	resets        *time.Time
+	recent        int
+	pressure      float64
+	exactPressure *big.Rat
+}
+
+func evaluateScored(candidate Candidate, input Input, budget *drainBudget, scoring ScoringPolicy) Evaluation {
+	evaluation := Evaluation{
+		Account:  candidate.Account,
+		Provider: EffectiveProvider(candidate.Provider, candidate.Account),
+		Exempt:   false,
+	}
+	evaluation.RecentLaunches = pendingLaunches(input, candidate.Account, input.Now.Add(-input.MaxAge))
+	evaluation.pressure = input.LaunchDebit * float64(evaluation.RecentLaunches)
+
+	account := findAccount(input.Facts, candidate.Account)
+	var nonShort []evaluatedWindow
+	var shortWins []evaluatedWindow
+	if account != nil {
+		for _, window := range account.Windows {
+			if !limits(candidate.Windows, window.Name) {
+				continue
+			}
+			observed := input.Facts.GeneratedAt
+			if window.ObservedAt != nil {
+				observed = *window.ObservedAt
+			}
+			if input.Now.Sub(observed) > input.MaxAge || observed.After(input.Now.Add(maxClockSkew)) {
+				evaluation.unusableWindow = true
+				continue
+			}
+			ratio, resets := window.UsedRatio, window.ResetsAt
+			if resets != nil && !resets.After(input.Now) {
+				ratio = 0
+				if resets.After(observed) {
+					observed = *resets
+				}
+				resets = nil
+			}
+			if ratio >= 1 {
+				evaluation.Exhausted = true
+			}
+			if observed.After(input.Now) {
+				observed = input.Now
+			}
+			recent := pendingLaunches(input, candidate.Account, observed)
+			pressure := ratio + input.LaunchDebit*float64(recent)
+			ew := evaluatedWindow{
+				window:        window,
+				ratio:         ratio,
+				resets:        resets,
+				recent:        recent,
+				pressure:      pressure,
+				exactPressure: budget.pressure(ratio, recent),
+			}
+			if isShortWindow(window.Name) {
+				shortWins = append(shortWins, ew)
+			} else {
+				nonShort = append(nonShort, ew)
+			}
+		}
+	}
+
+	primary := nonShort
+	var burst []evaluatedWindow
+	if len(primary) > 0 {
+		burst = shortWins
+	} else {
+		primary = shortWins
+	}
+
+	var bestPrimary *evaluatedWindow
+	for i := range primary {
+		ew := &primary[i]
+		if ew.resets != nil && (evaluation.rankingReset == nil || ew.resets.After(*evaluation.rankingReset) ||
+			(ew.resets.Equal(*evaluation.rankingReset) && ew.exactPressure.Cmp(evaluation.rankingPressure) > 0)) {
+			evaluation.rankingReset, evaluation.rankingPressure = ew.resets, ew.exactPressure
+		}
+		if bestPrimary == nil || ew.exactPressure.Cmp(bestPrimary.exactPressure) > 0 ||
+			(ew.exactPressure.Cmp(bestPrimary.exactPressure) == 0 && earlierReset(ew.resets, bestPrimary.resets)) {
+			bestPrimary = ew
+		}
+	}
+
+	var credits float64
+	var creditExpiry *time.Time
+	if account != nil {
+		credits = account.ResetCreditsAvailable
+		creditExpiry = account.ResetCreditsNextExpiresAt
+	}
+
+	longReset := evaluation.rankingReset
+	effectiveCeiling, bankedUnlocked := DynamicCeiling(scoring, longReset, credits, creditExpiry, input.Now)
+	if candidate.CeilingOverride != nil {
+		effectiveCeiling = roundCeiling(*candidate.CeilingOverride)
+	}
+	evaluation.EffectiveCeiling = effectiveCeiling
+	evaluation.Threshold = effectiveCeiling
+	evaluation.BankedResetUnlocked = bankedUnlocked
+
+	// An expiring banked reset credit can pull the deadline earlier than the
+	// weekly reset when it expires sooner.
+	if credits > 0 && creditExpiry != nil && creditExpiry.After(input.Now) {
+		if evaluation.rankingReset == nil || creditExpiry.Before(*evaluation.rankingReset) {
+			evaluation.rankingReset = creditExpiry
+			if bestPrimary != nil && evaluation.rankingPressure == nil {
+				evaluation.rankingPressure = bestPrimary.exactPressure
+			}
+		}
+	}
+
+	primaryOK := true
+	if bestPrimary != nil {
+		evaluation.UsageKnown = true
+		evaluation.UsedRatio = bestPrimary.ratio
+		evaluation.Window = bestPrimary.window.Name
+		evaluation.ResetsAt = bestPrimary.resets
+		evaluation.RecentLaunches = bestPrimary.recent
+		evaluation.pressure = bestPrimary.pressure
+		evaluation.drainPressure = bestPrimary.exactPressure
+
+		ceilingRat := decimalRatio(effectiveCeiling)
+		for i := range primary {
+			if primary[i].ratio >= 1 || primary[i].exactPressure.Cmp(ceilingRat) >= 0 {
+				primaryOK = false
+				break
+			}
+		}
+		if bestPrimary.resets != nil && bestPrimary.resets.After(input.Now) {
+			hours := bestPrimary.resets.Sub(input.Now).Hours()
+			evaluation.HoursToReset = &hours
+			projected := projectedAtReset(bestPrimary.window, bestPrimary.pressure, hours)
+			evaluation.StrandedRate = (1.0 - projected) / math.Max(hours, 1.0)
+		}
+	} else {
+		evaluation.rankingPressure = budget.pressure(0, evaluation.RecentLaunches)
+	}
+
+	burstOK := true
+	shortRat := decimalRatio(roundCeiling(scoring.ShortWindowCeiling))
+	for i := range burst {
+		if burst[i].ratio >= 1 || burst[i].exactPressure.Cmp(shortRat) >= 0 {
+			burstOK = false
+			if primaryOK {
+				// Report the tripped burst window so callers see why this candidate is ineligible.
+				evaluation.UsageKnown = true
+				evaluation.UsedRatio = burst[i].ratio
+				evaluation.Window = burst[i].window.Name
+				evaluation.ResetsAt = burst[i].resets
+				evaluation.RecentLaunches = burst[i].recent
+				evaluation.pressure = burst[i].pressure
+				evaluation.drainPressure = burst[i].exactPressure
+			}
+			break
+		}
+	}
+
+	if evaluation.rankingReset == nil {
+		evaluation.rankingPressure = evaluation.drainPressure
+		if !evaluation.UsageKnown {
+			evaluation.rankingPressure = budget.pressure(0, evaluation.RecentLaunches)
+		}
+	}
+
+	switch {
+	case isExplicitOnlySkipped(candidate):
+		evaluation.ExplicitOnly = true
+		evaluation.Eligible = false
+	case !evaluation.UsageKnown:
+		evaluation.Eligible = true
+	default:
+		evaluation.Eligible = !evaluation.Exhausted && primaryOK && burstOK
+	}
+	return evaluation
+}
+
 // evaluate takes the tightest limiting window. A window past its reset counts as
 // empty with no known next reset, and one observed longer ago than MaxAge says
 // nothing about now.
 func evaluate(candidate Candidate, input Input, budget *drainBudget) Evaluation {
 	drain := budget != nil
-	evaluation := Evaluation{Account: candidate.Account, Threshold: candidate.Threshold, Exempt: candidate.Exempt}
+	evaluation := Evaluation{
+		Account:          candidate.Account,
+		Provider:         EffectiveProvider(candidate.Provider, candidate.Account),
+		Threshold:        candidate.Threshold,
+		EffectiveCeiling: candidate.Threshold,
+		Exempt:           candidate.Exempt,
+	}
 	if drain {
 		evaluation.Threshold = budget.threshold
+		evaluation.EffectiveCeiling = budget.threshold
 		evaluation.Exempt = false
 	}
 	// Without usable observations, retain only the bounded fallback history.
@@ -254,6 +682,9 @@ func evaluate(candidate Candidate, input Input, budget *drainBudget) Evaluation 
 		}
 	}
 	switch {
+	case isExplicitOnlySkipped(candidate):
+		evaluation.ExplicitOnly = true
+		evaluation.Eligible = false
 	case evaluation.Exempt || !evaluation.UsageKnown:
 		evaluation.Eligible = true
 	case drain:
@@ -293,6 +724,47 @@ func limits(names []string, window string) bool {
 	return false
 }
 
+// selectCrossProvider preserves EDF drain-before-reset within each provider,
+// then compares provider champions by highest stranded rate
+// (1 - projected_at_reset) / max(hours_to_reset, 1.0) when multiple providers
+// have eligible candidates.
+func selectCrossProvider(evaluations []Evaluation, indexes []int) (int, bool) {
+	byProvider := make(map[string][]int)
+	var providers []string
+	for _, idx := range indexes {
+		p := evaluations[idx].Provider
+		if _, exists := byProvider[p]; !exists {
+			providers = append(providers, p)
+		}
+		byProvider[p] = append(byProvider[p], idx)
+	}
+	if len(providers) <= 1 {
+		return 0, false
+	}
+	champions := make([]int, 0, len(providers))
+	for _, p := range providers {
+		champions = append(champions, soonestReset(evaluations, byProvider[p]))
+	}
+	const rateEps = 1e-9
+	sort.SliceStable(champions, func(i, j int) bool {
+		a, b := evaluations[champions[i]], evaluations[champions[j]]
+		if ta, tb := tier(a), tier(b); ta != tb {
+			return ta < tb
+		}
+		if math.Abs(a.StrandedRate-b.StrandedRate) > rateEps {
+			return a.StrandedRate > b.StrandedRate
+		}
+		if a.rankingReset != nil && b.rankingReset != nil && !a.rankingReset.Equal(*b.rankingReset) {
+			return a.rankingReset.Before(*b.rankingReset)
+		}
+		if a.rankingPressure != nil && b.rankingPressure != nil {
+			return a.rankingPressure.Cmp(b.rankingPressure) < 0
+		}
+		return a.pressure < b.pressure
+	})
+	return champions[0], true
+}
+
 // soonestReset ranks eligible candidates: known usage with a ranking reset first,
 // soonest reset first and lower pressure on a tie; then known usage without a
 // reset; then unknown usage. Remaining ties keep configured order.
@@ -314,14 +786,20 @@ func soonestReset(evaluations []Evaluation, indexes []int) int {
 	return ranked[0]
 }
 
-// leastUsed picks the lowest pressure, with exhausted accounts and then unknown
-// usage last. It runs only when every candidate is over its limit, so launch
-// debits never push work onto an account already at its limit.
-func leastUsed(evaluations []Evaluation) int {
-	ranked := make([]int, len(evaluations))
-	for i := range ranked {
-		ranked[i] = i
+func allIndexes(n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = i
 	}
+	return out
+}
+
+// leastUsedIndexes picks the lowest pressure among the given candidate indexes,
+// with exhausted accounts and then unknown usage last. It runs only when every
+// candidate is over its limit, so launch debits never push work onto an account
+// already at its limit.
+func leastUsedIndexes(evaluations []Evaluation, indexes []int) int {
+	ranked := append([]int(nil), indexes...)
 	sort.SliceStable(ranked, func(i, j int) bool {
 		a, b := evaluations[ranked[i]], evaluations[ranked[j]]
 		if a.Exhausted != b.Exhausted {
@@ -330,7 +808,7 @@ func leastUsed(evaluations []Evaluation) int {
 		if a.UsageKnown != b.UsageKnown {
 			return a.UsageKnown
 		}
-		if a.drainPressure != nil {
+		if a.drainPressure != nil && b.drainPressure != nil {
 			return a.drainPressure.Cmp(b.drainPressure) < 0
 		}
 		return a.pressure < b.pressure

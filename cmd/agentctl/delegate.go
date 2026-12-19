@@ -16,6 +16,7 @@ import (
 
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/anxrun"
+	"github.com/Git-on-my-level/agentctl/internal/capacity"
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
 	"github.com/Git-on-my-level/agentctl/internal/delegation"
@@ -37,6 +38,7 @@ type delegateOptions struct {
 	continuationMode                        string
 	requestFile, promptFile, cwd, authority string
 	requestJSON                             string
+	work, state                             string
 	promptStdin, plan, wait, contentOnly    bool
 	detach                                  bool
 	sshForwarded, sshRequiresContent        bool
@@ -73,7 +75,7 @@ func parseDelegate(args []string) (delegateOptions, *output.Error) {
 			opts.contentOnly = true
 		case "--prompt-stdin":
 			opts.promptStdin = true
-		case "--request-file", "--request-json", "--prompt-file", "--cwd", "--authority", "--timeout", "--label", "--anx-card", "--require-result-source", "--min-result-bytes":
+		case "--request-file", "--request-json", "--prompt-file", "--cwd", "--authority", "--timeout", "--label", "--anx-card", "--require-result-source", "--min-result-bytes", "--work", "--state":
 			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
 				return opts, delegateError(output.CodeUsage, "delegate_missing_flag_value", "delegate flag requires a nonempty value").WithDetail("flag", flag)
 			}
@@ -84,6 +86,10 @@ func parseDelegate(args []string) (delegateOptions, *output.Error) {
 				opts.requestFile = value
 			case "--request-json":
 				opts.requestJSON = value
+			case "--work":
+				opts.work = value
+			case "--state":
+				opts.state = value
 			case "--prompt-file":
 				opts.promptFile = value
 			case "--cwd":
@@ -165,11 +171,48 @@ func readDelegateRequestBody(opts delegateOptions, repairArgv []string) (delegat
 			return delegation.Request{}, nil, problem
 		}
 	}
+	if opts.work != "" || opts.state != "" {
+		var problem *output.Error
+		body, problem = injectDelegateWorkFlags(body, opts.work, opts.state)
+		if problem != nil {
+			return delegation.Request{}, body, problem
+		}
+	}
 	request, err := delegation.DecodeRequest(body)
 	if err != nil {
 		return request, body, mapDelegationError(err, repairArgv)
 	}
 	return request, body, nil
+}
+
+func injectDelegateWorkFlags(body []byte, work, state string) ([]byte, *output.Error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
+		return body, nil
+	}
+	sel, ok := doc["selector"].(map[string]any)
+	if !ok {
+		return body, nil
+	}
+	if work != "" {
+		if existing, has := sel["work"].(string); has && strings.TrimSpace(existing) != "" && !strings.EqualFold(strings.TrimSpace(existing), strings.TrimSpace(work)) {
+			return body, delegateError(output.CodeUsage, "delegate_work_flag_conflict", "--work conflicts with selector.work in the delegation request")
+		}
+		sel["work"] = work
+	}
+	if state != "" {
+		if existing, has := sel["state"].(string); has && strings.TrimSpace(existing) != "" && !strings.EqualFold(strings.TrimSpace(existing), strings.TrimSpace(state)) {
+			return body, delegateError(output.CodeUsage, "delegate_state_flag_conflict", "--state conflicts with selector.state in the delegation request")
+		}
+		sel["state"] = state
+	}
+	merged, err := json.Marshal(doc)
+	if err != nil {
+		return body, nil
+	}
+	return merged, nil
 }
 
 func readDelegateRequestFile(path string) ([]byte, *output.Error) {
@@ -470,6 +513,49 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		}
 		return a.collectDelegation(ctx, renderer, c, previous, opts, true)
 	}
+	resolvedWorkPool := ""
+	if strings.TrimSpace(request.Selector.Work) != "" {
+		workRepo := ""
+		if cr, crProblem := resolveCloudEnvironmentRequest(cwd, request.Selector.Settings); crProblem == nil {
+			workRepo = cr.repo
+		}
+		now := a.now()
+		facts, factsStatus := loadProfileCapacityFacts(profile, now)
+		usableFacts := facts
+		if factsStatus != "ok" {
+			usableFacts = nil
+		}
+		overrides, ovProblem := loadRouteOverrides()
+		if ovProblem != nil {
+			return recoverAdmission(ovProblem)
+		}
+		var recent []capacity.Launch
+		if profile.Capacity != nil {
+			maxAge := time.Duration(profile.Capacity.MaxAge()) * time.Second
+			if launches, err := a.recentPoolLaunches(ctx, c, now, maxAge); err == nil {
+				recent = launches
+			}
+		}
+		resolved, resolveErr := route.Resolve(route.ResolveRequest{
+			Work:                request.Selector.Work,
+			State:               request.Selector.State,
+			Mode:                route.ResolveModeCLI,
+			Repo:                workRepo,
+			Host:                request.Selector.Host,
+			FactsStatus:         factsStatus,
+			RequireRoutableHost: true,
+		}, profile, usableFacts, overrides, recent, now)
+		if resolveErr != nil {
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_route_resolve_failed", resolveErr.Error()))
+		}
+		if resolved.Pool == "" {
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_route_no_pool", "routing policy resolved no capacity pool for selector.work"))
+		}
+		resolvedWorkPool = resolved.Pool
+		if request.Selector.Host == "" && resolved.Host != "" && resolved.Placement != "cloud" && resolved.Placement != "local" {
+			request.Selector.Host = resolved.Host
+		}
+	}
 	host, local, problem := resolveDelegateHost(request.Selector.Host, profile)
 	if problem != nil {
 		return recoverAdmission(problem)
@@ -494,6 +580,9 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		selector.Harness = canonical
 	}
 	selector.Pool = strings.ToLower(strings.TrimSpace(selector.Pool))
+	if resolvedWorkPool != "" {
+		selector.Pool = strings.ToLower(strings.TrimSpace(resolvedWorkPool))
+	}
 	if settings := selector.Settings; settings != nil {
 		if issue := launchrecipe.CloudSettingsProblem(selector.Harness, settings.Speed, settings.Effort); issue != nil {
 			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_recipe_unavailable", issue.Error()).WithDetail("recipe_diagnostic", issue.Code))
@@ -792,6 +881,8 @@ func canonicalDelegateSelector(in delegation.Selector) delegation.Selector {
 	in.Version = strings.ToLower(strings.TrimSpace(in.Version))
 	in.Host = strings.ToLower(strings.TrimSpace(in.Host))
 	in.Pool = strings.ToLower(strings.TrimSpace(in.Pool))
+	in.Work = strings.ToLower(strings.TrimSpace(in.Work))
+	in.State = strings.ToLower(strings.TrimSpace(in.State))
 	in.Model = strings.TrimSpace(in.Model)
 	if in.Settings != nil {
 		settings := *in.Settings

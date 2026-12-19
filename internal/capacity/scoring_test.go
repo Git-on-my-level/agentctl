@@ -1,0 +1,358 @@
+package capacity
+
+import (
+	"math"
+	"testing"
+	"time"
+)
+
+func ptrFloat(v float64) *float64 { return &v }
+
+func TestDynamicCeilingBaseAndFinalDrainRamp(t *testing.T) {
+	scoring := DefaultScoringPolicy()
+
+	// Far from reset (48h): base_ceiling_long = 0.95, base_ceiling_short = 0.98.
+	far := testNow.Add(48 * time.Hour)
+	if got, unlocked := DynamicCeiling(scoring, &far, 0, nil, testNow); got != 0.95 || unlocked {
+		t.Fatalf("far long ceiling=%v unlocked=%v want 0.95 false", got, unlocked)
+	}
+	shortScoring := scoring
+	shortScoring.TaskLength = TaskLengthShort
+	if got, unlocked := DynamicCeiling(shortScoring, &far, 0, nil, testNow); got != 0.98 || unlocked {
+		t.Fatalf("far short ceiling=%v unlocked=%v want 0.98 false", got, unlocked)
+	}
+
+	// Boundary at 6h: still base ceiling 0.95.
+	at6h := testNow.Add(6 * time.Hour)
+	if got, _ := DynamicCeiling(scoring, &at6h, 0, nil, testNow); got != 0.95 {
+		t.Fatalf("at 6h ceiling=%v want 0.95", got)
+	}
+	// Midpoint at 3h: linear ramp halfway from 0.95 to 0.99 = 0.97.
+	at3h := testNow.Add(3 * time.Hour)
+	if got, _ := DynamicCeiling(scoring, &at3h, 0, nil, testNow); got != 0.97 {
+		t.Fatalf("at 3h ceiling=%v want 0.97", got)
+	}
+	// At 1.5h: 75% of ramp -> 0.98.
+	at90m := testNow.Add(90 * time.Minute)
+	if got, _ := DynamicCeiling(scoring, &at90m, 0, nil, testNow); got != 0.98 {
+		t.Fatalf("at 1.5h ceiling=%v want 0.98", got)
+	}
+	// Short task at 3h: halfway from 0.98 to 0.99 = 0.985.
+	if got, _ := DynamicCeiling(shortScoring, &at3h, 0, nil, testNow); got != 0.985 {
+		t.Fatalf("short at 3h ceiling=%v want 0.985", got)
+	}
+
+	// Verify Select uses the ramped ceiling: 0.965 is over 0.95 far from reset,
+	// but eligible at 3h (ceiling 0.97).
+	inFar := Input{
+		Candidates: []Candidate{{Account: "codex-2"}, {Account: "codex"}},
+		Facts: factsWith(
+			Account{ID: "codex-2", Windows: []Window{{Name: "weekly", UsedRatio: 0.965, ResetsAt: &far}}},
+			weekly("codex", 0.20),
+		),
+		Scoring: &scoring,
+		MaxAge:  time.Hour,
+		Now:     testNow,
+	}
+	gotFar := Select(inFar)
+	if gotFar.Index != 1 || gotFar.Evaluations[0].Eligible || gotFar.Evaluations[0].EffectiveCeiling != 0.95 {
+		t.Fatalf("far selection: %+v", gotFar)
+	}
+
+	inRamp := inFar
+	inRamp.Facts = factsWith(
+		Account{ID: "codex-2", Windows: []Window{{Name: "weekly", UsedRatio: 0.965, ResetsAt: &at3h}}},
+		weekly("codex", 0.20),
+	)
+	gotRamp := Select(inRamp)
+	if gotRamp.Index != 0 || !gotRamp.Evaluations[0].Eligible || gotRamp.Evaluations[0].EffectiveCeiling != 0.97 {
+		t.Fatalf("ramp selection: %+v", gotRamp)
+	}
+}
+
+func TestBankedResetUnlockLiftsCeilingToOne(t *testing.T) {
+	scoring := DefaultScoringPolicy()
+	farReset := testNow.Add(72 * time.Hour)
+	expWithin := testNow.Add(7 * 24 * time.Hour)  // 7d <= 10d -> unlocked
+	expBeyond := testNow.Add(80 * 24 * time.Hour) // 80d > 10d -> locked
+	expPast := testNow.Add(-time.Hour)            // expired -> locked
+
+	if got, unlocked := DynamicCeiling(scoring, &farReset, 1.0, &expWithin, testNow); got != 1.0 || !unlocked {
+		t.Fatalf("within 10d: ceiling=%v unlocked=%v want 1.0 true", got, unlocked)
+	}
+	if got, unlocked := DynamicCeiling(scoring, &farReset, 2.0, &expBeyond, testNow); got != 0.95 || unlocked {
+		t.Fatalf("beyond 10d: ceiling=%v unlocked=%v want 0.95 false", got, unlocked)
+	}
+	if got, unlocked := DynamicCeiling(scoring, &farReset, 1.0, &expPast, testNow); got != 0.95 || unlocked {
+		t.Fatalf("past expiry: ceiling=%v unlocked=%v want 0.95 false", got, unlocked)
+	}
+	if got, unlocked := DynamicCeiling(scoring, &farReset, 0, &expWithin, testNow); got != 0.95 || unlocked {
+		t.Fatalf("zero credits: ceiling=%v unlocked=%v want 0.95 false", got, unlocked)
+	}
+
+	// Real-world scenario: codex-2 at 0.95 with expiring reset credit in 7d unlocks
+	// to ceiling 1.00 and wins EDF over codex (later reset).
+	codexReset := testNow.Add(76 * time.Hour)
+	facts := factsWith(
+		Account{
+			ID:                        "codex-2",
+			Windows:                   []Window{{Name: "weekly", UsedRatio: 0.95, ResetsAt: &farReset}},
+			ResetCreditsAvailable:     1.0,
+			ResetCreditsNextExpiresAt: &expWithin,
+		},
+		Account{
+			ID:      "codex",
+			Windows: []Window{{Name: "weekly", UsedRatio: 0.39, ResetsAt: &codexReset}},
+		},
+	)
+	got := Select(Input{
+		Candidates: []Candidate{{Account: "codex-2"}, {Account: "codex"}},
+		Facts:      facts,
+		Scoring:    &scoring,
+		MaxAge:     time.Hour,
+		Now:        testNow,
+	})
+	if got.Index != 0 || !got.Evaluations[0].Eligible || !got.Evaluations[0].BankedResetUnlocked || got.Evaluations[0].EffectiveCeiling != 1.0 {
+		t.Fatalf("banked unlock should keep codex-2 eligible at 0.95: %+v", got)
+	}
+
+	// Exhausted account (1.00) must still be ineligible even when banked reset is unlocked.
+	facts.Accounts[0].Windows[0].UsedRatio = 1.0
+	gotExhausted := Select(Input{
+		Candidates: []Candidate{{Account: "codex-2"}, {Account: "codex"}},
+		Facts:      facts,
+		Scoring:    &scoring,
+		MaxAge:     time.Hour,
+		Now:        testNow,
+	})
+	if gotExhausted.Index != 1 || gotExhausted.Evaluations[0].Eligible || !gotExhausted.Evaluations[0].Exhausted {
+		t.Fatalf("exhausted account must not win even with banked unlock: %+v", gotExhausted)
+	}
+}
+
+func TestShortWindowCeilingSeparateVsPrimary(t *testing.T) {
+	scoring := DefaultScoringPolicy()
+	soon5h := testNow.Add(2 * time.Hour)
+	weeklyReset := testNow.Add(72 * time.Hour)
+
+	// claude-2 has weekly (0.40) and 5h (0.91 >= 0.90) -> ineligible due to 5h burst cap.
+	facts := factsWith(
+		Account{ID: "claude-2", Windows: []Window{
+			{Name: "5h", UsedRatio: 0.91, ResetsAt: &soon5h},
+			{Name: "weekly", UsedRatio: 0.40, ResetsAt: &weeklyReset},
+		}},
+		weekly("claude-1", 0.50),
+	)
+	got := Select(Input{
+		Candidates: []Candidate{{Account: "claude-2"}, {Account: "claude-1"}},
+		Facts:      facts,
+		Scoring:    &scoring,
+		MaxAge:     time.Hour,
+		Now:        testNow,
+	})
+	if got.Index != 1 || got.Evaluations[0].Eligible || got.Evaluations[0].Window != "5h" {
+		t.Fatalf("5h burst cap should block claude-2: %+v", got)
+	}
+
+	// zai has ONLY a 5h window: it is treated as primary, so 0.92 < 0.95 is eligible.
+	zaiFacts := factsWith(Account{ID: "zai", Windows: []Window{{Name: "5h", UsedRatio: 0.92, ResetsAt: &soon5h}}})
+	gotZai := Select(Input{
+		Candidates: []Candidate{{Account: "zai"}},
+		Facts:      zaiFacts,
+		Scoring:    &scoring,
+		MaxAge:     time.Hour,
+		Now:        testNow,
+	})
+	if !gotZai.Evaluations[0].Eligible {
+		t.Fatalf("5h-only account should use primary ceiling: %+v", gotZai)
+	}
+}
+
+func TestExplicitOnlySkippedInAutoSelectionAndFallback(t *testing.T) {
+	scoring := DefaultScoringPolicy()
+	soon := testNow.Add(6 * time.Hour)
+	late := testNow.Add(96 * time.Hour)
+
+	// devin has earliest reset and lowest usage, but routing_mode=explicit_only skips it.
+	facts := factsWith(
+		Account{ID: "devin", Windows: []Window{{Name: "weekly", UsedRatio: 0.16, ResetsAt: &soon}}},
+		Account{ID: "codex", Windows: []Window{{Name: "weekly", UsedRatio: 0.60, ResetsAt: &late}}},
+	)
+	got := Select(Input{
+		Candidates: []Candidate{
+			{Account: "devin", RoutingMode: RoutingModeExplicitOnly},
+			{Account: "codex", RoutingMode: RoutingModeAuto},
+		},
+		Facts:   facts,
+		Scoring: &scoring,
+		MaxAge:  time.Hour,
+		Now:     testNow,
+	})
+	if got.Index != 1 || !got.Evaluations[0].ExplicitOnly || got.Evaluations[0].Eligible {
+		t.Fatalf("explicit_only account must be skipped: %+v", got)
+	}
+
+	// Even when all auto accounts are over ceiling, fallback must not leak onto explicit_only.
+	facts.Accounts[1].Windows[0].UsedRatio = 0.97
+	gotOver := Select(Input{
+		Candidates: []Candidate{
+			{Account: "devin", RoutingMode: RoutingModeExplicitOnly},
+			{Account: "codex", RoutingMode: RoutingModeAuto},
+		},
+		Facts:   facts,
+		Scoring: &scoring,
+		MaxAge:  time.Hour,
+		Now:     testNow,
+	})
+	if gotOver.Index != 1 || gotOver.Reason != ReasonAllOverThreshold {
+		t.Fatalf("all-over fallback leaked onto explicit_only: %+v", gotOver)
+	}
+
+	// When explicitly requested (AllowExplicit: true), devin IS eligible and wins.
+	gotExplicit := Select(Input{
+		Candidates: []Candidate{
+			{Account: "devin", RoutingMode: RoutingModeExplicitOnly, AllowExplicit: true},
+			{Account: "codex", RoutingMode: RoutingModeAuto},
+		},
+		Facts:   facts,
+		Scoring: &scoring,
+		MaxAge:  time.Hour,
+		Now:     testNow,
+	})
+	if gotExplicit.Index != 0 || !gotExplicit.Evaluations[0].Eligible || gotExplicit.Evaluations[0].ExplicitOnly {
+		t.Fatalf("explicitly allowed account should win: %+v", gotExplicit)
+	}
+
+	// Pool containing only explicit_only candidates marks ReasonAllExplicitOnly.
+	gotAllExplicit := Select(Input{
+		Candidates: []Candidate{{Account: "devin", RoutingMode: RoutingModeExplicitOnly}},
+		Facts:      facts,
+		Scoring:    &scoring,
+		MaxAge:     time.Hour,
+		Now:        testNow,
+	})
+	if gotAllExplicit.Reason != ReasonAllExplicitOnly || gotAllExplicit.Evaluations[0].Eligible {
+		t.Fatalf("all explicit_only pool: %+v", gotAllExplicit)
+	}
+}
+
+func TestCrossProviderStrandingTieBreakAndSameProviderEDF(t *testing.T) {
+	scoring := DefaultScoringPolicy()
+	scoring.QualityStrict = false
+
+	// claude-2 resets in 10h at 90% used (projected ~0.957, strandedRate ~0.0043/h).
+	// codex resets in 12h at 20% used (projected ~0.215, strandedRate ~0.065/h).
+	// Cross-provider stranding should pick codex (higher stranded rate) even though claude-2 resets 2h sooner.
+	in10h := testNow.Add(10 * time.Hour)
+	in12h := testNow.Add(12 * time.Hour)
+	in48h := testNow.Add(48 * time.Hour)
+	facts := factsWith(
+		Account{ID: "claude-2", Windows: []Window{{Name: "weekly", UsedRatio: 0.90, ResetsAt: &in10h}}},
+		Account{ID: "claude-1", Windows: []Window{{Name: "weekly", UsedRatio: 0.10, ResetsAt: &in48h}}},
+		Account{ID: "codex", Windows: []Window{{Name: "weekly", UsedRatio: 0.20, ResetsAt: &in12h}}},
+	)
+	got := Select(Input{
+		Candidates: []Candidate{
+			{Account: "claude-2", Provider: "claude"},
+			{Account: "claude-1", Provider: "claude"},
+			{Account: "codex", Provider: "codex"},
+		},
+		Facts:   facts,
+		Scoring: &scoring,
+		MaxAge:  time.Hour,
+		Now:     testNow,
+	})
+	if got.Index != 2 || got.Reason != ReasonCrossProviderStranding {
+		t.Fatalf("expected codex to win cross-provider stranding: %+v", got)
+	}
+	if got.Evaluations[2].StrandedRate <= got.Evaluations[0].StrandedRate {
+		t.Fatalf("expected codex strandedRate (%v) > claude-2 (%v)", got.Evaluations[2].StrandedRate, got.Evaluations[0].StrandedRate)
+	}
+
+	// Within the SAME provider (claude-2 vs claude-1), EDF drain-before-reset is preserved:
+	// claude-2 resets in 10h vs claude-1 in 48h, so claude-2 wins even though claude-1 has higher strandedRate!
+	gotSameProvider := Select(Input{
+		Candidates: []Candidate{
+			{Account: "claude-1", Provider: "claude"},
+			{Account: "claude-2", Provider: "claude"},
+		},
+		Facts:   facts,
+		Scoring: &scoring,
+		MaxAge:  time.Hour,
+		Now:     testNow,
+	})
+	if gotSameProvider.Index != 1 || gotSameProvider.Reason != ReasonDrainBeforeReset {
+		t.Fatalf("same-provider selection must preserve EDF: %+v", gotSameProvider)
+	}
+
+	// With quality_strict == true, cross-provider stranding is disabled and EDF applies.
+	strict := scoring
+	strict.QualityStrict = true
+	gotStrict := Select(Input{
+		Candidates: []Candidate{
+			{Account: "claude-2", Provider: "claude"},
+			{Account: "codex", Provider: "codex"},
+		},
+		Facts:   facts,
+		Scoring: &strict,
+		MaxAge:  time.Hour,
+		Now:     testNow,
+	})
+	if gotStrict.Index != 0 || gotStrict.Reason != ReasonDrainBeforeReset {
+		t.Fatalf("quality_strict=true should use EDF, not cross-provider stranding: %+v", gotStrict)
+	}
+}
+
+func TestFactsDecodeResetCreditsAndProjectedAtReset(t *testing.T) {
+	body := []byte(`{
+		"schema_version": 1,
+		"generated_at": "2026-12-18T18:26:10Z",
+		"accounts": [
+			{
+				"id": "codex-2",
+				"windows": [{"name": "weekly", "used_ratio": 0.50, "resets_at": "2026-12-21T19:51:41Z", "projected_at_reset": 0.65}],
+				"reset_credits_available": 2.0,
+				"reset_credits_next_expires_at": "2026-12-26T06:03:48Z"
+			}
+		]
+	}`)
+	facts, err := DecodeFacts(body)
+	if err != nil {
+		t.Fatalf("DecodeFacts failed: %v", err)
+	}
+	acct := facts.Accounts[0]
+	if acct.ResetCreditsAvailable != 2.0 || acct.ResetCreditsNextExpiresAt == nil {
+		t.Fatalf("unexpected account credits: %+v", acct)
+	}
+	if acct.Windows[0].ProjectedAtReset == nil || *acct.Windows[0].ProjectedAtReset != 0.65 {
+		t.Fatalf("unexpected projected_at_reset: %+v", acct.Windows[0])
+	}
+
+	// Verify explicit projected_at_reset is used in StrandedRate = (1 - 0.65) / max(hours, 1.0).
+	now := facts.GeneratedAt
+	scoring := DefaultScoringPolicy()
+	got := Select(Input{
+		Candidates: []Candidate{{Account: "codex-2"}},
+		Facts:      &facts,
+		Scoring:    &scoring,
+		MaxAge:     time.Hour,
+		Now:        now,
+	})
+	hours := acct.Windows[0].ResetsAt.Sub(now).Hours()
+	wantRate := (1.0 - 0.65) / math.Max(hours, 1.0)
+	if math.Abs(got.Evaluations[0].StrandedRate-wantRate) > 1e-9 {
+		t.Fatalf("strandedRate=%v want %v", got.Evaluations[0].StrandedRate, wantRate)
+	}
+
+	// Verify CeilingOverride works.
+	gotOverride := Select(Input{
+		Candidates: []Candidate{{Account: "codex-2", CeilingOverride: ptrFloat(0.45)}},
+		Facts:      &facts,
+		Scoring:    &scoring,
+		MaxAge:     time.Hour,
+		Now:        now,
+	})
+	if gotOverride.Evaluations[0].EffectiveCeiling != 0.45 || gotOverride.Evaluations[0].Eligible {
+		t.Fatalf("ceiling override not respected: %+v", gotOverride.Evaluations[0])
+	}
+}

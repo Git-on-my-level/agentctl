@@ -226,6 +226,7 @@ func cloneProfile(in Profile) Profile {
 		}
 		out.Delegation = &grant
 	}
+	out.RoutingPolicy = cloneRoutingPolicy(in.RoutingPolicy)
 	out.Capacity = cloneCapacity(in.Capacity)
 	if in.Admission != nil {
 		copied := *in.Admission

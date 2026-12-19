@@ -39,6 +39,7 @@ type BundleProfile struct {
 	Multica          *Multica                 `json:"multica,omitempty"`
 	AgentPreferences *AgentPreferences        `json:"agent_preferences,omitempty"`
 	Route            *Route                   `json:"route,omitempty"`
+	RoutingPolicy    *RoutingPolicy           `json:"routing_policy,omitempty"`
 	Delegation       *DelegationPolicy        `json:"delegation,omitempty"`
 	Admission        *admission.Config        `json:"admission,omitempty"`
 	Capacity         *Capacity                `json:"capacity,omitempty"`
@@ -221,7 +222,7 @@ func applyBundle(base Config, bundle Bundle) (Config, error) {
 }
 
 func (p BundleProfile) profile() Profile {
-	result := cloneProfile(Profile{Multica: p.Multica, AgentPreferences: p.AgentPreferences, Route: p.Route, Delegation: p.Delegation, Capacity: p.Capacity, Admission: p.Admission})
+	result := cloneProfile(Profile{Multica: p.Multica, AgentPreferences: p.AgentPreferences, Route: p.Route, RoutingPolicy: p.RoutingPolicy, Delegation: p.Delegation, Capacity: p.Capacity, Admission: p.Admission})
 	if len(p.Adapters) != 0 {
 		result.Adapters = make(map[string]Adapter, len(p.Adapters))
 		for name, adapter := range p.Adapters {
