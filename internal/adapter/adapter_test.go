@@ -240,10 +240,11 @@ func TestNativeProcessDoesNotCoalesceSemanticEvents(t *testing.T) {
 
 func TestCodexReducerCarriesLastAgentMessageIntoTerminalResult(t *testing.T) {
 	threadID := "550e8400-e29b-41d4-a716-446655440006"
-	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
 	path := fixtureExecutable(t, `thread_id='`+threadID+`'
-mkdir -p "$CODEX_HOME/sessions/2026/11/25"
-rollout="$CODEX_HOME/sessions/2026/11/25/rollout-2026-11-25T00-00-00-00000000-$thread_id.jsonl"
+codex_home="${CODEX_HOME:-$HOME/.codex}"
+mkdir -p "$codex_home/sessions/2026/11/25"
+rollout="$codex_home/sessions/2026/11/25/rollout-2026-11-25T00-00-00-00000000-$thread_id.jsonl"
 printf '%s\n' "{\"type\":\"session_meta\",\"payload\":{\"id\":\"$thread_id\"}}" > "$rollout"
 printf '%s\n' "{\"type\":\"thread.started\",\"thread_id\":\"$thread_id\"}"
 sleep 0.05

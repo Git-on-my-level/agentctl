@@ -297,7 +297,8 @@ func TestDetachedLifecycleThroughBuiltBinary(t *testing.T) {
 			if harness == "codex" {
 				nativeModel = "gpt-test"
 				result = `thread_id='550e8400-e29b-41d4-a716-446655440012'
-rollout="$CODEX_HOME/sessions/2026/11/25/rollout-2026-11-25T00-00-00-00000000-$thread_id.jsonl"
+codex_home="${CODEX_HOME:-$HOME/.codex}"
+rollout="$codex_home/sessions/2026/11/25/rollout-2026-11-25T00-00-00-00000000-$thread_id.jsonl"
 mkdir -p "$(dirname "$rollout")"
 printf '%s\n' "{\"type\":\"session_meta\",\"payload\":{\"id\":\"$thread_id\"}}" > "$rollout"
 printf '%s\n' "{\"type\":\"thread.started\",\"thread_id\":\"$thread_id\"}"
@@ -336,11 +337,13 @@ printf '%s\n' "{\"type\":\"item.completed\",\"thread_id\":\"$thread_id\",\"item\
 			parent := exec.Command("/bin/sh", args...)
 			parent.Env = append(os.Environ(), "TEST_LIFECYCLE_RECEIPT="+receipt, "TEST_LIFECYCLE_ACCOUNT=second", "AGENTCTL_UPDATE_MODE=off", "AGENTCTL_CALLER_PROVIDER=claude", "AGENTCTL_CALLER_NATIVE_SESSION_ID=detached-parent-session")
 			if harness == "codex" {
-				codexHome := filepath.Join(f.root, "codex-home")
-				if err := os.Mkdir(codexHome, 0o700); err != nil {
+				home := filepath.Join(f.root, "home")
+				codexHome := filepath.Join(home, ".codex")
+				if err := os.MkdirAll(codexHome, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				parent.Env = append(parent.Env, "CODEX_HOME="+codexHome)
+				t.Setenv("HOME", home)
+				parent.Env = append(os.Environ(), "TEST_LIFECYCLE_RECEIPT="+receipt, "TEST_LIFECYCLE_ACCOUNT=second", "AGENTCTL_UPDATE_MODE=off", "AGENTCTL_CALLER_PROVIDER=claude", "AGENTCTL_CALLER_NATIVE_SESSION_ID=detached-parent-session")
 			}
 			parent.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			if err := parent.Start(); err != nil {

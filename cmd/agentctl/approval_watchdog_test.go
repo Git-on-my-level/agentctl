@@ -388,8 +388,9 @@ func TestSyntheticDelegatePreExecutionDenialFailsAndCancels(t *testing.T) {
 	if out, err := exec.Command("git", "init", "--quiet", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
 	}
-	codexHome := filepath.Join(root, "codex-home")
-	if err := os.Mkdir(codexHome, 0o700); err != nil {
+	home := filepath.Join(root, "home")
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	launcher := filepath.Join(root, "codex")
@@ -402,8 +403,9 @@ if [ "$1" = "--version" ]; then
 fi
 trap 'printf stopped > "$SYNTHETIC_STOPPED_MARKER"; exit 0' TERM
 thread_id='550e8400-e29b-41d4-a716-446655440004'
-mkdir -p "$CODEX_HOME/sessions/2026/11/25"
-rollout="$CODEX_HOME/sessions/2026/11/25/rollout-2026-11-25T00-00-00-00000000-$thread_id.jsonl"
+codex_home="${CODEX_HOME:-$HOME/.codex}"
+mkdir -p "$codex_home/sessions/2026/11/25"
+rollout="$codex_home/sessions/2026/11/25/rollout-2026-11-25T00-00-00-00000000-$thread_id.jsonl"
 printf '%s\n' "{\"type\":\"session_meta\",\"payload\":{\"id\":\"$thread_id\"}}" > "$rollout"
 printf '%s\n' "{\"type\":\"thread.started\",\"thread_id\":\"$thread_id\"}"
 printf '%s\n' "$AGENTCTL_EXECUTION_ID" > "$SYNTHETIC_STARTED_MARKER"
@@ -417,7 +419,7 @@ while :; do sleep 1; done
 	if err := os.WriteFile(launcher, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("HOME", home)
 	t.Setenv("SYNTHETIC_STARTED_MARKER", startedMarker)
 	t.Setenv("SYNTHETIC_STOPPED_MARKER", stoppedMarker)
 	configPath := filepath.Join(root, "config.json")

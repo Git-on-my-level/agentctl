@@ -237,7 +237,8 @@ func TestStreamDeliveryRequiresLiveArgv(t *testing.T) {
 // message it was given.
 const fakeResumableAgent = `
 thread_id='550e8400-e29b-41d4-a716-446655440007'
-rollout="$CODEX_HOME/sessions/2026/11/25/rollout-2026-11-25T00-00-00-00000000-$thread_id.jsonl"
+codex_home="${CODEX_HOME:-$HOME/.codex}"
+rollout="$codex_home/sessions/2026/11/25/rollout-2026-11-25T00-00-00-00000000-$thread_id.jsonl"
 case " $* " in
 *" resume "*)
   IFS= read -r message
@@ -261,7 +262,7 @@ esac
 `
 
 func TestInterruptResumeSteerContinuesTheSameSession(t *testing.T) {
-	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
 	path := fixtureExecutable(t, fakeResumableAgent)
 	a := NewCodex()
 	launched, err := a.Launch(context.Background(), LaunchRequest{Argv: []string{path, "exec", "--json", "--sandbox", "read-only", "-"}, Stdin: []byte("task\n"), PromptDelivery: PromptDeliveryStdin, StartOnly: true})
@@ -560,9 +561,10 @@ func TestLiveInputWriteFailureReleasesQueuedMessages(t *testing.T) {
 
 func TestResumeOperationUsesTheNegotiatedRoute(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("CODEX_HOME", home)
+	t.Setenv("HOME", home)
 	threadID := "550e8400-e29b-41d4-a716-446655440007"
-	rollout := filepath.Join(home, "sessions", "2026", "11", "25", "rollout-2026-11-25T00-00-00-00000000-"+threadID+".jsonl")
+	codexHome := filepath.Join(home, ".codex")
+	rollout := filepath.Join(codexHome, "sessions", "2026", "11", "25", "rollout-2026-11-25T00-00-00-00000000-"+threadID+".jsonl")
 	if err := os.MkdirAll(filepath.Dir(rollout), 0o700); err != nil {
 		t.Fatal(err)
 	}

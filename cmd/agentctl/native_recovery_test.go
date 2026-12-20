@@ -14,17 +14,23 @@ import (
 func recoveryFixture(t *testing.T, failure string) delegateFixture {
 	t.Helper()
 	threadID := "550e8400-e29b-41d4-a716-446655440011"
-	codexHome := t.TempDir()
-	t.Setenv("CODEX_HOME", codexHome)
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
 	body := `case " $* " in
 *" resume "*" ` + threadID + ` "*)
- rollout="$CODEX_HOME/sessions/2026/11/25/rollout-2026-11-25T00-00-00-00000000-` + threadID + `.jsonl"
+ codex_home="${CODEX_HOME:-$HOME/.codex}"
+ rollout="$codex_home/sessions/2026/11/25/rollout-2026-11-25T00-00-00-00000000-` + threadID + `.jsonl"
  printf '%s\n' '{"type":"thread.started","thread_id":"` + threadID + `"}'
  sleep 0.05
  printf '%s\n' '{"type":"response_item","payload":{"type":"message","role":"assistant","content":[]}}' >> "$rollout"
  printf '%s\n' '{"type":"item.completed","thread_id":"` + threadID + `","item":{"type":"agent_message","text":"resumed answer"}}' '{"type":"turn.completed","thread_id":"` + threadID + `"}' ;;
 *)
- rollout="$CODEX_HOME/sessions/2026/11/25/rollout-2026-11-25T00-00-00-00000000-` + threadID + `.jsonl"
+ codex_home="${CODEX_HOME:-$HOME/.codex}"
+ rollout="$codex_home/sessions/2026/11/25/rollout-2026-11-25T00-00-00-00000000-` + threadID + `.jsonl"
  mkdir -p "$(dirname "$rollout")"
  if [ ! -f "$rollout" ]; then printf '%s\n' '{"type":"session_meta","payload":{"id":"` + threadID + `"}}' > "$rollout"; fi
  printf '%s\n' '{"type":"thread.started","thread_id":"` + threadID + `"}' '` + failure + `' ;;
