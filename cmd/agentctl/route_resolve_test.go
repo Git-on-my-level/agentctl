@@ -1,0 +1,289 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Git-on-my-level/agentctl/internal/capacity"
+	"github.com/Git-on-my-level/agentctl/internal/config"
+	"github.com/Git-on-my-level/agentctl/internal/route"
+)
+
+func setupRouteTestEnv(t *testing.T, now time.Time, factsJSON string) (configPath, overridesPath string, a *app) {
+	t.Helper()
+	dir := t.TempDir()
+	factsPath := filepath.Join(dir, "facts.json")
+	if err := os.WriteFile(factsPath, []byte(factsJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overridesPath = filepath.Join(dir, "route-overrides.json")
+	t.Setenv("AGENTCTL_ROUTE_OVERRIDES", overridesPath)
+
+	fakeCodex := filepath.Join(dir, "codex")
+	fakeClaude := filepath.Join(dir, "claude")
+	fakeDevin := filepath.Join(dir, "devin")
+	for _, p := range []string{fakeCodex, fakeClaude, fakeDevin} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\necho ok\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := config.Config{
+		SchemaVersion:  config.SchemaVersion,
+		DefaultProfile: "fleet",
+		Profiles: map[string]config.Profile{
+			"fleet": {
+				Adapters: map[string]config.Adapter{
+					"codex":  {Executable: fakeCodex},
+					"claude": {Executable: fakeClaude},
+					"devin":  {Executable: fakeDevin},
+				},
+				AgentPreferences: &config.AgentPreferences{
+					Mode: "advisory",
+					Preferred: []config.AgentPreference{
+						{Agent: "codex", Model: "gpt-5.4", Effort: "high", Family: "gpt"},
+						{Agent: "claude", Model: "claude-opus-4-6", Effort: "high", Family: "claude"},
+						{Agent: "devin", Model: "swe-2-high", Family: "devin"},
+					},
+				},
+				Route: &config.Route{
+					ThisHost: "m1-mac-studio",
+					Hosts:    map[string]string{"studio": "m1-mac-studio"},
+				},
+				Capacity: &config.Capacity{
+					File:          factsPath,
+					MaxAgeSeconds: 3600,
+					Pools: map[string]config.CapacityPool{
+						"implement": {
+							Candidates: []config.CapacityCandidate{
+								{Harness: "codex", Model: "gpt-5.4", Effort: "high", Account: "codex", Executable: fakeCodex},
+								{Harness: "codex", Model: "gpt-5.4", Effort: "high", Account: "codex-2", Executable: fakeCodex},
+								{Harness: "devin", Model: "swe-2-high", Account: "devin", Executable: fakeDevin},
+							},
+						},
+						"ui": {
+							Candidates: []config.CapacityCandidate{
+								{Harness: "claude", Model: "claude-opus-4-6", Effort: "high", Account: "claude-1", Executable: fakeClaude},
+								{Harness: "claude", Model: "claude-opus-4-6", Effort: "high", Account: "claude-2", Executable: fakeClaude},
+							},
+						},
+						"review": {
+							Candidates: []config.CapacityCandidate{
+								{Harness: "codex", Model: "gpt-5.4", Effort: "high", Account: "codex", Executable: fakeCodex},
+								{Harness: "codex", Model: "gpt-5.4", Effort: "high", Account: "codex-2", Executable: fakeCodex},
+							},
+						},
+					},
+				},
+				RoutingPolicy: &config.RoutingPolicy{
+					SchemaVersion: 1,
+					Accounts: map[string]config.AccountPolicy{
+						"devin": {RoutingMode: capacity.RoutingModeExplicitOnly, ReservedFor: []string{"ios", "grok-bot"}},
+					},
+					WorkTypes: map[string]config.WorkTypePolicy{
+						"coding": {Pools: []string{"implement", "ui"}, QualityStrict: false, TaskLength: "long"},
+						"review": {Pools: []string{"review"}, QualityStrict: true, TaskLength: "short"},
+					},
+					StatePools: map[string]config.StatePoolPolicy{
+						"code_only":   {Priority: []string{"cloud", "worker_vm", "idle_mac", "local"}},
+						"macos_xcode": {Priority: []string{"macos_xcode"}, Requires: []string{"macos", "xcode"}},
+						"local_dirty": {Priority: []string{"local"}, Requires: []string{"local"}},
+					},
+					HostCapabilities: map[string][]string{
+						"multica-worker-1": {"linux", "worker_vm", "code_only"},
+						"m1-mac-studio":    {"macos", "xcode", "macos_xcode", "desktop-e2e"},
+					},
+				},
+			},
+		},
+	}
+
+	configPath = filepath.Join(dir, "config.json")
+	if err := config.Save(configPath, cfg, true); err != nil {
+		t.Fatal(err)
+	}
+	a = &app{now: func() time.Time { return now }}
+	return configPath, overridesPath, a
+}
+
+func runRouteCLI(t *testing.T, a *app, configPath string, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	a.stdout, a.stderr = &stdout, &stderr
+	full := append([]string{"--config", configPath}, args...)
+	code := a.run(context.Background(), full)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestRouteResolveCLIT3AndMulticaModes(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	factsJSON := `{
+		"schema_version": 1,
+		"generated_at": "2026-12-18T18:00:00Z",
+		"accounts": [
+			{"id": "devin", "windows": [{"name": "weekly", "used_ratio": 0.10, "resets_at": "2026-12-19T00:00:00Z"}]},
+			{"id": "codex", "windows": [{"name": "weekly", "used_ratio": 0.39, "resets_at": "2026-12-21T23:00:00Z"}]},
+			{"id": "codex-2", "windows": [{"name": "weekly", "used_ratio": 0.95, "resets_at": "2026-12-21T19:00:00Z"}], "reset_credits_available": 1.0, "reset_credits_next_expires_at": "2026-12-26T06:00:00Z"},
+			{"id": "claude-1", "windows": [{"name": "weekly", "used_ratio": 0.24, "resets_at": "2026-12-23T21:00:00Z"}]},
+			{"id": "claude-2", "windows": [{"name": "weekly", "used_ratio": 0.88, "resets_at": "2026-12-19T05:00:00Z"}]}
+		]
+	}`
+	configPath, _, a := setupRouteTestEnv(t, now, factsJSON)
+
+	// 1. CLI mode: code_only -> worker_vm (multica-worker-1), devin skipped.
+	code, out, errOut := runRouteCLI(t, a, configPath, "route", "resolve", "--work", "coding", "--state", "code_only", "--mode", "cli", "--output", "json")
+	if code != 0 {
+		t.Fatalf("cli resolve failed (%d): stdout=%s stderr=%s", code, out, errOut)
+	}
+	var env struct {
+		OK     bool                `json:"ok"`
+		Result route.ResolveResult `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil || !env.OK {
+		t.Fatalf("decode cli resolve: %v %s", err, out)
+	}
+	if env.Result.Placement != "worker_vm" || env.Result.Host != "multica-worker-1" || env.Result.Account == "devin" {
+		t.Fatalf("unexpected cli resolve result: %+v", env.Result)
+	}
+
+	// 2. T3 mode: emits t3_provider_instance_id and keeps the short-task ceiling despite the credit.
+	code, out, errOut = runRouteCLI(t, a, configPath, "route", "resolve", "--work", "review", "--mode", "t3", "--instances", "codex,codex_2", "--output", "json")
+	if code != 0 {
+		t.Fatalf("t3 resolve failed (%d): stdout=%s stderr=%s", code, out, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil || !env.OK {
+		t.Fatalf("decode t3 resolve: %v %s", err, out)
+	}
+	if env.Result.Account != "codex-2" || env.Result.T3ProviderInstanceID != "codex_2" || env.Result.EffectiveCeiling != 0.98 || env.Result.BankedResetUnlocked {
+		t.Fatalf("unexpected t3 resolve result: %+v", env.Result)
+	}
+
+	// 3. Multica mode: macos_xcode emits multica_requires=["macos","xcode"].
+	code, out, errOut = runRouteCLI(t, a, configPath, "route", "resolve", "--work", "review", "--state", "macos_xcode", "--mode", "multica", "--output", "json")
+	if code != 0 {
+		t.Fatalf("multica resolve failed (%d): stdout=%s stderr=%s", code, out, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil || !env.OK {
+		t.Fatalf("decode multica resolve: %v %s", err, out)
+	}
+	if env.Result.Placement != "macos_xcode" || strings.Join(env.Result.MulticaRequires, ",") != "macos,xcode" {
+		t.Fatalf("unexpected multica resolve result: %+v", env.Result)
+	}
+
+	// 4. Text output smoke test + route status.
+	code, textOut, errOut := runRouteCLI(t, a, configPath, "route", "resolve", "--work", "review", "--mode", "t3", "--output", "text")
+	if code != 0 || !strings.Contains(textOut, "t3_provider_instance_id=codex_2") {
+		t.Fatalf("text resolve failed (%d): stdout=%s stderr=%s", code, textOut, errOut)
+	}
+	code, statusOut, errOut := runRouteCLI(t, a, configPath, "route", "status", "--output", "json")
+	if code != 0 || !strings.Contains(statusOut, `"routing_policy_configured":true`) ||
+		!strings.Contains(statusOut, `"reset_credits_available":1`) ||
+		!strings.Contains(statusOut, `"reset_credits_next_expires_at":"2026-12-26T06:00:00Z"`) ||
+		strings.Contains(statusOut, `"banked_reset_unlocked":true`) {
+		t.Fatalf("route status failed (%d): stdout=%s stderr=%s", code, statusOut, errOut)
+	}
+}
+
+func TestRouteOverrideCLILifecycleAndDelegateWorkSelector(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	factsJSON := `{
+		"schema_version": 1,
+		"generated_at": "2026-12-18T18:00:00Z",
+		"accounts": [
+			{"id": "devin", "windows": [{"name": "weekly", "used_ratio": 0.10, "resets_at": "2026-12-19T00:00:00Z"}]},
+			{"id": "codex", "windows": [{"name": "weekly", "used_ratio": 0.30, "resets_at": "2026-12-21T23:00:00Z"}]},
+			{"id": "codex-2", "windows": [{"name": "weekly", "used_ratio": 0.90, "resets_at": "2026-12-21T19:00:00Z"}], "reset_credits_available": 1.0, "reset_credits_next_expires_at": "2026-12-26T06:00:00Z"},
+			{"id": "claude-1", "windows": [{"name": "weekly", "used_ratio": 0.20, "resets_at": "2026-12-23T21:00:00Z"}]}
+		]
+	}`
+	configPath, _, a := setupRouteTestEnv(t, now, factsJSON)
+
+	// Set a pin override targeting claude-1 with --until-reset claude-1 and --reason.
+	code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "set", "--pin", "claude-1", "--work", "coding", "--until-reset", "claude-1", "--reason", "test pin")
+	if code != 0 {
+		t.Fatalf("override set failed (%d): stdout=%s stderr=%s", code, out, errOut)
+	}
+	var setEnv struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Override route.RouteOverride `json:"override"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(out), &setEnv); err != nil || !setEnv.OK || setEnv.Result.Override.ID == "" {
+		t.Fatalf("decode override set: %v %s", err, out)
+	}
+	ovID := setEnv.Result.Override.ID
+
+	// List shows the active override.
+	code, listOut, errOut := runRouteCLI(t, a, configPath, "route", "override", "list")
+	if code != 0 || !strings.Contains(listOut, ovID) {
+		t.Fatalf("override list failed (%d): stdout=%s stderr=%s", code, listOut, errOut)
+	}
+
+	// delegate --plan with CLI --work coding --state local_dirty resolves to ui / claude-1 via the active pin override!
+	dir := t.TempDir()
+	promptPath := filepath.Join(dir, "prompt.md")
+	if err := os.WriteFile(promptPath, []byte("Fix the bug"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, delOut, delErr := runRouteCLI(t, a, configPath,
+		"delegate",
+		"--cwd", dir,
+		"--work", "coding",
+		"--state", "local_dirty",
+		"--request-json", `{"schema_version":1,"request_key":"rk-work-1","selector":{}}`,
+		"--prompt-file", promptPath,
+		"--plan",
+	)
+	if code != 0 {
+		t.Fatalf("delegate --work --plan failed (%d): stdout=%s stderr=%s", code, delOut, delErr)
+	}
+	if !strings.Contains(delOut, `"pool":"ui"`) || !strings.Contains(delOut, `"account":"claude-1"`) {
+		t.Fatalf("expected delegate --work to resolve ui/claude-1 via pin override, got: %s", delOut)
+	}
+
+	// Clear the override and verify list is empty.
+	code, _, errOut = runRouteCLI(t, a, configPath, "route", "override", "clear", ovID)
+	if code != 0 {
+		t.Fatalf("override clear failed (%d): stderr=%s", code, errOut)
+	}
+	code, listOut, _ = runRouteCLI(t, a, configPath, "route", "override", "list")
+	if code != 0 || strings.Contains(listOut, ovID) {
+		t.Fatalf("expected override cleared, got: %s", listOut)
+	}
+
+	// Set a drain override with --until-reset-consumed and an exclude override with --expires, then clear --all.
+	code, drainOut, errOut := runRouteCLI(t, a, configPath, "route", "override", "set", "--drain", "codex-2", "--ceiling", "0.99", "--until-reset-consumed", "codex-2", "--reason", "burn credit")
+	if code != 0 || !strings.Contains(drainOut, `"initial_reset_credits":1`) {
+		t.Fatalf("override set drain failed (%d): stdout=%s stderr=%s", code, drainOut, errOut)
+	}
+	code, exclOut, errOut := runRouteCLI(t, a, configPath, "route", "override", "set", "--exclude", "multica-worker-1", "--expires", "2d", "--reason", "maint")
+	if code != 0 || !strings.Contains(exclOut, `"action":"exclude"`) {
+		t.Fatalf("override set exclude failed (%d): stdout=%s stderr=%s", code, exclOut, errOut)
+	}
+	code, clearAllOut, errOut := runRouteCLI(t, a, configPath, "route", "override", "clear", "--all")
+	if code != 0 || !strings.Contains(clearAllOut, `"removed":2`) {
+		t.Fatalf("override clear --all failed (%d): stdout=%s stderr=%s", code, clearAllOut, errOut)
+	}
+
+	// Also verify selector.work directly in request JSON (without CLI --work flag) works!
+	code, delOut2, delErr2 := runRouteCLI(t, a, configPath,
+		"delegate",
+		"--cwd", dir,
+		"--request-json", `{"schema_version":1,"request_key":"rk-work-2","selector":{"work":"review","state":"local_dirty"}}`,
+		"--prompt-file", promptPath,
+		"--plan",
+	)
+	if code != 0 {
+		t.Fatalf("delegate selector.work --plan failed (%d): stdout=%s stderr=%s", code, delOut2, delErr2)
+	}
+	if !strings.Contains(delOut2, `"pool":"review"`) || !strings.Contains(delOut2, `"account":"codex-2"`) {
+		t.Fatalf("expected delegate selector.work=review to pick review/codex-2, got: %s", delOut2)
+	}
+}

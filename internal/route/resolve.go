@@ -1,0 +1,1100 @@
+package route
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Git-on-my-level/agentctl/internal/capacity"
+	"github.com/Git-on-my-level/agentctl/internal/config"
+	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
+)
+
+const (
+	ResolveModeCLI     = "cli"
+	ResolveModeT3      = "t3"
+	ResolveModeMultica = "multica"
+
+	DefaultResolveState = "code_only"
+)
+
+// ResolveRequest is the 3-field checklist input to the unified router.
+type ResolveRequest struct {
+	Work                string
+	State               string
+	Mode                string
+	Repo                string
+	Instances           []string
+	Host                string
+	FactsStatus         string
+	RequireRoutableHost bool
+}
+
+// ActiveOverrideRef summarizes one active override that influenced resolution.
+type ActiveOverrideRef struct {
+	ID     string `json:"id"`
+	Action string `json:"action"`
+	Target string `json:"target"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// ResolveCandidate reports how one candidate scored during resolution.
+type ResolveCandidate struct {
+	Pool                 string   `json:"pool,omitempty"`
+	Harness              string   `json:"harness,omitempty"`
+	Model                string   `json:"model,omitempty"`
+	Account              string   `json:"account"`
+	Provider             string   `json:"provider,omitempty"`
+	T3ProviderInstanceID string   `json:"t3_provider_instance_id,omitempty"`
+	UsedRatio            *float64 `json:"used_ratio,omitempty"`
+	Window               string   `json:"window,omitempty"`
+	EffectiveCeiling     float64  `json:"effective_ceiling,omitempty"`
+	Eligible             bool     `json:"eligible"`
+	ExplicitOnly         bool     `json:"explicit_only,omitempty"`
+	BankedResetUnlocked  bool     `json:"banked_reset_unlocked,omitempty"`
+	StrandedRate         float64  `json:"stranded_rate,omitempty"`
+}
+
+// ResolveResult is the structured target emitted by `agentctl route resolve`.
+type ResolveResult struct {
+	Work                 string              `json:"work"`
+	State                string              `json:"state"`
+	Mode                 string              `json:"mode"`
+	Placement            string              `json:"placement"`
+	Host                 string              `json:"host,omitempty"`
+	Hosts                []string            `json:"hosts,omitempty"`
+	Pool                 string              `json:"pool,omitempty"`
+	Harness              string              `json:"harness,omitempty"`
+	Model                string              `json:"model,omitempty"`
+	Effort               string              `json:"effort,omitempty"`
+	Account              string              `json:"account,omitempty"`
+	Provider             string              `json:"provider,omitempty"`
+	T3ProviderInstanceID string              `json:"t3_provider_instance_id,omitempty"`
+	MulticaRequires      []string            `json:"multica_requires,omitempty"`
+	EffectiveCeiling     float64             `json:"effective_ceiling,omitempty"`
+	BankedResetUnlocked  bool                `json:"banked_reset_unlocked,omitempty"`
+	FactsStatus          string              `json:"facts_status,omitempty"`
+	SelectionMode        string              `json:"selection_mode,omitempty"`
+	SelectionReason      string              `json:"selection_reason,omitempty"`
+	ActiveOverrides      []ActiveOverrideRef `json:"active_overrides,omitempty"`
+	Reason               string              `json:"reason"`
+	Considered           []ResolveCandidate  `json:"considered,omitempty"`
+}
+
+// Resolve evaluates the 3-field (work, state, mode) routing checklist against
+// profile.RoutingPolicy, active route overrides, host capabilities, capacity
+// pools, and capacity facts. It is strictly read-only.
+func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, overrides []RouteOverride, launches []capacity.Launch, now time.Time) (ResolveResult, error) {
+	policy := profile.RoutingPolicy
+	if policy == nil {
+		return ResolveResult{}, errors.New("profile has no routing_policy configured")
+	}
+	work := strings.ToLower(strings.TrimSpace(req.Work))
+	if work == "" {
+		return ResolveResult{}, errors.New("--work is required")
+	}
+	workPolicy, ok := policy.WorkTypes[work]
+	if !ok {
+		return ResolveResult{}, fmt.Errorf("unknown work type %q (configured: %s)", work, strings.Join(sortedWorkTypes(policy.WorkTypes), ", "))
+	}
+
+	state := strings.ToLower(strings.TrimSpace(req.State))
+	if state == "" {
+		state = DefaultResolveState
+	}
+	var statePolicy config.StatePoolPolicy
+	if len(policy.StatePools) > 0 {
+		sp, exists := policy.StatePools[state]
+		if !exists {
+			return ResolveResult{}, fmt.Errorf("unknown state %q (configured: %s)", state, strings.Join(sortedStatePools(policy.StatePools), ", "))
+		}
+		statePolicy = sp
+	} else {
+		if state == DefaultResolveState {
+			statePolicy = config.StatePoolPolicy{Priority: []string{"cloud", "local"}}
+		} else {
+			statePolicy = config.StatePoolPolicy{Priority: []string{"local"}}
+		}
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = ResolveModeCLI
+	}
+	switch mode {
+	case ResolveModeCLI, ResolveModeT3, ResolveModeMultica:
+	default:
+		return ResolveResult{}, fmt.Errorf("mode must be cli, t3, or multica (got %q)", req.Mode)
+	}
+
+	matchedOverrides := MatchingOverrides(overrides, facts, work, state, now)
+	directives := buildOverrideDirectives(matchedOverrides)
+	overrideRefs := make([]ActiveOverrideRef, 0, len(matchedOverrides))
+	for _, ov := range matchedOverrides {
+		overrideRefs = append(overrideRefs, ActiveOverrideRef{
+			ID:     ov.ID,
+			Action: ov.Action,
+			Target: ov.Target,
+			Reason: ov.Reason,
+		})
+	}
+
+	thisHost := ""
+	if profile.Route != nil {
+		thisHost = strings.TrimSpace(profile.Route.ThisHost)
+	}
+	explicitHost := strings.TrimSpace(req.Host)
+
+	scoring := policy.EffectiveScoring(workPolicy.TaskLength, workPolicy.QualityStrict)
+	instanceMap := MapT3Instances(req.Instances)
+
+	baseResult := ResolveResult{
+		Work:            work,
+		State:           state,
+		Mode:            mode,
+		FactsStatus:     req.FactsStatus,
+		ActiveOverrides: overrideRefs,
+	}
+
+	// T3 mode always selects a local T3 provider instance from work_type.pools
+	// (filtered to --instances when supplied).
+	if mode == ResolveModeT3 {
+		host := explicitHost
+		if host == "" {
+			host = thisHost
+		}
+		if host == "" {
+			host = "local"
+		}
+		res := baseResult
+		res.Placement = "local"
+		res.Host = host
+		scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, instanceMap, true, now)
+		if err != nil {
+			return ResolveResult{}, err
+		}
+		if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
+			return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+		}
+		applyPoolScore(&res, scored, instanceMap, true)
+		res.Reason = buildResolveReason(res)
+		return res, nil
+	}
+
+	// CLI and Multica modes walk state_pools[state].priority in declared order.
+	var cloudFallback *poolScoreOutcome
+	for _, rawTier := range statePolicy.Priority {
+		tier := strings.ToLower(strings.TrimSpace(rawTier))
+		if tier == "" {
+			continue
+		}
+		if tier == "cloud" {
+			if explicitHost != "" {
+				continue
+			}
+			if len(workPolicy.CloudPools) == 0 {
+				continue
+			}
+			scored, err := scorePoolSet(workPolicy.CloudPools, true, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
+			if err != nil {
+				continue
+			}
+			if scored.hasEligible || scored.pinnedMatch {
+				res := baseResult
+				res.Placement = "cloud"
+				applyPoolScore(&res, scored, nil, false)
+				res.Reason = buildResolveReason(res)
+				return res, nil
+			}
+			cloudFallback = &scored
+			continue
+		}
+
+		if tier == "local" {
+			if explicitHost != "" && !strings.EqualFold(explicitHost, "local") && !strings.EqualFold(explicitHost, thisHost) {
+				continue
+			}
+			localHost := thisHost
+			if localHost == "" {
+				localHost = "local"
+			}
+			if thisHost != "" && len(policy.HostCapabilities) > 0 && len(statePolicy.Requires) > 0 {
+				if caps, hasHost := policy.HostCapabilities[thisHost]; hasHost && !hostSatisfies(caps, "", statePolicy.Requires) {
+					continue
+				}
+			}
+			res := baseResult
+			res.Placement = "local"
+			res.Host = localHost
+			res.Hosts = []string{localHost}
+			if mode == ResolveModeMultica {
+				res.MulticaRequires = multicaRequiresFor(statePolicy.Requires, tier)
+			}
+			if profile.Capacity != nil && len(profile.Capacity.Pools) > 0 {
+				scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
+				if err == nil {
+					if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
+						return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+					}
+					applyPoolScore(&res, scored, nil, false)
+				}
+			} else if len(workPolicy.Pools) > 0 {
+				res.Pool = workPolicy.Pools[0]
+			}
+			res.Reason = buildResolveReason(res)
+			return res, nil
+		}
+
+		// Capability-matched tier (worker_vm, idle_mac, prod_ro, macos_xcode, desktop_e2e, ...).
+		hosts := matchingHostsForTier(tier, statePolicy.Requires, policy.HostCapabilities, profile, thisHost, explicitHost, directives, req.RequireRoutableHost, mode)
+		if len(hosts) == 0 {
+			continue
+		}
+		res := baseResult
+		res.Placement = tier
+		res.Host = hosts[0]
+		res.Hosts = hosts
+		if mode == ResolveModeMultica {
+			res.MulticaRequires = multicaRequiresFor(statePolicy.Requires, tier)
+		}
+		if profile.Capacity != nil && len(profile.Capacity.Pools) > 0 {
+			scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
+			if err == nil {
+				if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
+					return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+				}
+				applyPoolScore(&res, scored, nil, false)
+			}
+		} else if len(workPolicy.Pools) > 0 {
+			res.Pool = workPolicy.Pools[0]
+		}
+		res.Reason = buildResolveReason(res)
+		return res, nil
+	}
+
+	// If explicit --host was given and matched no tier directly, check whether
+	// it exists in host_capabilities or route.hosts and satisfies requires.
+	if explicitHost != "" {
+		if directives.isExcluded(explicitHost) {
+			return ResolveResult{}, fmt.Errorf("requested host %q is excluded by an active override", explicitHost)
+		}
+		if caps, ok := policy.HostCapabilities[explicitHost]; ok && !hostSatisfies(caps, "", statePolicy.Requires) {
+			return ResolveResult{}, fmt.Errorf("host %q does not satisfy required capabilities %v for state %q", explicitHost, statePolicy.Requires, state)
+		}
+		res := baseResult
+		res.Placement = "explicit_host"
+		res.Host = explicitHost
+		res.Hosts = []string{explicitHost}
+		if mode == ResolveModeMultica {
+			res.MulticaRequires = append([]string(nil), statePolicy.Requires...)
+		}
+		if profile.Capacity != nil && len(profile.Capacity.Pools) > 0 {
+			if scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now); err == nil {
+				applyPoolScore(&res, scored, nil, false)
+			}
+		}
+		res.Reason = buildResolveReason(res)
+		return res, nil
+	}
+
+	// If cloud pools existed (all over ceiling) and no subsequent tier had a host,
+	// fall back to the least-used cloud candidate rather than failing.
+	if cloudFallback != nil {
+		res := baseResult
+		res.Placement = "cloud"
+		applyPoolScore(&res, *cloudFallback, nil, false)
+		res.Reason = buildResolveReason(res)
+		return res, nil
+	}
+
+	return ResolveResult{}, fmt.Errorf("no eligible host or pool found for work=%q state=%q mode=%q", work, state, mode)
+}
+
+type overrideDirectives struct {
+	excluded map[string]bool
+	pinned   map[string]bool
+	prefer   map[string]bool
+	ceilings map[string]float64
+	drain    map[string]bool
+}
+
+func buildOverrideDirectives(overrides []RouteOverride) overrideDirectives {
+	d := overrideDirectives{
+		excluded: map[string]bool{},
+		pinned:   map[string]bool{},
+		prefer:   map[string]bool{},
+		ceilings: map[string]float64{},
+		drain:    map[string]bool{},
+	}
+	for _, ov := range overrides {
+		target := strings.ToLower(strings.TrimSpace(ov.Target))
+		if target == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(ov.Action)) {
+		case OverrideActionExclude:
+			d.excluded[target] = true
+		case OverrideActionPin:
+			d.pinned[target] = true
+		case OverrideActionPrefer:
+			d.prefer[target] = true
+		case OverrideActionDrain:
+			d.prefer[target] = true
+			d.drain[target] = true
+		}
+		if ov.Ceiling != nil {
+			d.ceilings[target] = *ov.Ceiling
+		} else if strings.EqualFold(ov.Action, OverrideActionDrain) {
+			if _, exists := d.ceilings[target]; !exists {
+				d.ceilings[target] = DefaultDrainOverrideCeiling
+			}
+		}
+	}
+	return d
+}
+
+func (d overrideDirectives) isExcluded(keys ...string) bool {
+	for _, k := range keys {
+		if k != "" && d.excluded[strings.ToLower(strings.TrimSpace(k))] {
+			return true
+		}
+	}
+	return false
+}
+
+func (d overrideDirectives) isPinned(keys ...string) bool {
+	for _, k := range keys {
+		if k != "" && d.pinned[strings.ToLower(strings.TrimSpace(k))] {
+			return true
+		}
+	}
+	return false
+}
+
+func (d overrideDirectives) isPreferred(keys ...string) bool {
+	for _, k := range keys {
+		if k != "" && d.prefer[strings.ToLower(strings.TrimSpace(k))] {
+			return true
+		}
+	}
+	return false
+}
+
+func (d overrideDirectives) ceilingFor(keys ...string) *float64 {
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		if v, ok := d.ceilings[strings.ToLower(strings.TrimSpace(k))]; ok {
+			val := v
+			return &val
+		}
+	}
+	return nil
+}
+
+type scoredCandidateEntry struct {
+	pool         string
+	poolOrder    int
+	candidate    config.CapacityCandidate
+	provider     string
+	t3InstanceID string
+	routingMode  string
+	allowExpl    bool
+	ceilingOvr   *float64
+	pinned       bool
+	preferred    bool
+}
+
+type poolScoreOutcome struct {
+	winner      scoredCandidateEntry
+	eval        capacity.Evaluation
+	choice      capacity.Choice
+	entries     []scoredCandidateEntry
+	hasEligible bool
+	pinnedMatch bool
+}
+
+func scorePoolSet(
+	poolNames []string,
+	isCloud bool,
+	profile config.Profile,
+	policy *config.RoutingPolicy,
+	facts *capacity.Facts,
+	launches []capacity.Launch,
+	scoring capacity.ScoringPolicy,
+	directives overrideDirectives,
+	repo string,
+	instanceMap map[string]string,
+	t3Mode bool,
+	now time.Time,
+) (poolScoreOutcome, error) {
+	var allEntries []scoredCandidateEntry
+	seen := map[string]int{}
+	pools := map[string]config.CapacityPool{}
+	if profile.Capacity != nil {
+		pools = profile.Capacity.Pools
+	}
+
+	for poolOrder, poolName := range poolNames {
+		if directives.isExcluded(poolName) {
+			continue
+		}
+		pool, ok := pools[poolName]
+		if !ok {
+			continue
+		}
+		for _, cand := range pool.Candidates {
+			harness := cand.Harness
+			if canonical, err := launchrecipe.CanonicalHarness(harness); err == nil {
+				harness = canonical
+			}
+			provider := capacity.EffectiveProvider(harness, cand.Account)
+			if directives.isExcluded(cand.Account, poolName, harness, provider) {
+				continue
+			}
+			if isCloud && strings.TrimSpace(repo) != "" && launchrecipe.SupportsCloudEnvironment(harness) {
+				envs, fallback, err := config.CandidateCloudEnvironments(profile, pool, cand)
+				if err != nil {
+					continue
+				}
+				match, err := config.ResolveCloudEnvironment(envs, fallback, repo)
+				if err != nil || match.EnvironmentID == "" {
+					continue
+				}
+			}
+			t3Inst := ""
+			if t3Mode {
+				var ok bool
+				if len(instanceMap) > 0 {
+					t3Inst, ok = lookupT3Instance(cand.Account, instanceMap)
+				} else {
+					t3Inst, ok = accountToT3Instance(cand.Account, nil)
+				}
+				if !ok {
+					continue
+				}
+			}
+			pinned := directives.isPinned(cand.Account, poolName, harness, provider)
+			preferred := directives.isPreferred(cand.Account, poolName, harness, provider)
+			ceilingOvr := directives.ceilingFor(cand.Account, poolName, harness, provider)
+			routingMode := policy.AccountRoutingMode(cand.Account)
+			allowExpl := pinned || preferred
+
+			dedupKey := strings.Join([]string{harness, cand.Model, cand.Effort, cand.Account}, "\x00")
+			if existingIdx, dup := seen[dedupKey]; dup {
+				if pinned {
+					allEntries[existingIdx].pinned = true
+					allEntries[existingIdx].allowExpl = true
+				}
+				if preferred {
+					allEntries[existingIdx].preferred = true
+					allEntries[existingIdx].allowExpl = true
+				}
+				if ceilingOvr != nil && allEntries[existingIdx].ceilingOvr == nil {
+					allEntries[existingIdx].ceilingOvr = ceilingOvr
+				}
+				continue
+			}
+			seen[dedupKey] = len(allEntries)
+			cCopy := cand
+			cCopy.Harness = harness
+			allEntries = append(allEntries, scoredCandidateEntry{
+				pool:         poolName,
+				poolOrder:    poolOrder,
+				candidate:    cCopy,
+				provider:     provider,
+				t3InstanceID: t3Inst,
+				routingMode:  routingMode,
+				allowExpl:    allowExpl,
+				ceilingOvr:   ceilingOvr,
+				pinned:       pinned,
+				preferred:    preferred,
+			})
+		}
+	}
+
+	// If a pin or prefer override explicitly targets an account in another
+	// configured pool (e.g. pinning explicit_only "devin" for coding), pull it
+	// in so the operator's prescription works without rewriting work_types.
+	if len(directives.pinned) > 0 || len(directives.prefer) > 0 {
+		allEntries = appendOverriddenEntries(allEntries, seen, pools, isCloud, profile, policy, directives, repo, instanceMap, t3Mode)
+	}
+
+	// In T3 mode with explicit --instances and no matching configured pools,
+	// synthesize candidates directly from the provided instances so fleet-pick-account
+	// fallback stays functional even on minimal configs.
+	if len(allEntries) == 0 && t3Mode && len(instanceMap) > 0 {
+		allEntries = synthesizeT3Entries(instanceMap, policy, directives)
+	}
+
+	if len(allEntries) == 0 {
+		return poolScoreOutcome{}, fmt.Errorf("no matching candidates in pools %v", poolNames)
+	}
+
+	// Apply pin directive if any candidate matched a pin override.
+	pinnedEntries := filterEntries(allEntries, func(e scoredCandidateEntry) bool { return e.pinned })
+	pinnedMatch := false
+	if len(pinnedEntries) > 0 {
+		allEntries = pinnedEntries
+		pinnedMatch = true
+	}
+
+	// Apply prefer/drain directive: try preferred entries first; if one is eligible,
+	// pick it immediately, otherwise spill over to all entries.
+	if !pinnedMatch {
+		preferredEntries := filterEntries(allEntries, func(e scoredCandidateEntry) bool { return e.preferred })
+		if len(preferredEntries) > 0 {
+			outcome := runCapacityScore(preferredEntries, profile, facts, launches, scoring, now)
+			if outcome.hasEligible {
+				return outcome, nil
+			}
+		}
+	}
+
+	// When quality_strict is true and multiple pools are present, evaluate pools
+	// in declared priority order and accept the first pool with an eligible candidate.
+	if scoring.QualityStrict && !pinnedMatch {
+		byPool := groupEntriesByPoolOrder(allEntries)
+		if len(byPool) > 1 {
+			for _, group := range byPool {
+				outcome := runCapacityScore(group, profile, facts, launches, scoring, now)
+				if outcome.hasEligible {
+					return outcome, nil
+				}
+			}
+		}
+	}
+
+	outcome := runCapacityScore(allEntries, profile, facts, launches, scoring, now)
+	outcome.pinnedMatch = pinnedMatch
+	return outcome, nil
+}
+
+func appendOverriddenEntries(
+	entries []scoredCandidateEntry,
+	seen map[string]int,
+	pools map[string]config.CapacityPool,
+	isCloud bool,
+	profile config.Profile,
+	policy *config.RoutingPolicy,
+	directives overrideDirectives,
+	repo string,
+	instanceMap map[string]string,
+	t3Mode bool,
+) []scoredCandidateEntry {
+	poolNames := make([]string, 0, len(pools))
+	for name := range pools {
+		poolNames = append(poolNames, name)
+	}
+	sort.Strings(poolNames)
+	for _, poolName := range poolNames {
+		if directives.isExcluded(poolName) {
+			continue
+		}
+		pool := pools[poolName]
+		for _, cand := range pool.Candidates {
+			harness := cand.Harness
+			if canonical, err := launchrecipe.CanonicalHarness(harness); err == nil {
+				harness = canonical
+			}
+			candIsCloud := launchrecipe.CloudLaunch(harness) || harness == "devin-cloud"
+			if isCloud != candIsCloud {
+				continue
+			}
+			provider := capacity.EffectiveProvider(harness, cand.Account)
+			if directives.isExcluded(cand.Account, poolName, harness, provider) {
+				continue
+			}
+			pinned := directives.isPinned(cand.Account, poolName, harness, provider)
+			preferred := directives.isPreferred(cand.Account, poolName, harness, provider)
+			if !pinned && !preferred {
+				continue
+			}
+			if isCloud && strings.TrimSpace(repo) != "" && launchrecipe.SupportsCloudEnvironment(harness) {
+				envs, fallback, err := config.CandidateCloudEnvironments(profile, pool, cand)
+				if err != nil {
+					continue
+				}
+				match, err := config.ResolveCloudEnvironment(envs, fallback, repo)
+				if err != nil || match.EnvironmentID == "" {
+					continue
+				}
+			}
+			t3Inst := ""
+			if t3Mode {
+				var ok bool
+				if len(instanceMap) > 0 {
+					t3Inst, ok = lookupT3Instance(cand.Account, instanceMap)
+				} else {
+					t3Inst, ok = accountToT3Instance(cand.Account, nil)
+				}
+				if !ok {
+					continue
+				}
+			}
+			dedupKey := strings.Join([]string{harness, cand.Model, cand.Effort, cand.Account}, "\x00")
+			if _, dup := seen[dedupKey]; dup {
+				continue
+			}
+			seen[dedupKey] = len(entries)
+			cCopy := cand
+			cCopy.Harness = harness
+			entries = append(entries, scoredCandidateEntry{
+				pool:         poolName,
+				poolOrder:    len(pools) + 1,
+				candidate:    cCopy,
+				provider:     provider,
+				t3InstanceID: t3Inst,
+				routingMode:  policy.AccountRoutingMode(cand.Account),
+				allowExpl:    true,
+				ceilingOvr:   directives.ceilingFor(cand.Account, poolName, harness, provider),
+				pinned:       pinned,
+				preferred:    preferred,
+			})
+		}
+	}
+	return entries
+}
+
+func synthesizeT3Entries(instanceMap map[string]string, policy *config.RoutingPolicy, directives overrideDirectives) []scoredCandidateEntry {
+	accounts := make([]string, 0, len(instanceMap))
+	for acct := range instanceMap {
+		accounts = append(accounts, acct)
+	}
+	sort.Strings(accounts)
+	var out []scoredCandidateEntry
+	for _, acct := range accounts {
+		inst := instanceMap[acct]
+		provider := capacity.EffectiveProvider("", acct)
+		if directives.isExcluded(acct, inst, provider) {
+			continue
+		}
+		pinned := directives.isPinned(acct, inst, provider)
+		preferred := directives.isPreferred(acct, inst, provider)
+		out = append(out, scoredCandidateEntry{
+			candidate:    config.CapacityCandidate{Harness: provider, Account: acct},
+			provider:     provider,
+			t3InstanceID: inst,
+			routingMode:  policy.AccountRoutingMode(acct),
+			allowExpl:    pinned || preferred,
+			ceilingOvr:   directives.ceilingFor(acct, inst, provider),
+			pinned:       pinned,
+			preferred:    preferred,
+		})
+	}
+	return out
+}
+
+func runCapacityScore(
+	entries []scoredCandidateEntry,
+	profile config.Profile,
+	facts *capacity.Facts,
+	launches []capacity.Launch,
+	scoring capacity.ScoringPolicy,
+	now time.Time,
+) poolScoreOutcome {
+	settings := config.Capacity{}
+	if profile.Capacity != nil {
+		settings = *profile.Capacity
+	}
+	maxAge := time.Duration(settings.MaxAge()) * time.Second
+	epsilon, expectedCost := settings.DrainBudget()
+	input := capacity.Input{
+		Facts:        facts,
+		Launches:     launches,
+		LaunchDebit:  settings.Debit(),
+		Policy:       capacity.ModeDrainBeforeReset,
+		Epsilon:      epsilon,
+		ExpectedCost: expectedCost,
+		Scoring:      &scoring,
+		MaxAge:       maxAge,
+		Now:          now,
+	}
+	for _, entry := range entries {
+		input.Candidates = append(input.Candidates, capacity.Candidate{
+			Account:         entry.candidate.Account,
+			Provider:        entry.provider,
+			Windows:         entry.candidate.Windows,
+			Threshold:       settings.Threshold(entry.candidate),
+			Exempt:          entry.candidate.CutoffExempt,
+			RoutingMode:     entry.routingMode,
+			AllowExplicit:   entry.allowExpl,
+			CeilingOverride: entry.ceilingOvr,
+		})
+	}
+	choice := capacity.Select(input)
+	winnerEval := choice.Evaluations[choice.Index]
+	return poolScoreOutcome{
+		winner:      entries[choice.Index],
+		eval:        winnerEval,
+		choice:      choice,
+		entries:     entries,
+		hasEligible: winnerEval.Eligible,
+	}
+}
+
+func applyPoolScore(res *ResolveResult, outcome poolScoreOutcome, instanceMap map[string]string, t3Mode bool) {
+	res.Pool = outcome.winner.pool
+	res.Harness = outcome.winner.candidate.Harness
+	res.Model = outcome.winner.candidate.Model
+	res.Effort = outcome.winner.candidate.Effort
+	res.Account = outcome.winner.candidate.Account
+	res.Provider = outcome.winner.provider
+	res.EffectiveCeiling = outcome.eval.EffectiveCeiling
+	res.BankedResetUnlocked = outcome.eval.BankedResetUnlocked
+	res.SelectionMode = outcome.choice.Mode
+	res.SelectionReason = outcome.choice.Reason
+	if t3Mode {
+		if outcome.winner.t3InstanceID != "" {
+			res.T3ProviderInstanceID = outcome.winner.t3InstanceID
+		} else {
+			res.T3ProviderInstanceID = AccountToT3Instance(outcome.winner.candidate.Account, instanceMap)
+		}
+	}
+	res.Considered = make([]ResolveCandidate, len(outcome.choice.Evaluations))
+	for i, ev := range outcome.choice.Evaluations {
+		entry := outcome.entries[i]
+		rc := ResolveCandidate{
+			Pool:                entry.pool,
+			Harness:             entry.candidate.Harness,
+			Model:               entry.candidate.Model,
+			Account:             ev.Account,
+			Provider:            ev.Provider,
+			Window:              ev.Window,
+			EffectiveCeiling:    ev.EffectiveCeiling,
+			Eligible:            ev.Eligible,
+			ExplicitOnly:        ev.ExplicitOnly,
+			BankedResetUnlocked: ev.BankedResetUnlocked,
+			StrandedRate:        ev.StrandedRate,
+		}
+		if t3Mode {
+			if entry.t3InstanceID != "" {
+				rc.T3ProviderInstanceID = entry.t3InstanceID
+			} else {
+				rc.T3ProviderInstanceID = AccountToT3Instance(ev.Account, instanceMap)
+			}
+		}
+		if ev.UsageKnown {
+			used := ev.UsedRatio
+			rc.UsedRatio = &used
+		}
+		res.Considered[i] = rc
+	}
+}
+
+func matchingHostsForTier(
+	tier string,
+	requires []string,
+	hostCaps map[string][]string,
+	profile config.Profile,
+	thisHost string,
+	explicitHost string,
+	directives overrideDirectives,
+	requireRoutable bool,
+	mode string,
+) []string {
+	var hosts []string
+	for host, caps := range hostCaps {
+		if directives.isExcluded(host) {
+			continue
+		}
+		if explicitHost != "" && !strings.EqualFold(host, explicitHost) {
+			continue
+		}
+		if !hostSatisfies(caps, tier, requires) {
+			continue
+		}
+		if requireRoutable && !hostIsRoutable(host, thisHost, profile) {
+			continue
+		}
+		hosts = append(hosts, host)
+	}
+	sort.Strings(hosts)
+
+	// Apply host pin/prefer overrides.
+	pinned := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		if directives.isPinned(h) {
+			pinned = append(pinned, h)
+		}
+	}
+	if len(pinned) > 0 {
+		return pinned
+	}
+	preferred := make([]string, 0, len(hosts))
+	rest := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		if directives.isPreferred(h) {
+			preferred = append(preferred, h)
+		} else {
+			rest = append(rest, h)
+		}
+	}
+	ordered := append(preferred, rest...)
+	// In CLI mode, if thisHost itself satisfies the tier and no host override
+	// chose otherwise, keep it first to avoid unnecessary SSH hops.
+	if mode == ResolveModeCLI && len(preferred) == 0 && thisHost != "" {
+		for i, h := range ordered {
+			if strings.EqualFold(h, thisHost) && i > 0 {
+				ordered = append([]string{h}, append(ordered[:i], ordered[i+1:]...)...)
+				break
+			}
+		}
+	}
+	return ordered
+}
+
+func hostSatisfies(caps []string, tier string, requires []string) bool {
+	have := make(map[string]bool, len(caps))
+	for _, c := range caps {
+		have[normalizeCap(c)] = true
+	}
+	if tier != "" && tier != "local" && tier != "cloud" {
+		if !have[normalizeCap(tier)] {
+			return false
+		}
+	}
+	for _, req := range requires {
+		if normalizeCap(req) == "local" {
+			continue
+		}
+		if !have[normalizeCap(req)] {
+			return false
+		}
+	}
+	return true
+}
+
+func hostIsRoutable(host, thisHost string, profile config.Profile) bool {
+	if thisHost != "" && strings.EqualFold(host, thisHost) {
+		return true
+	}
+	if profile.Route == nil {
+		return false
+	}
+	if _, ok := profile.Route.SSHHosts[host]; ok {
+		return true
+	}
+	for alias, id := range profile.Route.Hosts {
+		if strings.EqualFold(id, host) || strings.EqualFold(alias, host) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeCap(v string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(v)), "_", "-")
+}
+
+func multicaRequiresFor(requires []string, tier string) []string {
+	out := make([]string, 0, len(requires)+1)
+	for _, r := range requires {
+		if s := strings.TrimSpace(r); s != "" {
+			out = appendUnique(out, s)
+		}
+	}
+	if len(out) == 0 && tier != "" && tier != "cloud" && tier != "local" {
+		out = append(out, tier)
+	}
+	return out
+}
+
+func buildResolveReason(res ResolveResult) string {
+	parts := []string{fmt.Sprintf("work=%s state=%s placement=%s", res.Work, res.State, res.Placement)}
+	if res.Host != "" {
+		parts = append(parts, "host="+res.Host)
+	}
+	if res.Pool != "" {
+		parts = append(parts, "pool="+res.Pool)
+	}
+	if res.Account != "" {
+		parts = append(parts, "account="+res.Account)
+	}
+	if res.SelectionReason != "" {
+		parts = append(parts, "selection="+res.SelectionReason)
+	}
+	if res.BankedResetUnlocked {
+		parts = append(parts, "banked_reset_unlocked=true")
+	}
+	if len(res.ActiveOverrides) > 0 {
+		ids := make([]string, len(res.ActiveOverrides))
+		for i, ov := range res.ActiveOverrides {
+			ids[i] = ov.Action + ":" + ov.Target
+		}
+		parts = append(parts, "overrides="+strings.Join(ids, ","))
+	}
+	return strings.Join(parts, " ")
+}
+
+func filterEntries(entries []scoredCandidateEntry, keep func(scoredCandidateEntry) bool) []scoredCandidateEntry {
+	var out []scoredCandidateEntry
+	for _, e := range entries {
+		if keep(e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func groupEntriesByPoolOrder(entries []scoredCandidateEntry) [][]scoredCandidateEntry {
+	var groups [][]scoredCandidateEntry
+	byOrder := map[int]int{}
+	for _, e := range entries {
+		idx, ok := byOrder[e.poolOrder]
+		if !ok {
+			idx = len(groups)
+			byOrder[e.poolOrder] = idx
+			groups = append(groups, nil)
+		}
+		groups[idx] = append(groups[idx], e)
+	}
+	return groups
+}
+
+func sortedWorkTypes(m map[string]config.WorkTypePolicy) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sortedStatePools(m map[string]config.StatePoolPolicy) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// MapT3Instances maps a list of T3 providerInstanceIds (e.g. claudeAgent,
+// claudeAgent_2, codex, codex_2, cursor, antigravity) to plan account IDs.
+func MapT3Instances(instanceIDs []string) map[string]string {
+	if len(instanceIDs) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(instanceIDs))
+	for _, raw := range instanceIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		acct := T3InstanceToAccount(id)
+		if acct != "" {
+			if _, exists := out[acct]; !exists {
+				out[acct] = id
+			}
+		}
+	}
+	return out
+}
+
+// T3InstanceToAccount translates a T3 providerInstanceId into a capacity facts
+// account ID using the same rule as fleet-pick-account / omi-pick-account.
+func T3InstanceToAccount(instanceID string) string {
+	id := strings.TrimSpace(instanceID)
+	lower := strings.ToLower(id)
+	var family string
+	switch {
+	case strings.HasPrefix(lower, "claudeagent") || strings.HasPrefix(lower, "claude"):
+		family = "claude"
+	case strings.HasPrefix(lower, "codex"):
+		family = "codex"
+	case strings.HasPrefix(lower, "cursor"):
+		family = "cursor"
+	case strings.HasPrefix(lower, "antigravity"):
+		return "antigravity"
+	case strings.HasPrefix(lower, "devin"):
+		return "devin"
+	default:
+		return ""
+	}
+	num := trailingDigits(id)
+	if num == "" {
+		num = "1"
+	}
+	n, err := strconv.Atoi(num)
+	if err != nil || n < 1 {
+		n = 1
+	}
+	plan := fmt.Sprintf("%s-%d", family, n)
+	if plan == "codex-1" {
+		return "codex"
+	}
+	return plan
+}
+
+// AccountToT3Instance maps a capacity account ID to a T3 providerInstanceId,
+// preferring an explicit instanceMap from --instances when present. Returns ""
+// when the account has no known T3 provider instance mapping.
+func AccountToT3Instance(account string, instanceMap map[string]string) string {
+	inst, _ := accountToT3Instance(account, instanceMap)
+	return inst
+}
+
+func accountToT3Instance(account string, instanceMap map[string]string) (string, bool) {
+	if inst, ok := lookupT3Instance(account, instanceMap); ok {
+		return inst, true
+	}
+	acct := strings.ToLower(strings.TrimSpace(account))
+	switch acct {
+	case "claude-1":
+		return "claudeAgent", true
+	case "claude-2":
+		return "claudeAgent_2", true
+	case "codex":
+		return "codex", true
+	case "codex-2":
+		return "codex_2", true
+	case "cursor-1", "cursor-2":
+		return "cursor", true
+	case "antigravity":
+		return "antigravity", true
+	case "devin":
+		return "devin", true
+	default:
+		if suffix, ok := strings.CutPrefix(acct, "claude-"); ok && suffix != "" {
+			return "claudeAgent_" + suffix, true
+		}
+		if suffix, ok := strings.CutPrefix(acct, "codex-"); ok && suffix != "" {
+			return "codex_" + suffix, true
+		}
+		if suffix, ok := strings.CutPrefix(acct, "cursor-"); ok && suffix != "" {
+			return "cursor_" + suffix, true
+		}
+		return "", false
+	}
+}
+
+func lookupT3Instance(account string, instanceMap map[string]string) (string, bool) {
+	if len(instanceMap) == 0 {
+		return "", false
+	}
+	acct := strings.ToLower(strings.TrimSpace(account))
+	if inst, ok := instanceMap[acct]; ok {
+		return inst, true
+	}
+	// Cursor hosts often register a single "cursor" instance backed by cursor-2.
+	if acct == "cursor-2" {
+		if inst, ok := instanceMap["cursor-1"]; ok {
+			return inst, true
+		}
+	}
+	return "", false
+}
+
+func trailingDigits(s string) string {
+	end := len(s)
+	start := end
+	for start > 0 && s[start-1] >= '0' && s[start-1] <= '9' {
+		start--
+	}
+	return s[start:end]
+}

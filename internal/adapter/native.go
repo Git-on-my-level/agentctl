@@ -1419,7 +1419,13 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 	if req.Cwd != "" {
 		cmd.Dir = req.Cwd
 	}
-	cmd.Env = mergeEnvironment(WithoutCallerDeclaration(os.Environ()), req.Env)
+	// Account wrappers and explicit launch values choose the Codex home.
+	// Inheriting the parent's home would silently override the routed account.
+	inherited := WithoutCallerDeclaration(os.Environ())
+	if a.Name() == "codex" || a.Name() == "codex-cloud" {
+		inherited = withoutEnvironmentKeys(inherited, "CODEX_HOME")
+	}
+	cmd.Env = mergeEnvironment(inherited, req.Env)
 	if context := req.ExecutionContext; context != nil && context.Authority == "native" {
 		cmd.Env = setEnvironment(cmd.Env, map[string]string{
 			"AGENTCTL_EXECUTION_ID": context.ExecutionID,

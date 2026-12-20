@@ -47,17 +47,20 @@ type Facts struct {
 }
 
 type Account struct {
-	ID      string   `json:"id"`
-	Windows []Window `json:"windows"`
+	ID                        string     `json:"id"`
+	Windows                   []Window   `json:"windows"`
+	ResetCreditsAvailable     float64    `json:"reset_credits_available,omitempty"`
+	ResetCreditsNextExpiresAt *time.Time `json:"reset_credits_next_expires_at,omitempty"`
 }
 
 // Window is one usage limit. Names are opaque and matched exactly. UsedRatio may
 // exceed 1 on plans that keep running past their allowance.
 type Window struct {
-	Name       string     `json:"name"`
-	UsedRatio  float64    `json:"used_ratio"`
-	ResetsAt   *time.Time `json:"resets_at,omitempty"`
-	ObservedAt *time.Time `json:"observed_at,omitempty"`
+	Name             string     `json:"name"`
+	UsedRatio        float64    `json:"used_ratio"`
+	ResetsAt         *time.Time `json:"resets_at,omitempty"`
+	ObservedAt       *time.Time `json:"observed_at,omitempty"`
+	ProjectedAtReset *float64   `json:"projected_at_reset,omitempty"`
 }
 
 // DecodeFacts accepts one bounded facts document.
@@ -87,6 +90,9 @@ func DecodeFacts(body []byte) (Facts, error) {
 			return Facts{}, fmt.Errorf("facts repeat account %q", account.ID)
 		}
 		seen[account.ID] = struct{}{}
+		if account.ResetCreditsAvailable < 0 || math.IsNaN(account.ResetCreditsAvailable) || math.IsInf(account.ResetCreditsAvailable, 0) {
+			return Facts{}, errors.New("facts reset_credits_available must be a nonnegative number")
+		}
 		if len(account.Windows) > maxWindows {
 			return Facts{}, errors.New("facts list too many windows")
 		}
@@ -96,6 +102,9 @@ func DecodeFacts(body []byte) (Facts, error) {
 			}
 			if window.UsedRatio < 0 || math.IsNaN(window.UsedRatio) || math.IsInf(window.UsedRatio, 0) {
 				return Facts{}, errors.New("facts used_ratio must be a nonnegative number")
+			}
+			if window.ProjectedAtReset != nil && (*window.ProjectedAtReset < 0 || math.IsNaN(*window.ProjectedAtReset) || math.IsInf(*window.ProjectedAtReset, 0)) {
+				return Facts{}, errors.New("facts projected_at_reset must be a nonnegative number")
 			}
 		}
 	}

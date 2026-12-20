@@ -283,3 +283,27 @@ func TestEvaluate(t *testing.T) {
 		t.Fatalf("mixed pool = %+v", mixed)
 	}
 }
+
+func TestCodexCloudProbeIsolatesHome(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", "/tmp/parent-codex-2")
+
+	bare := script(t, dir, "codex", `printf '%s' "${CODEX_HOME-unset}" > "$0.home"; echo "Logged in using ChatGPT"`)
+	if got := Probe(context.Background(), CodexCloud, bare, fixedNow); got.Status != StatusOK {
+		t.Fatalf("bare codex probe = %+v", got)
+	}
+	if got, err := os.ReadFile(bare + ".home"); err != nil || string(got) != "unset" {
+		t.Fatalf("bare codex CODEX_HOME = %q err=%v, want unset", got, err)
+	}
+
+	wrapper := script(t, dir, "codex-2", `export CODEX_HOME="$HOME/.codex-2"; printf '%s' "$CODEX_HOME" > "$0.home"; echo "Logged in using ChatGPT"`)
+	if got := Probe(context.Background(), CodexCloud, wrapper, fixedNow); got.Status != StatusOK {
+		t.Fatalf("codex-2 wrapper probe = %+v", got)
+	}
+	wantWrapper := filepath.Join(home, ".codex-2")
+	if got, err := os.ReadFile(wrapper + ".home"); err != nil || string(got) != wantWrapper {
+		t.Fatalf("codex-2 CODEX_HOME = %q err=%v, want %q", got, err, wantWrapper)
+	}
+}

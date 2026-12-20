@@ -18,6 +18,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
+	"github.com/Git-on-my-level/agentctl/internal/route"
 	"github.com/Git-on-my-level/agentctl/internal/store"
 )
 
@@ -146,8 +147,40 @@ func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.P
 	epsilon, expectedCost := settings.DrainBudget()
 	input := capacity.Input{Facts: facts, Launches: recent, LaunchDebit: settings.Debit(), MaxAge: maxAge, Now: now,
 		Policy: policy, Epsilon: epsilon, ExpectedCost: expectedCost}
+	var activeOverrides []route.RouteOverride
+	if profile.RoutingPolicy != nil {
+		taskLength, qualityStrict := capacity.TaskLengthLong, true
+		if workKey := strings.ToLower(strings.TrimSpace(selector.Work)); workKey != "" {
+			if wt, ok := profile.RoutingPolicy.WorkTypes[workKey]; ok {
+				taskLength, qualityStrict = wt.TaskLength, wt.QualityStrict
+			}
+		}
+		scoring := profile.RoutingPolicy.EffectiveScoring(taskLength, qualityStrict)
+		input.Scoring = &scoring
+		if path, err := route.DefaultOverridesPath(); err == nil {
+			if loaded, err := route.LoadOverrides(path); err == nil {
+				state := selector.State
+				if state == "" {
+					state = route.DefaultResolveState
+				}
+				activeOverrides = route.MatchingOverrides(loaded, facts, selector.Work, state, now)
+			}
+		}
+	}
+	viable = filterPoolCandidatesByOverrides(viable, selector.Pool, activeOverrides)
 	for _, item := range viable {
-		input.Candidates = append(input.Candidates, capacity.Candidate{Account: item.candidate.Account, Windows: item.candidate.Windows, Threshold: settings.Threshold(item.candidate), Exempt: item.candidate.CutoffExempt})
+		cand := capacity.Candidate{
+			Account:   item.candidate.Account,
+			Provider:  capacity.EffectiveProvider(item.candidate.Harness, item.candidate.Account),
+			Windows:   item.candidate.Windows,
+			Threshold: settings.Threshold(item.candidate),
+			Exempt:    item.candidate.CutoffExempt,
+		}
+		if profile.RoutingPolicy != nil {
+			cand.RoutingMode = profile.RoutingPolicy.AccountRoutingMode(item.candidate.Account)
+		}
+		applyOverrideToCandidate(&cand, selector.Pool, item.candidate.Harness, activeOverrides)
+		input.Candidates = append(input.Candidates, cand)
 	}
 	choice := capacity.Select(input)
 	if policy != capacity.ModeSoonestReset && facts != nil && choice.Mode == capacity.ModeSoonestReset {
@@ -381,4 +414,70 @@ func poolCandidateRuns(candidate config.CapacityCandidate, entry delegation.Entr
 	harness, err := launchrecipe.CanonicalHarness(candidate.Harness)
 	// Resolve trims catalog model IDs, so compare them the same way.
 	return err == nil && harness == entry.Harness && strings.TrimSpace(candidate.Model) == strings.TrimSpace(entry.Model)
+}
+
+func overrideMatchesCandidate(ov route.RouteOverride, poolName, harness, account, provider string) bool {
+	t := strings.ToLower(strings.TrimSpace(ov.Target))
+	if t == "" {
+		return false
+	}
+	return t == strings.ToLower(strings.TrimSpace(account)) ||
+		t == strings.ToLower(strings.TrimSpace(poolName)) ||
+		t == strings.ToLower(strings.TrimSpace(harness)) ||
+		t == strings.ToLower(strings.TrimSpace(provider))
+}
+
+func filterPoolCandidatesByOverrides(viable []viablePoolCandidate, poolName string, overrides []route.RouteOverride) []viablePoolCandidate {
+	if len(overrides) == 0 || len(viable) == 0 {
+		return viable
+	}
+	kept := make([]viablePoolCandidate, 0, len(viable))
+	for _, item := range viable {
+		provider := capacity.EffectiveProvider(item.candidate.Harness, item.candidate.Account)
+		excluded := false
+		for _, ov := range overrides {
+			if ov.Action == route.OverrideActionExclude && overrideMatchesCandidate(ov, poolName, item.candidate.Harness, item.candidate.Account, provider) {
+				excluded = true
+				break
+			}
+		}
+		if !excluded {
+			kept = append(kept, item)
+		}
+	}
+	if len(kept) == 0 {
+		kept = viable
+	}
+	var pinned []viablePoolCandidate
+	for _, item := range kept {
+		provider := capacity.EffectiveProvider(item.candidate.Harness, item.candidate.Account)
+		for _, ov := range overrides {
+			if ov.Action == route.OverrideActionPin && overrideMatchesCandidate(ov, poolName, item.candidate.Harness, item.candidate.Account, provider) {
+				pinned = append(pinned, item)
+				break
+			}
+		}
+	}
+	if len(pinned) > 0 {
+		return pinned
+	}
+	return kept
+}
+
+func applyOverrideToCandidate(cand *capacity.Candidate, poolName, harness string, overrides []route.RouteOverride) {
+	for _, ov := range overrides {
+		if !overrideMatchesCandidate(ov, poolName, harness, cand.Account, cand.Provider) {
+			continue
+		}
+		if ov.Action == route.OverrideActionPin || ov.Action == route.OverrideActionPrefer || ov.Action == route.OverrideActionDrain {
+			cand.AllowExplicit = true
+		}
+		if ov.Ceiling != nil {
+			v := *ov.Ceiling
+			cand.CeilingOverride = &v
+		} else if ov.Action == route.OverrideActionDrain && cand.CeilingOverride == nil {
+			v := route.DefaultDrainOverrideCeiling
+			cand.CeilingOverride = &v
+		}
+	}
 }

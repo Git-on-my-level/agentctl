@@ -517,30 +517,6 @@ func (a *app) idCommand(renderer output.Renderer, args []string) *output.Error {
 	return nil
 }
 
-func (a *app) routeCommand(renderer output.Renderer, c common, args []string) *output.Error {
-	if len(args) == 0 || args[0] != "explain" {
-		return output.NewError(output.CodeUsage, "usage: agentctl route explain <selector...>", false)
-	}
-	var queryParts []string
-	for i := 1; i < len(args); i++ {
-		switch args[i] {
-		case "--":
-			queryParts = append(queryParts, args[i+1:]...)
-			i = len(args)
-		default:
-			if strings.HasPrefix(args[i], "-") {
-				return output.NewError(output.CodeUsage, "unknown route flag", false).WithDetail("flag", args[i])
-			}
-			queryParts = append(queryParts, args[i])
-		}
-	}
-	query := strings.TrimSpace(strings.Join(queryParts, " "))
-	if query == "" {
-		return output.NewError(output.CodeUsage, "route explain requires a host or model selector", false)
-	}
-	return a.routeExplainQuery(renderer, c, query)
-}
-
 func (a *app) routeExplainQuery(renderer output.Renderer, c common, query string) *output.Error {
 	catalog := route.NewCatalog("", nil, nil, "")
 	path, err := configPath(c)
