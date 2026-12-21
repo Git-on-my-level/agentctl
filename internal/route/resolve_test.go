@@ -281,3 +281,51 @@ func TestResolveT3FiltersUnmappedAndFailsClosedOnAllExplicitOnly(t *testing.T) {
 		t.Fatalf("expected all-explicit_only pool without override to fail closed in CLI mode")
 	}
 }
+
+func TestReserveOverrideChangesLimitsWithoutPreference(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	reset := now.Add(48 * time.Hour)
+	p := testRoutingProfile(false)
+	p.RoutingPolicy.Accounts["codex-2"] = config.AccountPolicy{ReservePerDay: new(.1)}
+	facts := &capacity.Facts{GeneratedAt: now, Accounts: []capacity.Account{
+		{ID: "codex", Windows: []capacity.Window{{Name: "weekly", UsedRatio: .1, ResetsAt: &reset}}},
+		{ID: "codex-2", Windows: []capacity.Window{{Name: "weekly", UsedRatio: .2, ResetsAt: &reset}}},
+	}}
+	req := ResolveRequest{Work: "hard_coding", State: "local_dirty", Mode: ResolveModeCLI}
+	ov := RouteOverride{Action: OverrideActionReserve, Target: "codex-2", ReservePerDay: new(.05), ExpiresAt: &reset}
+	if err := ov.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		overrides []RouteOverride
+		want      float64
+	}{
+		{nil, .75}, {[]RouteOverride{ov}, .85},
+	} {
+		got, err := Resolve(req, p, facts, tc.overrides, nil, now)
+		if err != nil || got.Account != "codex" || len(got.Considered) != 2 || got.Considered[1].EffectiveCeiling != tc.want {
+			t.Fatalf("want second ceiling %v: %+v, %v", tc.want, got, err)
+		}
+	}
+	ov.ReservePerDay = new(1.01)
+	if ov.Validate() == nil {
+		t.Fatal("accepted invalid reserve")
+	}
+}
+
+func TestReserveOverrideNewestFieldWinsAcrossPresetAndManualLimits(t *testing.T) {
+	preset := RouteOverride{Action: OverrideActionDrain, Target: "codex-2", AccountOnly: true, Ceiling: new(1.0), ReservePerDay: new(0.0)}
+	manual := RouteOverride{Action: OverrideActionReserve, Target: "codex-2", Ceiling: new(.70)}
+	for _, tc := range []struct {
+		overrides []RouteOverride
+		want      float64
+	}{
+		{[]RouteOverride{preset, manual}, .70}, {[]RouteOverride{manual, preset}, 1},
+	} {
+		c := capacity.Candidate{Account: "codex-2", ReservePerDay: .10}
+		ApplyCapacityOverrides(&c, "review", "codex", tc.overrides)
+		if c.CeilingOverride == nil || *c.CeilingOverride != tc.want || c.EffectiveReservePerDay() != 0 || !c.Preferred {
+			t.Fatalf("want ceiling %v and unchanged drain preference: %+v", tc.want, c)
+		}
+	}
+}

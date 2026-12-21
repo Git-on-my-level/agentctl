@@ -51,7 +51,9 @@ type ResolveCandidate struct {
 	T3ProviderInstanceID string   `json:"t3_provider_instance_id,omitempty"`
 	UsedRatio            *float64 `json:"used_ratio,omitempty"`
 	Window               string   `json:"window,omitempty"`
-	EffectiveCeiling     float64  `json:"effective_ceiling,omitempty"`
+	EffectiveCeiling     float64  `json:"effective_ceiling"`
+	ReservePerDay        float64  `json:"reserve_per_day"`
+	HoursToReset         *float64 `json:"hours_to_reset,omitempty"`
 	Eligible             bool     `json:"eligible"`
 	ExplicitOnly         bool     `json:"explicit_only,omitempty"`
 	BankedResetUnlocked  bool     `json:"banked_reset_unlocked,omitempty"`
@@ -74,7 +76,7 @@ type ResolveResult struct {
 	Provider             string              `json:"provider,omitempty"`
 	T3ProviderInstanceID string              `json:"t3_provider_instance_id,omitempty"`
 	MulticaRequires      []string            `json:"multica_requires,omitempty"`
-	EffectiveCeiling     float64             `json:"effective_ceiling,omitempty"`
+	EffectiveCeiling     float64             `json:"effective_ceiling"`
 	BankedResetUnlocked  bool                `json:"banked_reset_unlocked,omitempty"`
 	FactsStatus          string              `json:"facts_status,omitempty"`
 	SelectionMode        string              `json:"selection_mode,omitempty"`
@@ -314,43 +316,48 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 }
 
 type overrideDirectives struct {
-	excluded map[string]bool
-	pinned   map[string]bool
-	prefer   map[string]bool
-	ceilings map[string]float64
-	drain    map[string]bool
+	excluded      map[string]bool
+	pinned        map[string]bool
+	prefer        map[string]bool
+	limits        map[string]capacityLimits
+	accountLimits map[string]capacityLimits
+	accountDrain  map[string]bool
 }
 
 func buildOverrideDirectives(overrides []RouteOverride) overrideDirectives {
 	d := overrideDirectives{
-		excluded: map[string]bool{},
-		pinned:   map[string]bool{},
-		prefer:   map[string]bool{},
-		ceilings: map[string]float64{},
-		drain:    map[string]bool{},
+		excluded:      map[string]bool{},
+		pinned:        map[string]bool{},
+		prefer:        map[string]bool{},
+		limits:        map[string]capacityLimits{},
+		accountLimits: map[string]capacityLimits{},
+		accountDrain:  map[string]bool{},
 	}
 	for _, ov := range overrides {
 		target := strings.ToLower(strings.TrimSpace(ov.Target))
 		if target == "" {
 			continue
 		}
-		switch strings.ToLower(strings.TrimSpace(ov.Action)) {
-		case OverrideActionExclude:
-			d.excluded[target] = true
-		case OverrideActionPin:
-			d.pinned[target] = true
-		case OverrideActionPrefer:
-			d.prefer[target] = true
-		case OverrideActionDrain:
-			d.prefer[target] = true
-			d.drain[target] = true
-		}
-		if ov.Ceiling != nil {
-			d.ceilings[target] = *ov.Ceiling
-		} else if strings.EqualFold(ov.Action, OverrideActionDrain) {
-			if _, exists := d.ceilings[target]; !exists {
-				d.ceilings[target] = DefaultDrainOverrideCeiling
+		action := strings.ToLower(strings.TrimSpace(ov.Action))
+		if ov.AccountOnly {
+			if action == OverrideActionDrain {
+				d.accountDrain[target] = true
 			}
+		} else {
+			switch action {
+			case OverrideActionExclude:
+				d.excluded[target] = true
+			case OverrideActionPin:
+				d.pinned[target] = true
+			case OverrideActionPrefer, OverrideActionDrain:
+				d.prefer[target] = true
+			}
+		}
+		// Every target can match an account by name. Replay both kinds in
+		// creation order there, but keep presets out of provider/pool matches.
+		d.accountLimits[target] = d.accountLimits[target].withOverride(ov)
+		if !ov.AccountOnly {
+			d.limits[target] = d.limits[target].withOverride(ov)
 		}
 	}
 	return d
@@ -383,17 +390,53 @@ func (d overrideDirectives) isPreferred(keys ...string) bool {
 	return false
 }
 
-func (d overrideDirectives) ceilingFor(keys ...string) *float64 {
-	for _, k := range keys {
-		if k == "" {
-			continue
-		}
-		if v, ok := d.ceilings[strings.ToLower(strings.TrimSpace(k))]; ok {
-			val := v
-			return &val
-		}
+type capacityLimits struct {
+	ceiling, reserve *float64
+}
+
+func (l capacityLimits) withOverride(ov RouteOverride) capacityLimits {
+	if ov.Ceiling != nil {
+		l.ceiling = ov.Ceiling
+	} else if strings.EqualFold(ov.Action, OverrideActionDrain) && l.ceiling == nil {
+		l.ceiling = new(DefaultDrainOverrideCeiling)
 	}
-	return nil
+	if ov.ReservePerDay != nil {
+		l.reserve = ov.ReservePerDay
+	}
+	return l
+}
+
+func (l *capacityLimits) fillMissing(other capacityLimits) {
+	if l.ceiling == nil {
+		l.ceiling = other.ceiling
+	}
+	if l.reserve == nil {
+		l.reserve = other.reserve
+	}
+}
+
+func (d overrideDirectives) prefersCandidate(account string, keys ...string) bool {
+	return d.accountDrain[strings.ToLower(strings.TrimSpace(account))] || d.isPreferred(account) || d.isPreferred(keys...)
+}
+
+func (d overrideDirectives) limitsFor(account string, keys ...string) capacityLimits {
+	account = strings.ToLower(strings.TrimSpace(account))
+	limits := d.accountLimits[account]
+	for _, k := range keys {
+		limits.fillMissing(d.limits[strings.ToLower(strings.TrimSpace(k))])
+	}
+	return limits
+}
+
+// ApplyCapacityOverrides uses the same target precedence as Resolve for
+// already scope-matched overrides. Reserve alone never enables explicit routing.
+func ApplyCapacityOverrides(c *capacity.Candidate, pool, harness string, overrides []RouteOverride) {
+	d := buildOverrideDirectives(overrides)
+	limits := d.limitsFor(c.Account, pool, harness, c.Provider)
+	c.CeilingOverride, c.ReserveOverride = limits.ceiling, limits.reserve
+	pinned := d.isPinned(c.Account, pool, harness, c.Provider)
+	c.Preferred = !pinned && d.prefersCandidate(c.Account, pool, harness, c.Provider)
+	c.AllowExplicit = c.AllowExplicit || pinned || c.Preferred
 }
 
 type scoredCandidateEntry struct {
@@ -404,7 +447,7 @@ type scoredCandidateEntry struct {
 	t3InstanceID string
 	routingMode  string
 	allowExpl    bool
-	ceilingOvr   *float64
+	limits       capacityLimits
 	pinned       bool
 	preferred    bool
 }
@@ -479,8 +522,8 @@ func scorePoolSet(
 				}
 			}
 			pinned := directives.isPinned(cand.Account, poolName, harness, provider)
-			preferred := directives.isPreferred(cand.Account, poolName, harness, provider)
-			ceilingOvr := directives.ceilingFor(cand.Account, poolName, harness, provider)
+			preferred := directives.prefersCandidate(cand.Account, poolName, harness, provider)
+			limits := directives.limitsFor(cand.Account, poolName, harness, provider)
 			routingMode := policy.AccountRoutingMode(cand.Account)
 			allowExpl := pinned || preferred
 
@@ -494,9 +537,7 @@ func scorePoolSet(
 					allEntries[existingIdx].preferred = true
 					allEntries[existingIdx].allowExpl = true
 				}
-				if ceilingOvr != nil && allEntries[existingIdx].ceilingOvr == nil {
-					allEntries[existingIdx].ceilingOvr = ceilingOvr
-				}
+				allEntries[existingIdx].limits.fillMissing(limits)
 				continue
 			}
 			seen[dedupKey] = len(allEntries)
@@ -510,7 +551,7 @@ func scorePoolSet(
 				t3InstanceID: t3Inst,
 				routingMode:  routingMode,
 				allowExpl:    allowExpl,
-				ceilingOvr:   ceilingOvr,
+				limits:       limits,
 				pinned:       pinned,
 				preferred:    preferred,
 			})
@@ -520,7 +561,7 @@ func scorePoolSet(
 	// If a pin or prefer override explicitly targets an account in another
 	// configured pool (e.g. pinning explicit_only "devin" for coding), pull it
 	// in so the operator's prescription works without rewriting work_types.
-	if len(directives.pinned) > 0 || len(directives.prefer) > 0 {
+	if len(directives.pinned) > 0 || len(directives.prefer) > 0 || len(directives.accountDrain) > 0 {
 		allEntries = appendOverriddenEntries(allEntries, seen, pools, isCloud, profile, policy, directives, repo, instanceMap, t3Mode)
 	}
 
@@ -610,7 +651,7 @@ func appendOverriddenEntries(
 				continue
 			}
 			pinned := directives.isPinned(cand.Account, poolName, harness, provider)
-			preferred := directives.isPreferred(cand.Account, poolName, harness, provider)
+			preferred := directives.prefersCandidate(cand.Account, poolName, harness, provider)
 			if !pinned && !preferred {
 				continue
 			}
@@ -651,7 +692,7 @@ func appendOverriddenEntries(
 				t3InstanceID: t3Inst,
 				routingMode:  policy.AccountRoutingMode(cand.Account),
 				allowExpl:    true,
-				ceilingOvr:   directives.ceilingFor(cand.Account, poolName, harness, provider),
+				limits:       directives.limitsFor(cand.Account, poolName, harness, provider),
 				pinned:       pinned,
 				preferred:    preferred,
 			})
@@ -674,14 +715,14 @@ func synthesizeT3Entries(instanceMap map[string]string, policy *config.RoutingPo
 			continue
 		}
 		pinned := directives.isPinned(acct, inst, provider)
-		preferred := directives.isPreferred(acct, inst, provider)
+		preferred := directives.prefersCandidate(acct, inst, provider)
 		out = append(out, scoredCandidateEntry{
 			candidate:    config.CapacityCandidate{Harness: provider, Account: acct},
 			provider:     provider,
 			t3InstanceID: inst,
 			routingMode:  policy.AccountRoutingMode(acct),
 			allowExpl:    pinned || preferred,
-			ceilingOvr:   directives.ceilingFor(acct, inst, provider),
+			limits:       directives.limitsFor(acct, inst, provider),
 			pinned:       pinned,
 			preferred:    preferred,
 		})
@@ -723,7 +764,9 @@ func runCapacityScore(
 			Exempt:          entry.candidate.CutoffExempt,
 			RoutingMode:     entry.routingMode,
 			AllowExplicit:   entry.allowExpl,
-			CeilingOverride: entry.ceilingOvr,
+			CeilingOverride: entry.limits.ceiling,
+			ReservePerDay:   profile.RoutingPolicy.AccountReservePerDay(entry.candidate.Account),
+			ReserveOverride: entry.limits.reserve,
 		})
 	}
 	choice := capacity.Select(input)
@@ -766,6 +809,8 @@ func applyPoolScore(res *ResolveResult, outcome poolScoreOutcome, instanceMap ma
 			Provider:            ev.Provider,
 			Window:              ev.Window,
 			EffectiveCeiling:    ev.EffectiveCeiling,
+			ReservePerDay:       ev.ReservePerDay,
+			HoursToReset:        ev.HoursToReset,
 			Eligible:            ev.Eligible,
 			ExplicitOnly:        ev.ExplicitOnly,
 			BankedResetUnlocked: ev.BankedResetUnlocked,

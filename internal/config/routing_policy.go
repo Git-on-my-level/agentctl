@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -37,6 +36,9 @@ type RoutingPolicy struct {
 // RoutingScoring overrides the dynamic ceiling and banked-reset parameters in
 // internal/capacity. Omitted fields fall back to capacity.DefaultScoringPolicy.
 type RoutingScoring struct {
+	LaunchDebitShort      *float64 `json:"launch_debit_short,omitempty"`
+	LaunchDebitLong       *float64 `json:"launch_debit_long,omitempty"`
+	CoResetHours          *float64 `json:"co_reset_hours,omitempty"`
 	BaseCeilingLong       *float64 `json:"base_ceiling_long,omitempty"`
 	BaseCeilingShort      *float64 `json:"base_ceiling_short,omitempty"`
 	ShortWindowCeiling    *float64 `json:"short_window_ceiling,omitempty"`
@@ -49,8 +51,9 @@ type RoutingScoring struct {
 // selection ("auto", the default) or requires an explicit caller/override
 // selection ("explicit_only", e.g. devin).
 type AccountPolicy struct {
-	RoutingMode string   `json:"routing_mode,omitempty"`
-	ReservedFor []string `json:"reserved_for,omitempty"`
+	ReservePerDay *float64 `json:"reserve_per_day,omitempty"`
+	RoutingMode   string   `json:"routing_mode,omitempty"`
+	ReservedFor   []string `json:"reserved_for,omitempty"`
 }
 
 // WorkTypePolicy maps a semantic work type (e.g. "coding", "hard_coding",
@@ -76,6 +79,15 @@ func (p *RoutingPolicy) EffectiveScoring(taskLength string, qualityStrict bool) 
 	out := capacity.DefaultScoringPolicy()
 	if p != nil && p.Scoring != nil {
 		s := p.Scoring
+		if s.LaunchDebitShort != nil {
+			out.LaunchDebitShort = *s.LaunchDebitShort
+		}
+		if s.LaunchDebitLong != nil {
+			out.LaunchDebitLong = *s.LaunchDebitLong
+		}
+		if s.CoResetHours != nil {
+			out.CoResetHours = *s.CoResetHours
+		}
 		if s.BaseCeilingLong != nil {
 			out.BaseCeilingLong = *s.BaseCeilingLong
 		}
@@ -102,6 +114,16 @@ func (p *RoutingPolicy) EffectiveScoring(taskLength string, qualityStrict bool) 
 	}
 	out.QualityStrict = qualityStrict
 	return out
+}
+
+// AccountReservePerDay returns the share held back per day until reset.
+func (p *RoutingPolicy) AccountReservePerDay(account string) float64 {
+	if p != nil {
+		if rate := p.Accounts[strings.ToLower(strings.TrimSpace(account))].ReservePerDay; rate != nil {
+			return *rate
+		}
+	}
+	return 0
 }
 
 // AccountRoutingMode returns the configured routing mode for an account, or
@@ -133,6 +155,9 @@ func (p RoutingPolicy) Validate() error {
 	for name, acct := range p.Accounts {
 		if !capacityNamePattern.MatchString(name) {
 			return fmt.Errorf("routing_policy.accounts[%q]: invalid account name", name)
+		}
+		if v := acct.ReservePerDay; v != nil && !(*v >= 0 && *v <= 1) {
+			return fmt.Errorf("routing_policy.accounts[%q].reserve_per_day must be between 0 and 1", name)
 		}
 		switch strings.TrimSpace(acct.RoutingMode) {
 		case "", capacity.RoutingModeAuto, capacity.RoutingModeExplicitOnly:
@@ -237,11 +262,20 @@ func (s RoutingScoring) Validate() error {
 			return fmt.Errorf("%s must be above 0 and at most 1", item.name)
 		}
 	}
-	if s.FinalDrainHours != nil && (math.IsNaN(*s.FinalDrainHours) || math.IsInf(*s.FinalDrainHours, 0) || *s.FinalDrainHours < 0 || *s.FinalDrainHours > 720) {
-		return errors.New("final_drain_hours must be between 0 and 720")
-	}
-	if s.BankedResetUnlockDays != nil && (math.IsNaN(*s.BankedResetUnlockDays) || math.IsInf(*s.BankedResetUnlockDays, 0) || *s.BankedResetUnlockDays < 0 || *s.BankedResetUnlockDays > 365) {
-		return errors.New("banked_reset_unlock_days must be between 0 and 365")
+	for _, item := range []struct {
+		name string
+		val  *float64
+		max  float64
+	}{
+		{"final_drain_hours", s.FinalDrainHours, 720},
+		{"banked_reset_unlock_days", s.BankedResetUnlockDays, 365},
+		{"co_reset_hours", s.CoResetHours, 168},
+		{"launch_debit_long", s.LaunchDebitLong, 0.5},
+		{"launch_debit_short", s.LaunchDebitShort, 0.5},
+	} {
+		if item.val != nil && !(*item.val >= 0 && *item.val <= item.max) {
+			return fmt.Errorf("%s must be between 0 and %g", item.name, item.max)
+		}
 	}
 	return nil
 }
@@ -258,6 +292,9 @@ func cloneRoutingPolicy(in *RoutingPolicy) *RoutingPolicy {
 	out := RoutingPolicy{SchemaVersion: in.SchemaVersion}
 	if in.Scoring != nil {
 		out.Scoring = &RoutingScoring{
+			LaunchDebitShort:      cloneFloat(in.Scoring.LaunchDebitShort),
+			LaunchDebitLong:       cloneFloat(in.Scoring.LaunchDebitLong),
+			CoResetHours:          cloneFloat(in.Scoring.CoResetHours),
 			BaseCeilingLong:       cloneFloat(in.Scoring.BaseCeilingLong),
 			BaseCeilingShort:      cloneFloat(in.Scoring.BaseCeilingShort),
 			ShortWindowCeiling:    cloneFloat(in.Scoring.ShortWindowCeiling),
@@ -269,6 +306,7 @@ func cloneRoutingPolicy(in *RoutingPolicy) *RoutingPolicy {
 	if in.Accounts != nil {
 		out.Accounts = make(map[string]AccountPolicy, len(in.Accounts))
 		for k, v := range in.Accounts {
+			v.ReservePerDay = cloneFloat(v.ReservePerDay)
 			v.ReservedFor = append([]string(nil), v.ReservedFor...)
 			out.Accounts[k] = v
 		}
