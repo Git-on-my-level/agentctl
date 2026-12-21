@@ -439,6 +439,8 @@ func (a *app) routeOverrideSet(renderer output.Renderer, c common, args []string
 	}
 
 	if preset != "" {
+		// A preset expires against one account, even when its ID is also a provider.
+		ov.AccountOnly = true
 		if (preset == "burn-credit" || preset == "sprint") && (ov.Ceiling != nil || ov.ReservePerDay != nil) {
 			return output.NewError(output.CodeUsage, preset+" fixes both --ceiling and --reserve-per-day", false)
 		}

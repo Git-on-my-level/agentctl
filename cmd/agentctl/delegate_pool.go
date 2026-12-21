@@ -214,7 +214,7 @@ func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.P
 	}
 	if choice.Reason == capacity.ReasonAllOverThreshold {
 		selection.warnings = append(selection.warnings, output.Warning{Code: "capacity_all_over_threshold",
-			Message: "every pool candidate is over its threshold, so the least used one will run", Details: map[string]any{"pool": selector.Pool, "account": chosen.candidate.Account}})
+			Message: "every pool candidate is over its threshold, so the smallest overage wins", Details: map[string]any{"pool": selector.Pool, "account": chosen.candidate.Account}})
 	}
 	if status == capacity.StatusOK && !choice.Evaluations[choice.Index].UsageKnown {
 		selection.warnings = append(selection.warnings, output.Warning{Code: "capacity_account_unobserved",

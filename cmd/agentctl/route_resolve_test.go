@@ -12,6 +12,7 @@ import (
 
 	"github.com/Git-on-my-level/agentctl/internal/capacity"
 	"github.com/Git-on-my-level/agentctl/internal/config"
+	"github.com/Git-on-my-level/agentctl/internal/delegation"
 	"github.com/Git-on-my-level/agentctl/internal/route"
 	"github.com/Git-on-my-level/agentctl/internal/testutil"
 )
@@ -362,5 +363,34 @@ func TestRouteOverridePresetsAndStatus(t *testing.T) {
 	all, err := route.LoadOverrides(path)
 	if err != nil || len(all) != 1 || all[0].UntilResetConsumedAccount != "" || all[0].ExpiresAt == nil || !all[0].ExpiresAt.Equal(now.Add(2*time.Hour)) {
 		t.Fatalf("explicit expiry: %+v %v", all, err)
+	}
+}
+
+func TestRouteOverrideBurnCreditTargetsOnlyNamedAccountInDelegatePool(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	const facts = `{"schema_version":1,"generated_at":"2026-12-18T18:00:00Z","accounts":[
+		{"id":"codex","reset_credits_available":1,"windows":[{"name":"weekly","used_ratio":0.5,"resets_at":"2026-12-20T18:00:00Z"}]},
+		{"id":"codex-2","windows":[{"name":"weekly","used_ratio":0.1,"resets_at":"2026-12-19T18:00:00Z"}]}
+	]}`
+	cfgPath, _, a := setupRouteTestEnv(t, now, facts)
+	if code, out, stderr := runRouteCLI(t, a, cfgPath, "route", "override", "set", "--preset", "burn-credit", "codex"); code != 0 {
+		t.Fatalf("set: %s %s", out, stderr)
+	}
+	code, out, stderr := runRouteCLI(t, a, cfgPath, "route", "status")
+	if code != 0 || strings.Count(out, `"long_ceiling":1`) != 1 || !strings.Contains(out, `"long_ceiling":0.95`) {
+		t.Fatalf("status: %s %s", out, stderr)
+	}
+	code, out, stderr = runRouteCLI(t, a, cfgPath, "route", "resolve", "--work", "review", "--state", "local_dirty")
+	var resolved struct{ Result route.ResolveResult }
+	if code != 0 || json.Unmarshal([]byte(out), &resolved) != nil || resolved.Result.Account != "codex" {
+		t.Fatalf("resolve: %s %s", out, stderr)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel, problem := a.selectDelegatePool(context.Background(), common{journalPath: filepath.Join(testutil.TempDir(t), "journal.db")}, cfg.Profiles["fleet"], delegation.Selector{Pool: "review", Work: "review", State: "local_dirty"}, cloudEnvironmentRequest{})
+	if problem != nil || sel.capacity == nil || sel.capacity.Account != "codex" {
+		t.Fatalf("delegate: %+v %v", sel.capacity, problem)
 	}
 }

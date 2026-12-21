@@ -129,6 +129,7 @@ type Candidate struct {
 	Exempt          bool
 	RoutingMode     string
 	AllowExplicit   bool
+	Preferred       bool
 	CeilingOverride *float64
 	ReservePerDay   float64
 	ReserveOverride *float64
@@ -209,10 +210,6 @@ func Select(input Input) Choice {
 	if input.Scoring != nil {
 		scoring := normalizeScoring(*input.Scoring)
 		input.Scoring = &scoring
-		input.LaunchDebit = scoring.LaunchDebitLong
-		if scoring.TaskLength == TaskLengthShort {
-			input.LaunchDebit = scoring.LaunchDebitShort
-		}
 		coResetHours = scoring.CoResetHours
 	}
 	evaluations := evaluateCandidates(input, mode)
@@ -253,6 +250,10 @@ func Select(input Input) Choice {
 		choice.Index, choice.Reason = leastUsedIndexes(evaluations, nonExplicit), ReasonAllOverThreshold
 		return choice
 	}
+	// A drain/prefer directive only narrows the pool when its target can run.
+	if slices.ContainsFunc(eligible, func(i int) bool { return input.Candidates[i].Preferred }) {
+		eligible = slices.DeleteFunc(eligible, func(i int) bool { return !input.Candidates[i].Preferred })
+	}
 	if input.Scoring != nil && !input.Scoring.QualityStrict && mode == ModeDrainBeforeReset {
 		if idx, usedCrossProvider := selectCrossProvider(evaluations, eligible, coResetHours); usedCrossProvider {
 			choice.Index = idx
@@ -281,6 +282,12 @@ func evaluateCandidates(input Input, mode string) []Evaluation {
 	var scoring *ScoringPolicy
 	if mode == ModeDrainBeforeReset {
 		scoring = input.Scoring
+		if scoring != nil {
+			input.LaunchDebit = scoring.LaunchDebitLong
+			if scoring.TaskLength == TaskLengthShort {
+				input.LaunchDebit = scoring.LaunchDebitShort
+			}
+		}
 		ceiling := new(big.Rat).Sub(big.NewRat(1, 1), decimalRatio(input.Epsilon))
 		threshold, _ := ceiling.Float64()
 		ceiling.Sub(ceiling, decimalRatio(input.ExpectedCost))
@@ -601,6 +608,8 @@ func evaluateScored(candidate Candidate, input Input, budget *drainBudget, scori
 				evaluation.RecentLaunches = burst[i].recent
 				evaluation.pressure = burst[i].pressure
 				evaluation.drainPressure = burst[i].exactPressure
+				evaluation.EffectiveCeiling = roundCeiling(scoring.ShortWindowCeiling)
+				evaluation.Threshold = evaluation.EffectiveCeiling
 			}
 			break
 		}

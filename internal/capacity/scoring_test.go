@@ -454,3 +454,23 @@ func TestScoredLaunchDebitByTaskLength(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyDebitWithScoredProfile(t *testing.T) {
+	in := input(factsWith(weekly("codex", .87)), Candidate{Account: "codex", Threshold: .95})
+	in.Scoring = new(DefaultScoringPolicy())
+	in.Launches = []Launch{{Account: "codex"}}
+	if got := Select(in).Evaluations[0]; !got.Eligible || math.Abs(got.pressure-.89) > 1e-9 {
+		t.Fatalf("legacy pool should keep configured debit: %+v", got)
+	}
+}
+
+func TestOverageUsesBlockingBurstCeiling(t *testing.T) {
+	a := weekly("codex", .1)
+	a.Windows = append(a.Windows, Window{Name: "5h", UsedRatio: .94})
+	in := drainInput(factsWith(a, weekly("codex-2", .96)), Candidate{Account: "codex"}, Candidate{Account: "codex-2"})
+	in.Scoring = new(DefaultScoringPolicy())
+	// The burst is four points over budget, the other weekly window only one.
+	if got := Select(in); got.Index != 1 || got.Reason != ReasonAllOverThreshold || got.Evaluations[0].EffectiveCeiling != .90 {
+		t.Fatalf("burst overage: %+v", got)
+	}
+}
