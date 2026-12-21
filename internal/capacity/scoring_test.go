@@ -473,4 +473,11 @@ func TestOverageUsesBlockingBurstCeiling(t *testing.T) {
 	if got := Select(in); got.Index != 1 || got.Reason != ReasonAllOverThreshold || got.Evaluations[0].EffectiveCeiling != .90 {
 		t.Fatalf("burst overage: %+v", got)
 	}
+	// Both windows now block the second account. Its eight-point burst
+	// overage outweighs the first account's four-point overage.
+	in.Facts.Accounts[1].Windows = append(in.Facts.Accounts[1].Windows, Window{Name: "5h", UsedRatio: .98})
+	if got := Select(in); got.Index != 0 || got.Evaluations[1].Window != "5h" {
+		t.Fatalf("dual overage: %+v", got)
+	}
+
 }

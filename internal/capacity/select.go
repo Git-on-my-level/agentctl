@@ -595,24 +595,26 @@ func evaluateScored(candidate Candidate, input Input, budget *drainBudget, scori
 	}
 
 	burstOK := true
-	shortRat := decimalRatio(roundCeiling(scoring.ShortWindowCeiling))
-	for i := range burst {
-		if burst[i].ratio >= 1 || burst[i].exactPressure.Cmp(shortRat) >= 0 {
-			burstOK = false
-			if primaryOK {
-				// Report the tripped burst window so callers see why this candidate is ineligible.
-				evaluation.UsageKnown = true
-				evaluation.UsedRatio = burst[i].ratio
-				evaluation.Window = burst[i].window.Name
-				evaluation.ResetsAt = burst[i].resets
-				evaluation.RecentLaunches = burst[i].recent
-				evaluation.pressure = burst[i].pressure
-				evaluation.drainPressure = burst[i].exactPressure
-				evaluation.EffectiveCeiling = roundCeiling(scoring.ShortWindowCeiling)
-				evaluation.Threshold = evaluation.EffectiveCeiling
-			}
-			break
+	shortCeiling := roundCeiling(scoring.ShortWindowCeiling)
+	shortRat := decimalRatio(shortCeiling)
+	for _, w := range burst {
+		if w.exactPressure.Cmp(shortRat) < 0 {
+			continue
 		}
+		burstOK = false
+		// When multiple windows block a launch, report the largest overage
+		// so overflow ranking compares the tightest budget on each account.
+		if new(big.Rat).Sub(w.exactPressure, shortRat).Cmp(evaluation.overage()) <= 0 {
+			continue
+		}
+		evaluation.UsedRatio = w.ratio
+		evaluation.Window = w.window.Name
+		evaluation.ResetsAt = w.resets
+		evaluation.RecentLaunches = w.recent
+		evaluation.pressure = w.pressure
+		evaluation.drainPressure = w.exactPressure
+		evaluation.EffectiveCeiling = shortCeiling
+		evaluation.Threshold = shortCeiling
 	}
 
 	if evaluation.rankingReset == nil {

@@ -312,3 +312,20 @@ func TestReserveOverrideChangesLimitsWithoutPreference(t *testing.T) {
 		t.Fatal("accepted invalid reserve")
 	}
 }
+
+func TestReserveOverrideNewestFieldWinsAcrossPresetAndManualLimits(t *testing.T) {
+	preset := RouteOverride{Action: OverrideActionDrain, Target: "codex-2", AccountOnly: true, Ceiling: new(1.0), ReservePerDay: new(0.0)}
+	manual := RouteOverride{Action: OverrideActionReserve, Target: "codex-2", Ceiling: new(.70)}
+	for _, tc := range []struct {
+		overrides []RouteOverride
+		want      float64
+	}{
+		{[]RouteOverride{preset, manual}, .70}, {[]RouteOverride{manual, preset}, 1},
+	} {
+		c := capacity.Candidate{Account: "codex-2", ReservePerDay: .10}
+		ApplyCapacityOverrides(&c, "review", "codex", tc.overrides)
+		if c.CeilingOverride == nil || *c.CeilingOverride != tc.want || c.EffectiveReservePerDay() != 0 || !c.Preferred {
+			t.Fatalf("want ceiling %v and unchanged drain preference: %+v", tc.want, c)
+		}
+	}
+}

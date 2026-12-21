@@ -338,10 +338,8 @@ func buildOverrideDirectives(overrides []RouteOverride) overrideDirectives {
 		if target == "" {
 			continue
 		}
-		targetLimits := d.limits
 		action := strings.ToLower(strings.TrimSpace(ov.Action))
 		if ov.AccountOnly {
-			targetLimits = d.accountLimits
 			if action == OverrideActionDrain {
 				d.accountDrain[target] = true
 			}
@@ -355,16 +353,12 @@ func buildOverrideDirectives(overrides []RouteOverride) overrideDirectives {
 				d.prefer[target] = true
 			}
 		}
-		limits := targetLimits[target]
-		if ov.Ceiling != nil {
-			limits.ceiling = ov.Ceiling
-		} else if action == OverrideActionDrain && limits.ceiling == nil {
-			limits.ceiling = new(DefaultDrainOverrideCeiling)
+		// Every target can match an account by name. Replay both kinds in
+		// creation order there, but keep presets out of provider/pool matches.
+		d.accountLimits[target] = d.accountLimits[target].withOverride(ov)
+		if !ov.AccountOnly {
+			d.limits[target] = d.limits[target].withOverride(ov)
 		}
-		if ov.ReservePerDay != nil {
-			limits.reserve = ov.ReservePerDay
-		}
-		targetLimits[target] = limits
 	}
 	return d
 }
@@ -400,6 +394,18 @@ type capacityLimits struct {
 	ceiling, reserve *float64
 }
 
+func (l capacityLimits) withOverride(ov RouteOverride) capacityLimits {
+	if ov.Ceiling != nil {
+		l.ceiling = ov.Ceiling
+	} else if strings.EqualFold(ov.Action, OverrideActionDrain) && l.ceiling == nil {
+		l.ceiling = new(DefaultDrainOverrideCeiling)
+	}
+	if ov.ReservePerDay != nil {
+		l.reserve = ov.ReservePerDay
+	}
+	return l
+}
+
 func (l *capacityLimits) fillMissing(other capacityLimits) {
 	if l.ceiling == nil {
 		l.ceiling = other.ceiling
@@ -416,7 +422,6 @@ func (d overrideDirectives) prefersCandidate(account string, keys ...string) boo
 func (d overrideDirectives) limitsFor(account string, keys ...string) capacityLimits {
 	account = strings.ToLower(strings.TrimSpace(account))
 	limits := d.accountLimits[account]
-	limits.fillMissing(d.limits[account])
 	for _, k := range keys {
 		limits.fillMissing(d.limits[strings.ToLower(strings.TrimSpace(k))])
 	}
