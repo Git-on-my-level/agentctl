@@ -22,9 +22,13 @@ func TestRoutingPolicyDecodeValidateAndBundleMaterialize(t *testing.T) {
 						"short_window_ceiling": 0.90,
 						"final_drain_hours": 6.0,
 						"final_drain_ceiling": 0.99,
+						"co_reset_hours": 0,
+						"launch_debit_long": 0.05,
+						"launch_debit_short": 0,
 						"banked_reset_unlock_days": 10.0
 					},
 					"accounts": {
+						"codex": {"reserve_per_day": 0.12},
 						"devin": { "routing_mode": "explicit_only", "reserved_for": ["ios", "grok-bot"] }
 					},
 					"work_types": {
@@ -66,8 +70,15 @@ func TestRoutingPolicyDecodeValidateAndBundleMaterialize(t *testing.T) {
 		t.Fatalf("unexpected effective scoring: %+v", scoring)
 	}
 
+	if scoring.CoResetHours != 0 || scoring.LaunchDebitLong != .05 || scoring.LaunchDebitShort != 0 || rp.AccountReservePerDay("CODEX") != .12 || rp.AccountReservePerDay("other") != 0 {
+		t.Fatalf("reserve or scoring lost in bundle: %+v %+v", rp.Accounts, scoring)
+	}
 	// Verify clone isolation.
 	cloned := cloneProfile(cfg.Profiles["fleet"])
+	*cloned.RoutingPolicy.Accounts["codex"].ReservePerDay = 0
+	if rp.AccountReservePerDay("codex") != .12 {
+		t.Fatal("clone mutated source reserve")
+	}
 	*cloned.RoutingPolicy.Scoring.BaseCeilingLong = 0.80
 	if *rp.Scoring.BaseCeilingLong != 0.95 {
 		t.Fatalf("clone mutated source scoring: %v", *rp.Scoring.BaseCeilingLong)
@@ -81,6 +92,10 @@ func TestRoutingPolicyValidationRejectsInvalidInputs(t *testing.T) {
 		want string
 	}{
 		{"bad schema_version", `{"schema_version":2}`, "schema_version"},
+		{"reserve", `{"accounts":{"codex":{"reserve_per_day":1.1}}}`, "reserve_per_day"},
+		{"co reset", `{"scoring":{"co_reset_hours":169}}`, "co_reset_hours"},
+		{"long debit", `{"scoring":{"launch_debit_long":-0.1}}`, "launch_debit_long"},
+		{"short debit", `{"scoring":{"launch_debit_short":0.51}}`, "launch_debit_short"},
 		{"bad ceiling", `{"scoring":{"base_ceiling_long":1.5}}`, "base_ceiling_long"},
 		{"negative drain hours", `{"scoring":{"final_drain_hours":-1}}`, "final_drain_hours"},
 		{"negative unlock days", `{"scoring":{"banked_reset_unlock_days":-2}}`, "banked_reset_unlock_days"},

@@ -92,8 +92,8 @@ func TestBankedResetUnlockLiftsCeilingToOne(t *testing.T) {
 		t.Fatalf("zero credits: ceiling=%v unlocked=%v want 0.95 false", got, unlocked)
 	}
 
-	// Real-world scenario: codex-2 at 0.95 with expiring reset credit in 7d unlocks
-	// to ceiling 1.00 and wins EDF over codex (later reset).
+	// Unlock keeps codex-2 eligible at 0.95. Within the co-reset group,
+	// codex still has more headroom.
 	codexReset := testNow.Add(76 * time.Hour)
 	facts := factsWith(
 		Account{
@@ -114,7 +114,7 @@ func TestBankedResetUnlockLiftsCeilingToOne(t *testing.T) {
 		MaxAge:     time.Hour,
 		Now:        testNow,
 	})
-	if got.Index != 0 || !got.Evaluations[0].Eligible || !got.Evaluations[0].BankedResetUnlocked || got.Evaluations[0].EffectiveCeiling != 1.0 {
+	if got.Index != 1 || !got.Evaluations[0].Eligible || !got.Evaluations[0].BankedResetUnlocked || got.Evaluations[0].EffectiveCeiling != 1.0 {
 		t.Fatalf("banked unlock should keep codex-2 eligible at 0.95: %+v", got)
 	}
 
@@ -287,8 +287,9 @@ func TestCrossProviderStrandingTieBreakAndSameProviderEDF(t *testing.T) {
 		t.Fatalf("same-provider selection must preserve EDF: %+v", gotSameProvider)
 	}
 
-	// With quality_strict == true, cross-provider stranding is disabled and EDF applies.
+	// Disable co-reset and cross-provider stranding to isolate strict EDF.
 	strict := scoring
+	strict.CoResetHours = 0
 	strict.QualityStrict = true
 	gotStrict := Select(Input{
 		Candidates: []Candidate{
@@ -356,5 +357,100 @@ func TestFactsDecodeResetCreditsAndProjectedAtReset(t *testing.T) {
 	})
 	if gotOverride.Evaluations[0].EffectiveCeiling != 0.45 || gotOverride.Evaluations[0].Eligible {
 		t.Fatalf("ceiling override not respected: %+v", gotOverride.Evaluations[0])
+	}
+}
+
+func TestReservedDynamicCeiling(t *testing.T) {
+	s := DefaultScoringPolicy()
+	c := Candidate{ReservePerDay: 0.10}
+	for _, tc := range []struct {
+		hours int
+		want  float64
+	}{
+		{240, 0}, {168, 0.25}, {48, 0.75}, {6, 0.925}, {3, 0.9575}, {0, 0.99},
+	} {
+		reset := testNow.Add(time.Duration(tc.hours) * time.Hour)
+		if got, _ := c.DynamicCeiling(s, &reset, 0, nil, testNow); got != tc.want {
+			t.Errorf("%dh: ceiling %v, want %v", tc.hours, got, tc.want)
+		}
+	}
+	s.TaskLength = TaskLengthShort
+	reset := testNow.Add(48 * time.Hour)
+	if got, _ := c.DynamicCeiling(s, &reset, 0, nil, testNow); got != 0.78 {
+		t.Errorf("short ceiling = %v", got)
+	}
+	c.ReserveOverride = new(0.0)
+	if got, _ := c.DynamicCeiling(s, &reset, 0, nil, testNow); got != 0.98 {
+		t.Errorf("zero override ceiling = %v", got)
+	}
+}
+
+func TestProportionalCoReset(t *testing.T) {
+	for _, tc := range []struct {
+		name                                    string
+		first, second                           time.Duration
+		limit, reserve, firstUsage, secondUsage float64
+		want                                    int
+	}{
+		{"dedicated at boundary", 18 * time.Hour, 22*time.Hour + 30*time.Minute, 24, .1, .1, .8, 1},
+		{"separate resets", 18 * time.Hour, 40 * time.Hour, 24, .1, .1, .8, 0},
+		{"absolute cap", 120 * time.Hour, 145 * time.Hour, 24, .1, .1, .8, 0},
+		{"disabled", 18 * time.Hour, 19 * time.Hour, 0, .1, .1, .8, 0},
+		{"most headroom", 18 * time.Hour, 19 * time.Hour, 24, 0, .8, .1, 1},
+		{"earlier reset", 18 * time.Hour, 19 * time.Hour, 24, 0, .1, .1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := DefaultScoringPolicy()
+			s.CoResetHours = tc.limit
+			got := Select(Input{
+				Candidates: []Candidate{{Account: "codex", ReservePerDay: tc.reserve}, {Account: "codex-2"}},
+				Facts: factsWith(
+					Account{ID: "codex", Windows: []Window{{Name: "weekly", UsedRatio: tc.firstUsage, ResetsAt: new(testNow.Add(tc.first))}}},
+					Account{ID: "codex-2", Windows: []Window{{Name: "weekly", UsedRatio: tc.secondUsage, ResetsAt: new(testNow.Add(tc.second))}}},
+				), Scoring: &s, Now: testNow, MaxAge: time.Hour,
+			})
+			if got.Index != tc.want || got.Evaluations[0].ReservePerDay != tc.reserve || *got.Evaluations[0].HoursToReset != tc.first.Hours() {
+				t.Fatalf("want index %d, got %+v", tc.want, got)
+			}
+		})
+	}
+}
+
+func TestOverageBeforePressure(t *testing.T) {
+	s := DefaultScoringPolicy()
+	reset := testNow.Add(48 * time.Hour)
+	// First account has a 0.75 ceiling. The second is only 0.01 over
+	// budget and wins even at equal overage because its reserve is zero.
+	for _, used := range []float64{.80, .76} {
+		got := Select(Input{
+			Candidates: []Candidate{{Account: "codex", ReservePerDay: .10}, {Account: "codex-2"}},
+			Facts: factsWith(
+				Account{ID: "codex", Windows: []Window{{Name: "weekly", UsedRatio: used, ResetsAt: &reset}}},
+				Account{ID: "codex-2", Windows: []Window{{Name: "weekly", UsedRatio: .96, ResetsAt: &reset}}},
+			), Scoring: &s, Now: testNow, MaxAge: time.Hour,
+		})
+		if got.Index != 1 || got.Reason != ReasonAllOverThreshold {
+			t.Fatalf("overage: %+v", got)
+		}
+	}
+}
+
+func TestScoredLaunchDebitByTaskLength(t *testing.T) {
+	s := DefaultScoringPolicy()
+	for _, tc := range []struct {
+		length   string
+		want     float64
+		eligible bool
+	}{
+		{TaskLengthLong, .95, false}, {TaskLengthShort, .92, true},
+	} {
+		s.TaskLength = tc.length
+		got := Select(Input{Candidates: []Candidate{{Account: "codex"}}, Scoring: &s, Now: testNow, MaxAge: time.Hour,
+			Facts:    factsWith(Account{ID: "codex", Windows: []Window{{Name: "weekly", UsedRatio: .91}}}),
+			Launches: []Launch{{Account: "codex"}}, LaunchDebit: .02,
+		}).Evaluations[0]
+		if got.Eligible != tc.eligible || math.Abs(got.pressure-tc.want) > 1e-9 || got.drainPressure.Cmp(decimalRatio(tc.want)) != 0 {
+			t.Errorf("%s debit: %+v", tc.length, got)
+		}
 	}
 }

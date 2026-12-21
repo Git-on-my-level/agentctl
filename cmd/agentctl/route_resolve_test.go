@@ -13,11 +13,12 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/capacity"
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/route"
+	"github.com/Git-on-my-level/agentctl/internal/testutil"
 )
 
 func setupRouteTestEnv(t *testing.T, now time.Time, factsJSON string) (configPath, overridesPath string, a *app) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	factsPath := filepath.Join(dir, "facts.json")
 	if err := os.WriteFile(factsPath, []byte(factsJSON), 0o600); err != nil {
 		t.Fatal(err)
@@ -128,7 +129,7 @@ func TestRouteResolveCLIT3AndMulticaModes(t *testing.T) {
 		"generated_at": "2026-12-18T18:00:00Z",
 		"accounts": [
 			{"id": "devin", "windows": [{"name": "weekly", "used_ratio": 0.10, "resets_at": "2026-12-19T00:00:00Z"}]},
-			{"id": "codex", "windows": [{"name": "weekly", "used_ratio": 0.39, "resets_at": "2026-12-21T23:00:00Z"}]},
+			{"id": "codex", "windows": [{"name": "weekly", "used_ratio": 0.39, "resets_at": "2026-12-22T23:00:00Z"}]},
 			{"id": "codex-2", "windows": [{"name": "weekly", "used_ratio": 0.95, "resets_at": "2026-12-21T19:00:00Z"}], "reset_credits_available": 1.0, "reset_credits_next_expires_at": "2026-12-26T06:00:00Z"},
 			{"id": "claude-1", "windows": [{"name": "weekly", "used_ratio": 0.24, "resets_at": "2026-12-23T21:00:00Z"}]},
 			{"id": "claude-2", "windows": [{"name": "weekly", "used_ratio": 0.88, "resets_at": "2026-12-19T05:00:00Z"}]}
@@ -227,7 +228,7 @@ func TestRouteOverrideCLILifecycleAndDelegateWorkSelector(t *testing.T) {
 	}
 
 	// delegate --plan with CLI --work coding --state local_dirty resolves to ui / claude-1 via the active pin override!
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	promptPath := filepath.Join(dir, "prompt.md")
 	if err := os.WriteFile(promptPath, []byte("Fix the bug"), 0o600); err != nil {
 		t.Fatal(err)
@@ -285,5 +286,81 @@ func TestRouteOverrideCLILifecycleAndDelegateWorkSelector(t *testing.T) {
 	}
 	if !strings.Contains(delOut2, `"pool":"review"`) || !strings.Contains(delOut2, `"account":"codex-2"`) {
 		t.Fatalf("expected delegate selector.work=review to pick review/codex-2, got: %s", delOut2)
+	}
+}
+
+func TestRouteOverridePresetsAndStatus(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	const facts = `{"schema_version":1,"generated_at":"2026-12-18T18:00:00Z","accounts":[
+		{"id":"codex-2","reset_credits_available":1,"windows":[{"name":"weekly","used_ratio":0.2,"resets_at":"2026-12-20T18:00:00Z"}]},
+		{"id":"codex","windows":[{"name":"weekly","used_ratio":0.5,"resets_at":"2026-12-20T18:00:00Z"}]}
+	]}`
+	for _, tc := range []struct {
+		name, preset, action string
+		args                 []string
+		reserve, ceiling     float64
+	}{
+		{"credit", "burn-credit", "drain", nil, 0, 1},
+		{"protect", "protect", "reserve", nil, .10, .75},
+		{"custom", "protect", "reserve", []string{"--reserve-per-day", "0.15"}, .15, .65},
+		{"sprint", "sprint", "reserve", nil, 0, .98},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, path, a := setupRouteTestEnv(t, now, facts)
+			args := append([]string{"route", "override", "set", "--preset", tc.preset, "codex-2"}, tc.args...)
+			if code, out, stderr := runRouteCLI(t, a, cfg, args...); code != 0 {
+				t.Fatalf("set: %s %s", out, stderr)
+			}
+			overrides, err := route.LoadOverrides(path)
+			if err != nil || len(overrides) != 1 {
+				t.Fatalf("load: %+v %v", overrides, err)
+			}
+			ov := overrides[0]
+			if ov.Action != tc.action || ov.Target != "codex-2" || ov.ReservePerDay == nil || *ov.ReservePerDay != tc.reserve {
+				t.Fatalf("override: %+v", ov)
+			}
+			if tc.preset == "burn-credit" {
+				if ov.UntilResetConsumedAccount != "codex-2" || ov.InitialResetCredits == nil || *ov.InitialResetCredits != 1 {
+					t.Fatalf("credit snapshot: %+v", ov)
+				}
+			} else if ov.UntilResetAccount != "codex-2" || ov.UntilResetAt == nil || !ov.UntilResetAt.Equal(now.Add(48*time.Hour)) {
+				t.Fatalf("reset snapshot: %+v", ov)
+			}
+			code, out, stderr := runRouteCLI(t, a, cfg, "route", "status")
+			var status struct {
+				Result struct {
+					Accounts []struct {
+						Reserve *float64 `json:"reserve_per_day"`
+						Hours   float64  `json:"hours_to_reset"`
+						Ceiling float64  `json:"long_ceiling"`
+					}
+				}
+			}
+			if code != 0 || json.Unmarshal([]byte(out), &status) != nil || len(status.Result.Accounts) != 2 {
+				t.Fatalf("status: %s %s", out, stderr)
+			}
+			acct := status.Result.Accounts[0]
+			if acct.Reserve == nil || *acct.Reserve != tc.reserve || acct.Hours != 48 || acct.Ceiling != tc.ceiling {
+				t.Fatalf("status: %s", out)
+			}
+			if tc.name == "protect" {
+				code, out, stderr = runRouteCLI(t, a, cfg, "route", "status", "--output", "text")
+				if code != 0 || !strings.Contains(out, "reserve_per_day=0.1") || !strings.Contains(out, "hours_to_reset=48") || !strings.Contains(out, "long_ceiling=0.75") {
+					t.Fatalf("text: %s %s", out, stderr)
+				}
+			}
+		})
+	}
+	cfg, path, a := setupRouteTestEnv(t, now, facts)
+	args := []string{"route", "override", "set", "--preset", "burn-credit", "codex"}
+	if code, out, stderr := runRouteCLI(t, a, cfg, args...); code == 0 || !strings.Contains(out+stderr, "reset_credits_available") {
+		t.Fatalf("missing credit: %s %s", out, stderr)
+	}
+	if code, out, stderr := runRouteCLI(t, a, cfg, append(args, "--expires", "2h")...); code != 0 {
+		t.Fatalf("explicit stop: %s %s", out, stderr)
+	}
+	all, err := route.LoadOverrides(path)
+	if err != nil || len(all) != 1 || all[0].UntilResetConsumedAccount != "" || all[0].ExpiresAt == nil || !all[0].ExpiresAt.Equal(now.Add(2*time.Hour)) {
+		t.Fatalf("explicit expiry: %+v %v", all, err)
 	}
 }

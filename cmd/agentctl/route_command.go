@@ -152,7 +152,7 @@ func (a *app) routeResolveCommand(renderer output.Renderer, c common, args []str
 	if len(result.MulticaRequires) > 0 {
 		fields = append(fields, output.Field{Name: "multica_requires", Value: strings.Join(result.MulticaRequires, ",")})
 	}
-	if result.EffectiveCeiling > 0 {
+	if result.Account != "" {
 		fields = append(fields, output.Field{Name: "effective_ceiling", Value: fmt.Sprintf("%.4f", result.EffectiveCeiling)})
 	}
 	lines := []output.Line{
@@ -216,6 +216,8 @@ func (a *app) routeStatusCommand(renderer output.Renderer, c common, args []stri
 	type accountStatus struct {
 		Account                   string     `json:"account"`
 		RoutingMode               string     `json:"routing_mode"`
+		ReservePerDay             float64    `json:"reserve_per_day"`
+		HoursToReset              *float64   `json:"hours_to_reset"`
 		LongCeiling               float64    `json:"long_ceiling"`
 		ShortCeiling              float64    `json:"short_ceiling"`
 		BankedResetUnlocked       bool       `json:"banked_reset_unlocked"`
@@ -229,14 +231,20 @@ func (a *app) routeStatusCommand(renderer output.Renderer, c common, args []stri
 	longScoring := profile.RoutingPolicy.EffectiveScoring(capacity.TaskLengthLong, false)
 	shortScoring := profile.RoutingPolicy.EffectiveScoring(capacity.TaskLengthShort, false)
 
+	// No work or state is selected. Scoped overrides remain in the active list.
+	globalOverrides := route.MatchingOverrides(activeOverrides, usableFacts, "", "", now)
 	var accounts []accountStatus
 	if usableFacts != nil {
 		for _, acct := range usableFacts.Accounts {
 			var longWin *capacity.Window
+			var resetsAt *time.Time
 			for i := range acct.Windows {
 				w := &acct.Windows[i]
 				lower := strings.ToLower(strings.TrimSpace(w.Name))
 				if lower != "5h" && !strings.HasSuffix(lower, "-5h") {
+					if w.ResetsAt != nil && w.ResetsAt.After(now) && (resetsAt == nil || w.ResetsAt.After(*resetsAt)) {
+						resetsAt = w.ResetsAt
+					}
 					if longWin == nil || w.UsedRatio > longWin.UsedRatio {
 						longWin = w
 					}
@@ -244,21 +252,34 @@ func (a *app) routeStatusCommand(renderer output.Renderer, c common, args []stri
 			}
 			if longWin == nil && len(acct.Windows) > 0 {
 				longWin = &acct.Windows[0]
+				if longWin.ResetsAt != nil && longWin.ResetsAt.After(now) {
+					resetsAt = longWin.ResetsAt
+				}
 			}
-			var resetsAt *time.Time
 			var longWinName string
 			var longUsed *float64
 			if longWin != nil {
 				longWinName = longWin.Name
 				u := longWin.UsedRatio
 				longUsed = &u
-				resetsAt = longWin.ResetsAt
 			}
-			cLong, unlocked := capacity.DynamicCeiling(longScoring, resetsAt, acct.ResetCreditsAvailable, acct.ResetCreditsNextExpiresAt, now)
-			cShort, _ := capacity.DynamicCeiling(shortScoring, resetsAt, acct.ResetCreditsAvailable, acct.ResetCreditsNextExpiresAt, now)
+			var hours *float64
+			if resetsAt != nil {
+				hours = new(resetsAt.Sub(now).Hours())
+			}
+			cand := capacity.Candidate{
+				Account:       acct.ID,
+				Provider:      capacity.EffectiveProvider("", acct.ID),
+				ReservePerDay: profile.RoutingPolicy.AccountReservePerDay(acct.ID),
+			}
+			route.ApplyCapacityOverrides(&cand, "", "", globalOverrides)
+			cLong, unlocked := cand.DynamicCeiling(longScoring, resetsAt, acct.ResetCreditsAvailable, acct.ResetCreditsNextExpiresAt, now)
+			cShort, _ := cand.DynamicCeiling(shortScoring, resetsAt, acct.ResetCreditsAvailable, acct.ResetCreditsNextExpiresAt, now)
 			accounts = append(accounts, accountStatus{
 				Account:                   acct.ID,
 				RoutingMode:               profile.RoutingPolicy.AccountRoutingMode(acct.ID),
+				ReservePerDay:             cand.EffectiveReservePerDay(),
+				HoursToReset:              hours,
 				LongCeiling:               cLong,
 				ShortCeiling:              cShort,
 				BankedResetUnlocked:       unlocked,
@@ -308,6 +329,10 @@ func (a *app) routeStatusCommand(renderer output.Renderer, c common, args []stri
 		}},
 	}
 	for _, acct := range accounts {
+		hours := "unknown"
+		if acct.HoursToReset != nil {
+			hours = fmt.Sprintf("%.2f", *acct.HoursToReset)
+		}
 		usedStr := "unknown"
 		if acct.LongUsedRatio != nil {
 			usedStr = fmt.Sprintf("%.2f", *acct.LongUsedRatio)
@@ -316,7 +341,9 @@ func (a *app) routeStatusCommand(renderer output.Renderer, c common, args []stri
 			{Name: "id", Value: acct.Account},
 			{Name: "mode", Value: acct.RoutingMode},
 			{Name: "used", Value: usedStr},
-			{Name: "ceiling_long", Value: fmt.Sprintf("%.2f", acct.LongCeiling)},
+			{Name: "reserve_per_day", Value: strconv.FormatFloat(acct.ReservePerDay, 'f', -1, 64)},
+			{Name: "hours_to_reset", Value: hours},
+			{Name: "long_ceiling", Value: strconv.FormatFloat(acct.LongCeiling, 'f', -1, 64)},
 			{Name: "unlocked", Value: fmt.Sprintf("%t", acct.BankedResetUnlocked)},
 		}})
 	}
@@ -353,7 +380,7 @@ func (a *app) routeOverrideCommand(renderer output.Renderer, c common, args []st
 
 func (a *app) routeOverrideSet(renderer output.Renderer, c common, args []string) *output.Error {
 	var ov route.RouteOverride
-	var expiresRaw string
+	var expiresRaw, preset string
 	actionCount := 0
 	seen := map[string]bool{}
 	for i := 0; i < len(args); i++ {
@@ -363,35 +390,37 @@ func (a *app) routeOverrideSet(renderer output.Renderer, c common, args []string
 		}
 		seen[flag] = true
 		switch flag {
-		case "--prefer", "--pin", "--drain", "--exclude", "--work", "--state", "--ceiling", "--expires", "--until-reset", "--until-reset-consumed", "--reason":
+		case "--prefer", "--pin", "--drain", "--exclude", "--reserve", "--preset", "--reserve-per-day", "--work", "--state", "--ceiling", "--expires", "--until-reset", "--until-reset-consumed", "--reason":
 			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
 				return output.NewError(output.CodeUsage, flag+" requires a nonempty value", false).WithDetail("flag", flag)
 			}
 			i++
 			val := strings.TrimSpace(args[i])
 			switch flag {
-			case "--prefer":
-				ov.Action, ov.Target = route.OverrideActionPrefer, val
+			case "--preset":
+				if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "--") {
+					return output.NewError(output.CodeUsage, "--preset requires a preset name and target", false)
+				}
+				i++
+				preset, ov.Target = val, strings.TrimSpace(args[i])
 				actionCount++
-			case "--pin":
-				ov.Action, ov.Target = route.OverrideActionPin, val
-				actionCount++
-			case "--drain":
-				ov.Action, ov.Target = route.OverrideActionDrain, val
-				actionCount++
-			case "--exclude":
-				ov.Action, ov.Target = route.OverrideActionExclude, val
+			case "--reserve", "--prefer", "--pin", "--drain", "--exclude":
+				ov.Action, ov.Target = strings.TrimPrefix(flag, "--"), val
 				actionCount++
 			case "--work":
 				ov.Work = splitCSV(val)
 			case "--state":
 				ov.State = splitCSV(val)
-			case "--ceiling":
+			case "--ceiling", "--reserve-per-day":
 				f, err := strconv.ParseFloat(val, 64)
 				if err != nil {
-					return output.NewError(output.CodeUsage, "--ceiling must be a float between 0 and 1", false)
+					return output.NewError(output.CodeUsage, flag+" must be a float between 0 and 1", false)
 				}
-				ov.Ceiling = &f
+				if flag == "--ceiling" {
+					ov.Ceiling = &f
+				} else {
+					ov.ReservePerDay = &f
+				}
 			case "--expires":
 				expiresRaw = val
 			case "--until-reset":
@@ -406,9 +435,34 @@ func (a *app) routeOverrideSet(renderer output.Renderer, c common, args []string
 		}
 	}
 	if actionCount != 1 {
-		return output.NewError(output.CodeUsage, "route override set requires exactly one of --prefer, --pin, --drain, or --exclude", false)
+		return output.NewError(output.CodeUsage, "route override set requires exactly one of --prefer, --pin, --drain, --exclude, --reserve, or --preset", false)
 	}
 
+	if preset != "" {
+		if (preset == "burn-credit" || preset == "sprint") && (ov.Ceiling != nil || ov.ReservePerDay != nil) {
+			return output.NewError(output.CodeUsage, preset+" fixes both --ceiling and --reserve-per-day", false)
+		}
+		autoStop := expiresRaw == "" && ov.UntilResetAccount == "" && ov.UntilResetConsumedAccount == ""
+		switch preset {
+		case "burn-credit":
+			ov.Action, ov.Ceiling, ov.ReservePerDay = route.OverrideActionDrain, new(1.0), new(0.0)
+			if autoStop {
+				ov.UntilResetConsumedAccount = ov.Target
+			}
+		case "protect", "sprint":
+			ov.Action = route.OverrideActionReserve
+			if preset == "sprint" {
+				ov.ReservePerDay, ov.Ceiling = new(0.0), new(0.98)
+			} else if ov.ReservePerDay == nil {
+				ov.ReservePerDay = new(0.10)
+			}
+			if autoStop {
+				ov.UntilResetAccount = ov.Target
+			}
+		default:
+			return output.NewError(output.CodeUsage, "--preset must be burn-credit, protect, or sprint", false)
+		}
+	}
 	now := a.now()
 	if expiresRaw != "" {
 		dur, err := route.ParseOverrideDuration(expiresRaw)
