@@ -602,9 +602,13 @@ func evaluateScored(candidate Candidate, input Input, budget *drainBudget, scori
 			continue
 		}
 		burstOK = false
-		// When multiple windows block a launch, report the largest overage
-		// so overflow ranking compares the tightest budget on each account.
-		if new(big.Rat).Sub(w.exactPressure, shortRat).Cmp(evaluation.overage()) <= 0 {
+		// Match the fallback comparator. Exhausted accounts are a last
+		// resort ranked by peak pressure, the others by worst overage.
+		if evaluation.Exhausted {
+			if w.exactPressure.Cmp(evaluation.drainPressure) <= 0 {
+				continue
+			}
+		} else if new(big.Rat).Sub(w.exactPressure, shortRat).Cmp(evaluation.overage()) <= 0 {
 			continue
 		}
 		evaluation.UsedRatio = w.ratio

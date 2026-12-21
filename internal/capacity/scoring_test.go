@@ -481,3 +481,16 @@ func TestOverageUsesBlockingBurstCeiling(t *testing.T) {
 	}
 
 }
+
+func TestExhaustedFallbackKeepsPeakPressure(t *testing.T) {
+	// A's burst has a larger overage than its weekly window, but lower
+	// pressure than B. Only A has a pending launch.
+	a := weekly("codex", 1)
+	a.Windows = append(a.Windows, Window{Name: "5h", UsedRatio: .955})
+	in := drainInput(factsWith(a, weekly("codex-2", 1)), Candidate{Account: "codex"}, Candidate{Account: "codex-2"})
+	in.Scoring = new(DefaultScoringPolicy())
+	in.Launches = []Launch{{Account: "codex"}}
+	if got := Select(in); got.Index != 1 || got.Evaluations[0].Window != "weekly" {
+		t.Fatalf("exhausted fallback: %+v", got)
+	}
+}
