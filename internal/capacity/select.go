@@ -27,6 +27,9 @@ const (
 	TaskLengthLong  = "long"
 	TaskLengthShort = "short"
 
+	DefaultCoResetHours          = 24.0
+	DefaultLaunchDebitLong       = 0.04
+	DefaultLaunchDebitShort      = 0.01
 	DefaultBaseCeilingLong       = 0.95
 	DefaultBaseCeilingShort      = 0.98
 	DefaultShortWindowCeiling    = 0.90
@@ -53,6 +56,9 @@ const (
 // ScoringPolicy configures dynamic ceilings, banked-reset unlock, and
 // cross-provider stranding tie-breaks for drain_before_reset selection.
 type ScoringPolicy struct {
+	LaunchDebitShort      float64
+	LaunchDebitLong       float64
+	CoResetHours          float64
 	BaseCeilingLong       float64
 	BaseCeilingShort      float64
 	ShortWindowCeiling    float64
@@ -66,6 +72,9 @@ type ScoringPolicy struct {
 // DefaultScoringPolicy returns the routing-policy-v1 scoring defaults.
 func DefaultScoringPolicy() ScoringPolicy {
 	return ScoringPolicy{
+		LaunchDebitShort:      DefaultLaunchDebitShort,
+		LaunchDebitLong:       DefaultLaunchDebitLong,
+		CoResetHours:          DefaultCoResetHours,
 		BaseCeilingLong:       DefaultBaseCeilingLong,
 		BaseCeilingShort:      DefaultBaseCeilingShort,
 		ShortWindowCeiling:    DefaultShortWindowCeiling,
@@ -78,7 +87,8 @@ func DefaultScoringPolicy() ScoringPolicy {
 
 func normalizeScoring(in ScoringPolicy) ScoringPolicy {
 	if in.BaseCeilingLong == 0 && in.BaseCeilingShort == 0 && in.ShortWindowCeiling == 0 &&
-		in.FinalDrainHours == 0 && in.FinalDrainCeiling == 0 && in.BankedResetUnlockDays == 0 {
+		in.FinalDrainHours == 0 && in.FinalDrainCeiling == 0 && in.BankedResetUnlockDays == 0 &&
+		in.CoResetHours == 0 && in.LaunchDebitLong == 0 && in.LaunchDebitShort == 0 {
 		out := DefaultScoringPolicy()
 		out.TaskLength = in.TaskLength
 		out.QualityStrict = in.QualityStrict
@@ -119,7 +129,10 @@ type Candidate struct {
 	Exempt          bool
 	RoutingMode     string
 	AllowExplicit   bool
+	Preferred       bool
 	CeilingOverride *float64
+	ReservePerDay   float64
+	ReserveOverride *float64
 }
 
 // Launch is one local pool execution. A nil TerminalAt means work is still in
@@ -163,6 +176,7 @@ type Evaluation struct {
 	// past its limit, where further work can spend paid credits.
 	Exhausted           bool
 	BankedResetUnlocked bool
+	ReservePerDay       float64
 	HoursToReset        *float64
 	StrandedRate        float64
 	pressure            float64
@@ -182,7 +196,7 @@ type Choice struct {
 
 // Select chooses exactly one candidate from a nonempty list. It never refuses: a
 // pool blocks no work on a number that may be stale, so when every candidate is
-// over its limit the least used one runs and the reason says so.
+// over its limit the smallest overage wins and the reason says so.
 //
 // Drain ranks accounts by their latest usable reset. The legacy policy ranks
 // by the limiting window's reset. Candidates with known usage but no known
@@ -191,6 +205,12 @@ func Select(input Input) Choice {
 	mode := ModeDrainBeforeReset
 	if input.Policy == ModeSoonestReset || input.Facts == nil {
 		mode = ModeSoonestReset
+	}
+	var coResetHours float64
+	if input.Scoring != nil {
+		scoring := normalizeScoring(*input.Scoring)
+		input.Scoring = &scoring
+		coResetHours = scoring.CoResetHours
 	}
 	evaluations := evaluateCandidates(input, mode)
 	if mode == ModeDrainBeforeReset && slices.ContainsFunc(evaluations, func(e Evaluation) bool { return e.unusableWindow }) {
@@ -230,8 +250,12 @@ func Select(input Input) Choice {
 		choice.Index, choice.Reason = leastUsedIndexes(evaluations, nonExplicit), ReasonAllOverThreshold
 		return choice
 	}
+	// A drain/prefer directive only narrows the pool when its target can run.
+	if slices.ContainsFunc(eligible, func(i int) bool { return input.Candidates[i].Preferred }) {
+		eligible = slices.DeleteFunc(eligible, func(i int) bool { return !input.Candidates[i].Preferred })
+	}
 	if input.Scoring != nil && !input.Scoring.QualityStrict && mode == ModeDrainBeforeReset {
-		if idx, usedCrossProvider := selectCrossProvider(evaluations, eligible); usedCrossProvider {
+		if idx, usedCrossProvider := selectCrossProvider(evaluations, eligible, coResetHours); usedCrossProvider {
 			choice.Index = idx
 			if evaluations[idx].rankingReset == nil {
 				choice.Reason = ReasonConfiguredOrder
@@ -241,7 +265,7 @@ func Select(input Input) Choice {
 			return choice
 		}
 	}
-	choice.Index = soonestReset(evaluations, eligible)
+	choice.Index = soonestReset(evaluations, eligible, coResetHours)
 	switch {
 	case evaluations[choice.Index].rankingReset == nil:
 		choice.Reason = ReasonConfiguredOrder
@@ -257,9 +281,12 @@ func evaluateCandidates(input Input, mode string) []Evaluation {
 	var budget *drainBudget
 	var scoring *ScoringPolicy
 	if mode == ModeDrainBeforeReset {
-		if input.Scoring != nil {
-			normalized := normalizeScoring(*input.Scoring)
-			scoring = &normalized
+		scoring = input.Scoring
+		if scoring != nil {
+			input.LaunchDebit = scoring.LaunchDebitLong
+			if scoring.TaskLength == TaskLengthShort {
+				input.LaunchDebit = scoring.LaunchDebitShort
+			}
 		}
 		ceiling := new(big.Rat).Sub(big.NewRat(1, 1), decimalRatio(input.Epsilon))
 		threshold, _ := ceiling.Float64()
@@ -346,11 +373,24 @@ func isExplicitOnlySkipped(candidate Candidate) bool {
 	return strings.EqualFold(strings.TrimSpace(candidate.RoutingMode), RoutingModeExplicitOnly) && !candidate.AllowExplicit
 }
 
-// DynamicCeiling computes the effective long-window ceiling under scoring rules:
-// 1. Banked-reset unlock: reset_credits_available > 0 with expiry within unlock_days -> 1.00.
-// 2. Final-drain ramp: when hours_to_reset <= final_drain_hours -> linear ramp base -> final_drain_ceiling.
-// 3. Base ceiling: base_ceiling_short for "short", base_ceiling_long for "long".
+// EffectiveReservePerDay includes an explicit override, even a zero rate.
+func (c Candidate) EffectiveReservePerDay() float64 {
+	if c.ReserveOverride != nil {
+		return *c.ReserveOverride
+	}
+	return c.ReservePerDay
+}
+
+// DynamicCeiling computes the ceiling without account-specific settings.
 func DynamicCeiling(scoring ScoringPolicy, resetsAt *time.Time, creditsAvailable float64, creditsExpiresAt *time.Time, now time.Time) (ceiling float64, bankedUnlocked bool) {
+	return Candidate{}.DynamicCeiling(scoring, resetsAt, creditsAvailable, creditsExpiresAt, now)
+}
+
+// DynamicCeiling releases the remaining reserve linearly during final drain.
+func (c Candidate) DynamicCeiling(scoring ScoringPolicy, resetsAt *time.Time, creditsAvailable float64, creditsExpiresAt *time.Time, now time.Time) (ceiling float64, bankedUnlocked bool) {
+	if c.CeilingOverride != nil {
+		return roundCeiling(*c.CeilingOverride), false
+	}
 	scoring = normalizeScoring(scoring)
 	base := scoring.BaseCeilingLong
 	if scoring.TaskLength == TaskLengthShort {
@@ -362,19 +402,15 @@ func DynamicCeiling(scoring ScoringPolicy, resetsAt *time.Time, creditsAvailable
 			return 1.0, true
 		}
 	}
-	if resetsAt != nil && resetsAt.After(now) && scoring.FinalDrainHours > 0 {
+	if resetsAt != nil && !resetsAt.Before(now) {
 		hours := resetsAt.Sub(now).Hours()
-		if hours <= scoring.FinalDrainHours {
-			if hours < 0 {
-				hours = 0
-			}
-			fraction := 1.0 - (hours / scoring.FinalDrainHours)
-			c := base + (scoring.FinalDrainCeiling-base)*fraction
-			if c < base {
-				c = base
-			}
-			return roundCeiling(c), false
+		reserved := c.EffectiveReservePerDay() * (max(hours, scoring.FinalDrainHours) / 24)
+		start := max(0, min(base, base-reserved))
+		if scoring.FinalDrainHours > 0 && hours <= scoring.FinalDrainHours {
+			fraction := 1 - hours/scoring.FinalDrainHours
+			return roundCeiling(start + (scoring.FinalDrainCeiling-start)*fraction), false
 		}
+		return roundCeiling(start), false
 	}
 	return roundCeiling(base), false
 }
@@ -512,10 +548,8 @@ func evaluateScored(candidate Candidate, input Input, budget *drainBudget, scori
 	}
 
 	longReset := evaluation.rankingReset
-	effectiveCeiling, bankedUnlocked := DynamicCeiling(scoring, longReset, credits, creditExpiry, input.Now)
-	if candidate.CeilingOverride != nil {
-		effectiveCeiling = roundCeiling(*candidate.CeilingOverride)
-	}
+	evaluation.ReservePerDay = candidate.EffectiveReservePerDay()
+	effectiveCeiling, bankedUnlocked := candidate.DynamicCeiling(scoring, longReset, credits, creditExpiry, input.Now)
 	evaluation.EffectiveCeiling = effectiveCeiling
 	evaluation.Threshold = effectiveCeiling
 	evaluation.BankedResetUnlocked = bankedUnlocked
@@ -531,6 +565,9 @@ func evaluateScored(candidate Candidate, input Input, budget *drainBudget, scori
 		}
 	}
 
+	if evaluation.rankingReset != nil {
+		evaluation.HoursToReset = new(evaluation.rankingReset.Sub(input.Now).Hours())
+	}
 	primaryOK := true
 	if bestPrimary != nil {
 		evaluation.UsageKnown = true
@@ -550,7 +587,6 @@ func evaluateScored(candidate Candidate, input Input, budget *drainBudget, scori
 		}
 		if bestPrimary.resets != nil && bestPrimary.resets.After(input.Now) {
 			hours := bestPrimary.resets.Sub(input.Now).Hours()
-			evaluation.HoursToReset = &hours
 			projected := projectedAtReset(bestPrimary.window, bestPrimary.pressure, hours)
 			evaluation.StrandedRate = (1.0 - projected) / math.Max(hours, 1.0)
 		}
@@ -559,22 +595,30 @@ func evaluateScored(candidate Candidate, input Input, budget *drainBudget, scori
 	}
 
 	burstOK := true
-	shortRat := decimalRatio(roundCeiling(scoring.ShortWindowCeiling))
-	for i := range burst {
-		if burst[i].ratio >= 1 || burst[i].exactPressure.Cmp(shortRat) >= 0 {
-			burstOK = false
-			if primaryOK {
-				// Report the tripped burst window so callers see why this candidate is ineligible.
-				evaluation.UsageKnown = true
-				evaluation.UsedRatio = burst[i].ratio
-				evaluation.Window = burst[i].window.Name
-				evaluation.ResetsAt = burst[i].resets
-				evaluation.RecentLaunches = burst[i].recent
-				evaluation.pressure = burst[i].pressure
-				evaluation.drainPressure = burst[i].exactPressure
-			}
-			break
+	shortCeiling := roundCeiling(scoring.ShortWindowCeiling)
+	shortRat := decimalRatio(shortCeiling)
+	for _, w := range burst {
+		if w.exactPressure.Cmp(shortRat) < 0 {
+			continue
 		}
+		burstOK = false
+		// Match the fallback comparator. Exhausted accounts are a last
+		// resort ranked by peak pressure, the others by worst overage.
+		if evaluation.Exhausted {
+			if w.exactPressure.Cmp(evaluation.drainPressure) <= 0 {
+				continue
+			}
+		} else if new(big.Rat).Sub(w.exactPressure, shortRat).Cmp(evaluation.overage()) <= 0 {
+			continue
+		}
+		evaluation.UsedRatio = w.ratio
+		evaluation.Window = w.window.Name
+		evaluation.ResetsAt = w.resets
+		evaluation.RecentLaunches = w.recent
+		evaluation.pressure = w.pressure
+		evaluation.drainPressure = w.exactPressure
+		evaluation.EffectiveCeiling = shortCeiling
+		evaluation.Threshold = shortCeiling
 	}
 
 	if evaluation.rankingReset == nil {
@@ -728,7 +772,7 @@ func limits(names []string, window string) bool {
 // then compares provider champions by highest stranded rate
 // (1 - projected_at_reset) / max(hours_to_reset, 1.0) when multiple providers
 // have eligible candidates.
-func selectCrossProvider(evaluations []Evaluation, indexes []int) (int, bool) {
+func selectCrossProvider(evaluations []Evaluation, indexes []int, coResetHours float64) (int, bool) {
 	byProvider := make(map[string][]int)
 	var providers []string
 	for _, idx := range indexes {
@@ -743,7 +787,7 @@ func selectCrossProvider(evaluations []Evaluation, indexes []int) (int, bool) {
 	}
 	champions := make([]int, 0, len(providers))
 	for _, p := range providers {
-		champions = append(champions, soonestReset(evaluations, byProvider[p]))
+		champions = append(champions, soonestReset(evaluations, byProvider[p], coResetHours))
 	}
 	const rateEps = 1e-9
 	sort.SliceStable(champions, func(i, j int) bool {
@@ -765,15 +809,38 @@ func selectCrossProvider(evaluations []Evaluation, indexes []int) (int, bool) {
 	return champions[0], true
 }
 
-// soonestReset ranks eligible candidates: known usage with a ranking reset first,
-// soonest reset first and lower pressure on a tie; then known usage without a
-// reset; then unknown usage. Remaining ties keep configured order.
-func soonestReset(evaluations []Evaluation, indexes []int) int {
+// Anchor the tie group to the earliest deadline so later accounts cannot
+// join by a chain of pairwise ties. A zero tolerance setting restores EDF.
+func soonestReset(evaluations []Evaluation, indexes []int, coResetHours float64) int {
+	minHours := math.Inf(1)
+	if coResetHours > 0 {
+		for _, i := range indexes {
+			if e := evaluations[i]; tier(e) == 0 && e.HoursToReset != nil {
+				minHours = min(minHours, *e.HoursToReset)
+			}
+		}
+	}
+	tolerance := min(coResetHours, 0.25*minHours)
+	tied := func(e Evaluation) bool {
+		return coResetHours > 0 && e.HoursToReset != nil && *e.HoursToReset-minHours <= tolerance
+	}
 	ranked := append([]int(nil), indexes...)
 	sort.SliceStable(ranked, func(i, j int) bool {
 		a, b := evaluations[ranked[i]], evaluations[ranked[j]]
 		if ta, tb := tier(a), tier(b); ta != tb {
 			return ta < tb
+		}
+		if tier(a) == 0 && tied(a) && tied(b) {
+			if a.ReservePerDay != b.ReservePerDay {
+				return a.ReservePerDay < b.ReservePerDay
+			}
+			if diff := a.overage().Cmp(b.overage()); diff != 0 {
+				return diff < 0
+			}
+			if !a.rankingReset.Equal(*b.rankingReset) {
+				return a.rankingReset.Before(*b.rankingReset)
+			}
+			return a.drainPressure.Cmp(b.drainPressure) < 0
 		}
 		if a.rankingReset != nil && b.rankingReset != nil && !a.rankingReset.Equal(*b.rankingReset) {
 			return a.rankingReset.Before(*b.rankingReset)
@@ -794,10 +861,17 @@ func allIndexes(n int) []int {
 	return out
 }
 
-// leastUsedIndexes picks the lowest pressure among the given candidate indexes,
-// with exhausted accounts and then unknown usage last. It runs only when every
-// candidate is over its limit, so launch debits never push work onto an account
-// already at its limit.
+// Negative overage is available headroom. Compare exact decimal margins
+// so equal budgets reach the next tie-break even with different ceilings.
+func (e Evaluation) overage() *big.Rat {
+	pressure := e.drainPressure
+	if pressure == nil {
+		pressure = decimalRatio(e.pressure)
+	}
+	return new(big.Rat).Sub(pressure, decimalRatio(e.EffectiveCeiling))
+}
+
+// leastUsedIndexes minimizes overage, keeping exhausted and unknown accounts last.
 func leastUsedIndexes(evaluations []Evaluation, indexes []int) int {
 	ranked := append([]int(nil), indexes...)
 	sort.SliceStable(ranked, func(i, j int) bool {
@@ -807,6 +881,14 @@ func leastUsedIndexes(evaluations []Evaluation, indexes []int) int {
 		}
 		if a.UsageKnown != b.UsageKnown {
 			return a.UsageKnown
+		}
+		if a.UsageKnown && !a.Exhausted {
+			if diff := a.overage().Cmp(b.overage()); diff != 0 {
+				return diff < 0
+			}
+			if a.ReservePerDay != b.ReservePerDay {
+				return a.ReservePerDay < b.ReservePerDay
+			}
 		}
 		if a.drainPressure != nil && b.drainPressure != nil {
 			return a.drainPressure.Cmp(b.drainPressure) < 0

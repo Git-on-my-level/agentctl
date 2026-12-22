@@ -26,6 +26,7 @@ const (
 	OverrideActionPin     = "pin"
 	OverrideActionDrain   = "drain"
 	OverrideActionExclude = "exclude"
+	OverrideActionReserve = "reserve"
 
 	// DefaultDrainOverrideCeiling is applied to "drain" overrides when no explicit
 	// ceiling is supplied.
@@ -46,8 +47,10 @@ type RouteOverride struct {
 	ID                        string     `json:"id"`
 	Action                    string     `json:"action"`
 	Target                    string     `json:"target"`
+	AccountOnly               bool       `json:"account_only,omitempty"`
 	Work                      []string   `json:"work,omitempty"`
 	State                     []string   `json:"state,omitempty"`
+	ReservePerDay             *float64   `json:"reserve_per_day,omitempty"`
 	Ceiling                   *float64   `json:"ceiling,omitempty"`
 	CreatedAt                 time.Time  `json:"created_at"`
 	ExpiresAt                 *time.Time `json:"expires_at,omitempty"`
@@ -76,10 +79,14 @@ func DefaultOverridesPath() (string, error) {
 // Validate checks shape, action vocabulary, bounds, and presence of at least
 // one auto-expiry stop condition.
 func (o RouteOverride) Validate() error {
-	switch strings.ToLower(strings.TrimSpace(o.Action)) {
-	case OverrideActionPrefer, OverrideActionPin, OverrideActionDrain, OverrideActionExclude:
+	action := strings.ToLower(strings.TrimSpace(o.Action))
+	if o.AccountOnly && action != OverrideActionReserve && action != OverrideActionDrain {
+		return errors.New("account_only requires a reserve or drain action")
+	}
+	switch action {
+	case OverrideActionPrefer, OverrideActionPin, OverrideActionDrain, OverrideActionExclude, OverrideActionReserve:
 	default:
-		return fmt.Errorf("override action must be prefer, pin, drain, or exclude (got %q)", o.Action)
+		return fmt.Errorf("override action must be prefer, pin, drain, exclude, or reserve (got %q)", o.Action)
 	}
 	target := strings.TrimSpace(o.Target)
 	if target == "" || len(target) > 128 || strings.IndexFunc(target, unicode.IsControl) >= 0 {
@@ -87,6 +94,12 @@ func (o RouteOverride) Validate() error {
 	}
 	if o.Ceiling != nil && (math.IsNaN(*o.Ceiling) || math.IsInf(*o.Ceiling, 0) || *o.Ceiling <= 0 || *o.Ceiling > 1) {
 		return errors.New("override ceiling must be above 0 and at most 1")
+	}
+	if v := o.ReservePerDay; v != nil && !(*v >= 0 && *v <= 1) {
+		return errors.New("override reserve_per_day must be between 0 and 1")
+	}
+	if action == OverrideActionReserve && o.ReservePerDay == nil && o.Ceiling == nil {
+		return errors.New("reserve override requires --reserve-per-day or --ceiling")
 	}
 	hasExpiry := o.ExpiresAt != nil && !o.ExpiresAt.IsZero()
 	hasUntilReset := strings.TrimSpace(o.UntilResetAccount) != "" && o.UntilResetAt != nil && !o.UntilResetAt.IsZero()

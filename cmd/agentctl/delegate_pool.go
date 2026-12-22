@@ -178,8 +178,9 @@ func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.P
 		}
 		if profile.RoutingPolicy != nil {
 			cand.RoutingMode = profile.RoutingPolicy.AccountRoutingMode(item.candidate.Account)
+			cand.ReservePerDay = profile.RoutingPolicy.AccountReservePerDay(item.candidate.Account)
 		}
-		applyOverrideToCandidate(&cand, selector.Pool, item.candidate.Harness, activeOverrides)
+		route.ApplyCapacityOverrides(&cand, selector.Pool, item.candidate.Harness, activeOverrides)
 		input.Candidates = append(input.Candidates, cand)
 	}
 	choice := capacity.Select(input)
@@ -213,7 +214,7 @@ func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.P
 	}
 	if choice.Reason == capacity.ReasonAllOverThreshold {
 		selection.warnings = append(selection.warnings, output.Warning{Code: "capacity_all_over_threshold",
-			Message: "every pool candidate is over its threshold, so the least used one will run", Details: map[string]any{"pool": selector.Pool, "account": chosen.candidate.Account}})
+			Message: "every pool candidate is over its threshold, so the smallest overage wins", Details: map[string]any{"pool": selector.Pool, "account": chosen.candidate.Account}})
 	}
 	if status == capacity.StatusOK && !choice.Evaluations[choice.Index].UsageKnown {
 		selection.warnings = append(selection.warnings, output.Warning{Code: "capacity_account_unobserved",
@@ -462,22 +463,4 @@ func filterPoolCandidatesByOverrides(viable []viablePoolCandidate, poolName stri
 		return pinned
 	}
 	return kept
-}
-
-func applyOverrideToCandidate(cand *capacity.Candidate, poolName, harness string, overrides []route.RouteOverride) {
-	for _, ov := range overrides {
-		if !overrideMatchesCandidate(ov, poolName, harness, cand.Account, cand.Provider) {
-			continue
-		}
-		if ov.Action == route.OverrideActionPin || ov.Action == route.OverrideActionPrefer || ov.Action == route.OverrideActionDrain {
-			cand.AllowExplicit = true
-		}
-		if ov.Ceiling != nil {
-			v := *ov.Ceiling
-			cand.CeilingOverride = &v
-		} else if ov.Action == route.OverrideActionDrain && cand.CeilingOverride == nil {
-			v := route.DefaultDrainOverrideCeiling
-			cand.CeilingOverride = &v
-		}
-	}
 }
