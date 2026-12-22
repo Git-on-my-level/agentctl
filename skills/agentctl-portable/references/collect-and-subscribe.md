@@ -206,9 +206,11 @@ await, await-any, result, reconcile and steer). A managed supervisor is required
 delivery and must not be silently installed as a new service.
 
 Permission-granting native flags remain explicit on expert `run` argv. `delegate`
-applies Cursor `--force`, the Codex bypass, Claude Code
-`--permission-mode bypassPermissions`, OpenCode `--auto`, and Devin ACP permission approval only from
-`delegation.unattended_coding_permissions`, and never on read-only access.
+applies Cursor `--force`, Antigravity `--dangerously-skip-permissions`, Claude
+Code `--permission-mode bypassPermissions`, OpenCode `--auto`, and Devin ACP
+permission approval only from `delegation.unattended_coding_permissions`, and
+never on read-only access. Codex delegates keep `--sandbox workspace-write`
+with `approval_policy="never"`; they do not use a permission-bypass flag.
 Consult `agentctl config doctor` for advisory operator preferences: pass Cursor
 `--trust` on expert `run` when that exact authorization is present, otherwise preserve the
 native trust prompt. Never infer authorization for force/yolo, sandbox changes,

@@ -2,11 +2,11 @@
   "schema_version": 1,
   "bundle_kind": "multica_runtime_skill",
   "distribution_id": "agentctl-portable",
-  "revision": "tree:v0.13.0",
+  "revision": "tree:v0.13.2",
   "skill": {
     "path": "agentctl-portable/SKILL.md",
     "source": "skills/agentctl-portable/SKILL.md",
-    "sha256": "0206f8e80e1bcf33bcc649c0bf313ee93cb5686f4b2fb6ce50adb09db865408c"
+    "sha256": "f69e71bc0e4246a678aa87ec52b65065f22cad429093bbf2f8ea202ee317ff73"
   },
   "runtime": {
     "entrypoint": "agentctl",

@@ -230,8 +230,11 @@ func permissionLabel(harness, access string, grant bool) string {
 		return PermissionsConstrained
 	}
 	switch harness {
-	case "cursor", "codex", "devin", "antigravity":
+	case "cursor", "devin", "antigravity":
 		return PermissionsFull
+	case "codex":
+		// Codex stays in its workspace sandbox and explicitly denies approvals.
+		return PermissionsConstrained
 	case "claude-code", "grok":
 		// bypassPermissions skips prompts, unlike auto mode's classifier.
 		return PermissionsFull

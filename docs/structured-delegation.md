@@ -103,12 +103,15 @@ on the profile adds Cursor `--trust` for both coding and read-only recipes.
 Read-only Cursor delegation refuses before launch with `workspace_trust_required`
 without this grant, even if the directory was previously trusted. A model alias or
 allowlist entry never grants it. Unattended coding permissions are a second
-grant: `delegation.unattended_coding_permissions: true` adds Cursor `--force`,
-Codex `--dangerously-bypass-approvals-and-sandbox`, Claude Code and Grok Build
-`--permission-mode bypassPermissions`, OpenCode `--auto`, and grants Devin ACP
-one-operation permission approvals on coding launches (the default
-`settings.access`). `settings.access: "read_only"` uses Cursor `--mode ask`
-and Codex `--sandbox read-only -c approval_policy="never"` and never adds those coding permission flags.
+grant, disabled by default: `delegation.unattended_coding_permissions: true`
+adds Cursor `--force`, Claude Code and Grok Build `--permission-mode
+bypassPermissions`, OpenCode `--auto`, and Devin ACP one-operation permission
+approvals on coding launches (the default `settings.access`). Codex coding
+delegates stay in the `workspace-write` sandbox and explicitly set
+`approval_policy=never`, regardless of this grant. An approval wait is watched
+for ten minutes before cancellation and parent-visible failure. Read-only
+Codex uses `--sandbox read-only -c approval_policy="never"`; read-only launches
+never receive coding permission flags.
 ZCode read-only (reviewed for ZCode CLI 0.17.0 only; any other version
 refuses with `zcode_read_only_unavailable`) layers every control the CLI
 offers, because none is sufficient alone. `delegate --plan` and fanout
