@@ -42,7 +42,7 @@ var commandValueFlags = map[string]map[string]bool{
 	"schema":       flagSet("--output"),
 	"doctor":       flagSet("--adapter", "--output"),
 	"capabilities": flagSet("--require", "--executable", "--output"),
-	"route": flagSet("--output", "--work", "--state", "--mode", "--repo", "--instances", "--host",
+	"route": flagSet("--output", "--work", "--state", "--mode", "--repo", "--instances", "--host", "--fanout", "--linked-hosts",
 		"--prefer", "--pin", "--drain", "--exclude", "--reserve", "--reserve-per-day", "--preset", "--ceiling", "--expires", "--until-reset", "--until-reset-consumed", "--reason"),
 	"children": flagSet("--execution", "--provider", "--native-session-id", "--output"),
 	"identity": flagSet("--execution", "--provider", "--native-session-id", "--output"),

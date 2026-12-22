@@ -31,6 +31,10 @@ type ResolveRequest struct {
 	Host                string
 	FactsStatus         string
 	RequireRoutableHost bool
+	// Fanout and LinkedHosts opt a T3 code_only resolve into the fan-out
+	// ladder: linked hosts, then cloud, then this host.
+	Fanout      int
+	LinkedHosts []LinkedHost
 }
 
 // ActiveOverrideRef summarizes one active override that influenced resolution.
@@ -76,6 +80,10 @@ type ResolveResult struct {
 	Provider             string              `json:"provider,omitempty"`
 	T3ProviderInstanceID string              `json:"t3_provider_instance_id,omitempty"`
 	MulticaRequires      []string            `json:"multica_requires,omitempty"`
+	Fanout               int                 `json:"fanout,omitempty"`
+	LinkedHosts          []LinkedHost        `json:"linked_hosts,omitempty"`
+	SpillReason          string              `json:"spill_reason,omitempty"`
+	CloudUnavailable     bool                `json:"cloud_unavailable,omitempty"`
 	EffectiveCeiling     float64             `json:"effective_ceiling"`
 	BankedResetUnlocked  bool                `json:"banked_reset_unlocked,omitempty"`
 	FactsStatus          string              `json:"facts_status,omitempty"`
@@ -161,8 +169,14 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 		ActiveOverrides: overrideRefs,
 	}
 
-	// T3 mode always selects a local T3 provider instance from work_type.pools
-	// (filtered to --instances when supplied).
+	useFanout := req.Fanout > 0 || len(req.LinkedHosts) > 0
+	if useFanout && (mode != ResolveModeT3 || state != DefaultResolveState || explicitHost != "") {
+		return ResolveResult{}, fmt.Errorf("--fanout and --linked-hosts need --mode t3 and --state %s, without --host", DefaultResolveState)
+	}
+
+	// T3 mode selects a T3 provider instance from work_type.pools (filtered to
+	// --instances when supplied). It stays on this host unless the caller
+	// passes --fanout or --linked-hosts.
 	if mode == ResolveModeT3 {
 		host := explicitHost
 		if host == "" {
@@ -174,6 +188,27 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 		res := baseResult
 		res.Placement = "local"
 		res.Host = host
+		if useFanout {
+			ranked, err := rankLinkedHosts(req.LinkedHosts, thisHost, profile, directives)
+			if err != nil {
+				return ResolveResult{}, err
+			}
+			linkedHost, spill := linkedPlacement(ranked, req.Fanout, directives)
+			res.Fanout, res.LinkedHosts, res.SpillReason = req.Fanout, ranked, spill
+			if spill != "" {
+				scored, err := scorePoolSet(workPolicy.CloudPools, true, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
+				if err == nil && (scored.hasEligible || scored.pinnedMatch) {
+					res.Placement, res.Host = "cloud", ""
+					applyPoolScore(&res, scored, nil, false)
+					res.Reason = buildResolveReason(res)
+					return res, nil
+				}
+				res.CloudUnavailable = true
+			}
+			if linkedHost != "" {
+				res.Placement, res.Host = PlacementLinkedT3, linkedHost
+			}
+		}
 		scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, instanceMap, true, now)
 		if err != nil {
 			return ResolveResult{}, err
@@ -953,6 +988,12 @@ func buildResolveReason(res ResolveResult) string {
 	parts := []string{fmt.Sprintf("work=%s state=%s placement=%s", res.Work, res.State, res.Placement)}
 	if res.Host != "" {
 		parts = append(parts, "host="+res.Host)
+	}
+	if res.SpillReason != "" {
+		parts = append(parts, "spill="+res.SpillReason)
+	}
+	if res.CloudUnavailable {
+		parts = append(parts, "cloud_unavailable=true")
 	}
 	if res.Pool != "" {
 		parts = append(parts, "pool="+res.Pool)

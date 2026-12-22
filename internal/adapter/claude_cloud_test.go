@@ -86,6 +86,43 @@ sleep 30`)
 	}
 }
 
+// Claude Code 2.1.345 draws the trust dialog with an absolute column move
+// between words, never a space. Bytes captured from its terminal output.
+func TestClaudeCloudTerminalAcceptsColumnPositionedFolderTrust(t *testing.T) {
+	answers := filepath.Join(t.TempDir(), "answers")
+	bin := writeClaudeCloudLauncher(t, `stty -echo
+printf '\033[2GQuick\033[8Gsafety\033[15Gcheck:\r\r\n\033[2G\342\235\257\033[4GNo,\033[8Gexit\r\r\n\033[4GYes,\033[9GI\033[11Gtrust\033[17Gthis\033[22Gfolder\r\r\n'
+IFS= read -r answer
+printf '%s\n' "$answer" > '`+answers+`'
+printf '\033[2K\033[1A\033[2K\033[G\r\033[15ACreated cloud session: x\r\nView: https://claude.ai/code/`+claudeCloudSessionFixture+`?from=cli&m=0\r\n'
+sleep 30`)
+	previous := claudeCloudStartupTimeout
+	claudeCloudStartupTimeout = 10 * time.Second
+	t.Cleanup(func() { claudeCloudStartupTimeout = previous })
+	result := launchClaudeCloud(t, bin)
+	if !result.Success || result.Data["session_id"] != claudeCloudSessionFixture || result.Data["folder_trust"] != "accepted" {
+		t.Fatalf("result = %+v", result)
+	}
+	if body, err := os.ReadFile(answers); err != nil || string(body) != "\x1b[B\n" {
+		t.Fatalf("answer = %q %v", body, err)
+	}
+}
+
+func TestANSIStripperColumnMotion(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"forward gap", "\x1b[4GYes,\x1b[9GI\x1b[11Gtrust", " Yes, I trust"},
+		{"after wide-byte rune", "\u276f\x1b[3GNo", "\u276f No"},
+		{"same column", "ab\x1b[3Gcd", "abcd"},
+		{"backward redraw", "stale\x1b[Gnew", "stale\nnew"},
+		{"new line resets the column", "long line\r\n\x1b[2Gx", "long line\n\n x"},
+		{"relative motion", "ab\x1b[4C\x1b[7Gc", "ab c"},
+	} {
+		if got := string(StripANSI([]byte(tc.input))); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestClaudeCloudTerminalFailures(t *testing.T) {
 	for _, tc := range []struct{ name, body, code string }{
 		{"auth", `printf 'Not logged in \302\267 Please run /login\r\n'; exit 1`, "claude_cloud_auth_required"},
