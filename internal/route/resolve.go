@@ -193,20 +193,27 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 			if err != nil {
 				return ResolveResult{}, err
 			}
-			linkedHost, spill := linkedPlacement(ranked, req.Fanout, directives)
-			res.Fanout, res.LinkedHosts, res.SpillReason = req.Fanout, ranked, spill
-			if spill != "" {
-				scored, err := scorePoolSet(workPolicy.CloudPools, true, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
-				if err == nil && (scored.hasEligible || scored.pinnedMatch) {
-					res.Placement, res.Host = "cloud", ""
-					applyPoolScore(&res, scored, nil, false)
-					res.Reason = buildResolveReason(res)
-					return res, nil
+			res.Fanout, res.LinkedHosts = req.Fanout, ranked
+			localExcluded := thisHost != "" && directives.isExcluded(thisHost)
+			localPinned := thisHost != "" && !localExcluded && directives.isPinned(thisHost)
+			if !localPinned {
+				linkedHost, spill := linkedPlacement(ranked, req.Fanout, directives)
+				res.SpillReason = spill
+				if spill != "" {
+					scored, err := scorePoolSet(workPolicy.CloudPools, true, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
+					if err == nil && (scored.hasEligible || scored.pinnedMatch) {
+						res.Placement, res.Host = "cloud", ""
+						applyPoolScore(&res, scored, nil, false)
+						res.Reason = buildResolveReason(res)
+						return res, nil
+					}
+					res.CloudUnavailable = true
 				}
-				res.CloudUnavailable = true
-			}
-			if linkedHost != "" {
-				res.Placement, res.Host = PlacementLinkedT3, linkedHost
+				if linkedHost != "" {
+					res.Placement, res.Host = PlacementLinkedT3, linkedHost
+				} else if localExcluded {
+					return ResolveResult{}, fmt.Errorf("route resolve: no eligible placement for T3 fan-out (local host %q excluded and no linked or cloud host is available)", thisHost)
+				}
 			}
 		}
 		scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, instanceMap, true, now)

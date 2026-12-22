@@ -295,6 +295,26 @@ func TestRouteResolveT3Fanout(t *testing.T) {
 			t.Fatalf("%s: %s", step.flag, text)
 		}
 	}
+	// Host overrides also apply to thisHost: pinning thisHost beats cloud spill,
+	// and excluding thisHost refuses local fallback when no linked/cloud host is usable.
+	if code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "clear", "--all"); code != 0 {
+		t.Fatalf("override clear: %s %s", out, errOut)
+	}
+	if code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "set", "--pin", "m5-mbp", "--expires", "1h", "--reason", "test pin local"); code != 0 {
+		t.Fatalf("override pin local: %s %s", out, errOut)
+	}
+	if code, text, got := resolve("--work", "coding", "--mode", "t3", "--fanout", "8", "--linked-hosts", "studio=0.1"); code != 0 || got.Placement != "local" || got.Host != "m5-mbp" || got.SpillReason != "" {
+		t.Fatalf("pin thisHost failed: (%d) %s", code, text)
+	}
+	if code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "clear", "--all"); code != 0 {
+		t.Fatalf("override clear: %s %s", out, errOut)
+	}
+	if code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "set", "--exclude", "m5-mbp", "--expires", "1h", "--reason", "test exclude local"); code != 0 {
+		t.Fatalf("override exclude local: %s %s", out, errOut)
+	}
+	if code, text, _ := resolve("--work", "review", "--mode", "t3", "--fanout", "2"); code == 0 || !strings.Contains(text, "m5-mbp") {
+		t.Fatalf("exclude thisHost should fail closed when no linked/cloud host is available: (%d) %s", code, text)
+	}
 }
 
 func TestRouteOverrideCLILifecycleAndDelegateWorkSelector(t *testing.T) {
