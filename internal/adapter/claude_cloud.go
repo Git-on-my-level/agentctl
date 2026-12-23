@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -337,8 +338,20 @@ func claudeCloudAuthFailure(text string) bool {
 
 // ansiStripper removes terminal escape sequences across read boundaries.
 // Cursor motion and erase sequences become line breaks so separately drawn
-// lines never run together; carriage returns do too.
-type ansiStripper struct{ state byte }
+// lines never run together; carriage returns do too. Forward motion within a
+// line becomes one space: Claude Code draws the gap between words as an
+// absolute column move (`trust ESC[17G this ESC[22G folder`), not as a space.
+type ansiStripper struct {
+	state byte
+	// params holds the current CSI parameter bytes, up to maxCSIParams.
+	params []byte
+	// column is the zero-based cursor column. Every rune counts as one cell,
+	// so after wide runes it can lag the terminal, never lead it.
+	column int
+}
+
+// maxCSIParams bounds the parameter bytes kept for one CSI sequence.
+const maxCSIParams = 32
 
 const (
 	ansiText = iota
@@ -358,16 +371,22 @@ func (s *ansiStripper) feed(chunk []byte) []byte {
 				s.state = ansiEscape
 			case b == '\r' || b == '\n':
 				out = append(out, '\n')
+				s.column = 0
 			case b == '\t':
 				out = append(out, ' ')
+				s.column += 8 - s.column%8
 			case b < 0x20 || b == 0x7f:
 			default:
 				out = append(out, b)
+				if b&0xc0 != 0x80 { // Not a UTF-8 continuation byte.
+					s.column++
+				}
 			}
 		case ansiEscape:
 			switch b {
 			case '[':
 				s.state = ansiCSI
+				s.params = s.params[:0]
 			case ']', 'P', 'X', '^', '_':
 				s.state = ansiString
 			default:
@@ -376,12 +395,9 @@ func (s *ansiStripper) feed(chunk []byte) []byte {
 		case ansiCSI:
 			if b >= 0x40 && b <= 0x7e {
 				s.state = ansiText
-				switch b {
-				case 'C':
-					out = append(out, ' ')
-				case 'A', 'B', 'D', 'E', 'F', 'G', 'H', 'J', 'K', 'd', 'f':
-					out = append(out, '\n')
-				}
+				out = s.motion(out, b)
+			} else if len(s.params) < maxCSIParams {
+				s.params = append(s.params, b)
 			}
 		case ansiString:
 			switch b {
@@ -399,6 +415,46 @@ func (s *ansiStripper) feed(chunk []byte) []byte {
 		}
 	}
 	return out
+}
+
+// motion renders one completed CSI sequence as a space, a line break or
+// nothing, and tracks the cursor column.
+func (s *ansiStripper) motion(out []byte, final byte) []byte {
+	first, second, _ := strings.Cut(string(s.params), ";")
+	switch final {
+	case 'C':
+		s.column += csiCount(first)
+		return append(out, ' ')
+	case 'G':
+		target := csiCount(first) - 1
+		from := s.column
+		s.column = target
+		switch {
+		case target > from:
+			return append(out, ' ')
+		case target == from:
+			return out
+		}
+	case 'D':
+		s.column = max(0, s.column-csiCount(first))
+	case 'E', 'F':
+		s.column = 0
+	case 'H', 'f':
+		s.column = csiCount(second) - 1
+	case 'A', 'B', 'J', 'K', 'd':
+	default:
+		return out
+	}
+	return append(out, '\n')
+}
+
+// csiCount reads a CSI parameter, whose default and minimum are 1.
+func csiCount(param string) int {
+	n, err := strconv.Atoi(param)
+	if err != nil || n < 1 {
+		return 1
+	}
+	return min(n, 1<<16)
 }
 
 // StripANSI removes terminal escape sequences from one complete text.

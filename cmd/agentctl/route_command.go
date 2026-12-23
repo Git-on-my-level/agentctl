@@ -66,7 +66,7 @@ func (a *app) routeResolveCommand(renderer output.Renderer, c common, args []str
 		}
 		seen[flag] = true
 		switch flag {
-		case "--work", "--state", "--mode", "--repo", "--instances", "--host":
+		case "--work", "--state", "--mode", "--repo", "--instances", "--host", "--fanout", "--linked-hosts":
 			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
 				return output.NewError(output.CodeUsage, flag+" requires a nonempty value", false).WithDetail("flag", flag)
 			}
@@ -85,6 +85,18 @@ func (a *app) routeResolveCommand(renderer output.Renderer, c common, args []str
 				req.Instances = splitCSV(val)
 			case "--host":
 				req.Host = val
+			case "--fanout":
+				n, err := route.ParseFanout(val)
+				if err != nil {
+					return output.NewError(output.CodeUsage, err.Error(), false).WithDetail("flag", flag)
+				}
+				req.Fanout = n
+			case "--linked-hosts":
+				hosts, err := route.ParseLinkedHosts(splitCSV(val))
+				if err != nil {
+					return output.NewError(output.CodeUsage, err.Error(), false).WithDetail("flag", flag)
+				}
+				req.LinkedHosts = hosts
 			}
 		default:
 			return output.NewError(output.CodeUsage, "unknown route resolve flag", false).WithDetail("flag", flag)
@@ -122,7 +134,7 @@ func (a *app) routeResolveCommand(renderer output.Renderer, c common, args []str
 
 	result, err := route.Resolve(req, profile, usableFacts, overrides, recent, now)
 	if err != nil {
-		return output.Wrap(output.CodeUsage, "route resolve failed", false, err)
+		return output.Wrap(output.CodeUsage, "route resolve failed", false, err).WithDetail("cause", err.Error())
 	}
 
 	fields := []output.Field{
@@ -133,6 +145,12 @@ func (a *app) routeResolveCommand(renderer output.Renderer, c common, args []str
 	}
 	if result.Host != "" {
 		fields = append(fields, output.Field{Name: "host", Value: result.Host})
+	}
+	if result.SpillReason != "" {
+		fields = append(fields, output.Field{Name: "spill_reason", Value: result.SpillReason})
+	}
+	if result.CloudUnavailable {
+		fields = append(fields, output.Field{Name: "cloud_unavailable", Value: "true"})
 	}
 	if result.Pool != "" {
 		fields = append(fields, output.Field{Name: "pool", Value: result.Pool})

@@ -192,6 +192,204 @@ func TestRouteResolveCLIT3AndMulticaModes(t *testing.T) {
 	}
 }
 
+func TestRouteResolveT3Fanout(t *testing.T) {
+	now := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
+	const facts = `{"schema_version":1,"generated_at":"2026-12-22T18:00:00Z","accounts":[
+		{"id":"codex","windows":[{"name":"weekly","used_ratio":0.3,"resets_at":"2026-12-24T18:00:00Z"}]},
+		{"id":"claude-1","windows":[{"name":"weekly","used_ratio":0.99,"resets_at":"2026-12-25T18:00:00Z"}]}
+	]}`
+	configPath, _, a := setupRouteTestEnv(t, now, facts)
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := cfg.Profiles["fleet"]
+	profile.Route.ThisHost = "m5-mbp"
+	profile.Route.Hosts = map[string]string{"studio": "m1-mac-studio", "air": "m4-air"}
+	pool := profile.Capacity.Pools["implement"]
+	cloud := pool.Candidates[0]
+	cloud.Harness = "codex-cloud"
+	profile.Capacity.Pools["cloud-codex"] = config.CapacityPool{Candidates: []config.CapacityCandidate{cloud}}
+	coding := profile.RoutingPolicy.WorkTypes["coding"]
+	coding.CloudPools = []string{"cloud-codex"}
+	profile.RoutingPolicy.WorkTypes["coding"] = coding
+	cfg.Profiles["fleet"] = profile
+	if err := config.Save(configPath, cfg, true); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(args ...string) (int, string, route.ResolveResult) {
+		t.Helper()
+		code, out, errOut := runRouteCLI(t, a, configPath, append([]string{"route", "resolve"}, args...)...)
+		var env struct{ Result route.ResolveResult }
+		if code == 0 {
+			if err := json.Unmarshal([]byte(out), &env); err != nil {
+				t.Fatalf("decode: %v %s", err, out)
+			}
+		}
+		return code, out + errOut, env.Result
+	}
+	for _, tc := range []struct {
+		name, work, fanout, linked string
+		placement, host, spill     string
+		cloudUnavailable           bool
+	}{
+		{"no flags keeps this host", "coding", "", "", "local", "m5-mbp", "", false},
+		{"least loaded linked host", "coding", "3", "studio=0.8,air=0.2", "linked_t3", "m4-air", "", false},
+		{"declared order without loads", "coding", "", "studio,air", "linked_t3", "m1-mac-studio", "", false},
+		{"measured idle before unknown", "coding", "", "studio,air=0.9", "linked_t3", "m4-air", "", false},
+		{"unknown before busy", "coding", "", "studio=1,air", "linked_t3", "m4-air", "", false},
+		{"busy hosts spill", "coding", "1", "studio=1.0,air=2.5", "cloud", "", "linked_hosts_busy", false},
+		{"wide fanout spills", "coding", "4", "studio=0.1", "cloud", "", "fanout_threshold", false},
+		{"this host is never a linked host", "coding", "2", "m5-mbp=0.1", "cloud", "", "no_linked_hosts", false},
+		{"no cloud pool keeps the least busy linked host", "review", "6", "studio=3,air=2", "linked_t3", "m4-air", "fanout_threshold", true},
+		{"this host last", "review", "2", "", "local", "m5-mbp", "no_linked_hosts", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"--work", tc.work, "--mode", "t3"}
+			if tc.fanout != "" {
+				args = append(args, "--fanout", tc.fanout)
+			}
+			if tc.linked != "" {
+				args = append(args, "--linked-hosts", tc.linked)
+			}
+			code, text, got := resolve(args...)
+			if code != 0 || got.Placement != tc.placement || got.Host != tc.host || got.SpillReason != tc.spill || got.CloudUnavailable != tc.cloudUnavailable {
+				t.Fatalf("(%d) %s", code, text)
+			}
+			if wantInstance := tc.placement != "cloud"; (got.T3ProviderInstanceID != "") != wantInstance {
+				t.Fatalf("instance = %q", got.T3ProviderInstanceID)
+			}
+			if tc.fanout == "" && tc.linked == "" && (strings.Contains(text, "fanout") || strings.Contains(text, "linked_hosts") || strings.Contains(text, "spill")) {
+				t.Fatalf("default output changed: %s", text)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"--mode", "t3", "--fanout", "0"},
+		{"--mode", "t3", "--fanout", "many"},
+		{"--mode", "t3", "--linked-hosts", "typo-host"},
+		{"--mode", "t3", "--linked-hosts", "studio=-1"},
+		{"--mode", "t3", "--linked-hosts", "studio=NaN"},
+		{"--mode", "t3", "--linked-hosts", "=0.5"},
+		{"--mode", "cli", "--fanout", "2"},
+		{"--mode", "t3", "--state", "macos_xcode", "--fanout", "2"},
+		{"--mode", "t3", "--host", "studio", "--fanout", "2"},
+	} {
+		if code, text, _ := resolve(append([]string{"--work", "coding"}, args...)...); code == 0 {
+			t.Errorf("accepted %v: %s", args, text)
+		}
+	}
+	if _, text, _ := resolve("--work", "coding", "--mode", "t3", "--linked-hosts", "typo-host"); !strings.Contains(text, "typo-host") {
+		t.Errorf("unknown host is not named: %s", text)
+	}
+	// Host overrides apply: exclude removes a host, pin beats a wide fan-out.
+	for _, step := range []struct{ flag, target, fanout, host string }{
+		{"--exclude", "m4-air", "2", "m1-mac-studio"},
+		{"--pin", "m1-mac-studio", "8", "m1-mac-studio"},
+	} {
+		if code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "set", step.flag, step.target, "--expires", "1h", "--reason", "test"); code != 0 {
+			t.Fatalf("override: %s %s", out, errOut)
+		}
+		code, text, got := resolve("--work", "coding", "--mode", "t3", "--fanout", step.fanout, "--linked-hosts", "studio=0.9,air=0.1")
+		if code != 0 || got.Placement != "linked_t3" || got.Host != step.host {
+			t.Fatalf("%s: %s", step.flag, text)
+		}
+	}
+	// Host overrides also apply to thisHost: pinning thisHost beats cloud spill,
+	// and excluding thisHost refuses local fallback when no linked/cloud host is usable.
+	if code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "clear", "--all"); code != 0 {
+		t.Fatalf("override clear: %s %s", out, errOut)
+	}
+	if code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "set", "--pin", "m5-mbp", "--expires", "1h", "--reason", "test pin local"); code != 0 {
+		t.Fatalf("override pin local: %s %s", out, errOut)
+	}
+	if code, text, got := resolve("--work", "coding", "--mode", "t3", "--fanout", "8", "--linked-hosts", "studio=0.1"); code != 0 || got.Placement != "local" || got.Host != "m5-mbp" || got.SpillReason != "" {
+		t.Fatalf("pin thisHost failed: (%d) %s", code, text)
+	}
+	if code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "clear", "--all"); code != 0 {
+		t.Fatalf("override clear: %s %s", out, errOut)
+	}
+	if code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "set", "--exclude", "m5-mbp", "--expires", "1h", "--reason", "test exclude local"); code != 0 {
+		t.Fatalf("override exclude local: %s %s", out, errOut)
+	}
+	if code, text, _ := resolve("--work", "review", "--mode", "t3", "--fanout", "2"); code == 0 || !strings.Contains(text, "m5-mbp") {
+		t.Fatalf("exclude thisHost should fail closed when no linked/cloud host is available: (%d) %s", code, text)
+	}
+
+	override := func(args ...string) {
+		t.Helper()
+		if code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "clear", "--all"); code != 0 {
+			t.Fatalf("override clear: %s %s", out, errOut)
+		}
+		for i := 0; i+1 < len(args); i += 2 {
+			if code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "set", args[i], args[i+1], "--expires", "1h", "--reason", "test"); code != 0 {
+				t.Fatalf("override %v: %s %s", args, out, errOut)
+			}
+		}
+	}
+	save := func() {
+		t.Helper()
+		cfg.Profiles["fleet"] = profile
+		if err := config.Save(configPath, cfg, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A linked pin comes before a local pin.
+	override("--pin", "m5-mbp", "--pin", "m1-mac-studio")
+	if code, text, got := resolve("--work", "coding", "--mode", "t3", "--fanout", "8", "--linked-hosts", "studio=0.1"); code != 0 || got.Placement != "linked_t3" || got.Host != "m1-mac-studio" {
+		t.Fatalf("both hosts pinned: (%d) %s", code, text)
+	}
+	// An account pin does not borrow another work type's cloud pool.
+	override("--pin", "codex")
+	if code, text, got := resolve("--work", "review", "--mode", "t3", "--fanout", "4", "--linked-hosts", "studio=0.1"); code != 0 || got.Placement != "linked_t3" || !got.CloudUnavailable {
+		t.Fatalf("spill without cloud pools: (%d) %s", code, text)
+	}
+	// Cloud-only work goes to cloud past an idle linked host, but not past a host pin.
+	override()
+	profile.RoutingPolicy.WorkTypes["cloud_only"] = config.WorkTypePolicy{CloudPools: []string{"cloud-codex"}}
+	save()
+	if code, text, got := resolve("--work", "cloud_only", "--mode", "t3", "--fanout", "2", "--linked-hosts", "studio=0.2"); code != 0 || got.Placement != "cloud" || got.Host != "" || got.SpillReason != "no_t3_candidates" {
+		t.Fatalf("cloud-only work: (%d) %s", code, text)
+	}
+	override("--pin", "m1-mac-studio")
+	if code, text, _ := resolve("--work", "cloud_only", "--mode", "t3", "--fanout", "2", "--linked-hosts", "studio=0.2"); code == 0 {
+		t.Fatalf("cloud-only work ignored a host pin: %s", text)
+	}
+	// Linked hosts must have the capabilities the state requires.
+	override()
+	codeOnly := profile.RoutingPolicy.StatePools["code_only"]
+	codeOnly.Requires = []string{"linux"}
+	profile.RoutingPolicy.StatePools["code_only"] = codeOnly
+	save()
+	if code, text, got := resolve("--work", "coding", "--mode", "t3", "--linked-hosts", "studio=0.1,multica-worker-1=0.4"); code != 0 || got.Placement != "linked_t3" || got.Host != "multica-worker-1" {
+		t.Fatalf("required capabilities: (%d) %s", code, text)
+	}
+	// So must this host: neither a pin nor the last fallback may place work on it.
+	profile.RoutingPolicy.HostCapabilities["m5-mbp"] = []string{"macos"}
+	save()
+	if code, text, _ := resolve("--work", "review", "--mode", "t3", "--linked-hosts", "studio=0.1"); code == 0 || !strings.Contains(text, "lacks required capabilities") {
+		t.Fatalf("fallback to an incapable local host: (%d) %s", code, text)
+	}
+	override("--pin", "m5-mbp")
+	if code, text, got := resolve("--work", "coding", "--mode", "t3", "--linked-hosts", "multica-worker-1=0.4"); code != 0 || got.Placement != "linked_t3" || got.Host != "multica-worker-1" {
+		t.Fatalf("pin of an incapable local host: (%d) %s", code, text)
+	}
+	delete(profile.RoutingPolicy.HostCapabilities, "m5-mbp")
+	codeOnly.Requires = nil
+	profile.RoutingPolicy.StatePools["code_only"] = codeOnly
+	// Without route.this_host, overrides apply to the "local" host.
+	profile.Route.ThisHost = ""
+	save()
+	override("--pin", "local")
+	if code, text, got := resolve("--work", "coding", "--mode", "t3", "--fanout", "4"); code != 0 || got.Placement != "local" || got.Host != "local" || got.SpillReason != "" {
+		t.Fatalf("pin local without this_host: (%d) %s", code, text)
+	}
+	override("--exclude", "local")
+	if code, text, _ := resolve("--work", "review", "--mode", "t3", "--fanout", "2"); code == 0 || !strings.Contains(text, `local host`) {
+		t.Fatalf("exclude local without this_host: (%d) %s", code, text)
+	}
+}
+
 func TestRouteOverrideCLILifecycleAndDelegateWorkSelector(t *testing.T) {
 	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
 	factsJSON := `{
