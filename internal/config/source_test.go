@@ -365,7 +365,9 @@ func TestSourceUpdateRejectsNonFastForwardAndPreservesAppliedState(t *testing.T)
 	}
 	runGitTest(t, author, "add", defaultSourceBundle)
 	runGitTest(t, author, "commit", "--quiet", "-m", "replacement history")
-	runGitTest(t, author, "push", "--quiet", "--force", "origin", "HEAD:main")
+	// Rewrite main inside the fixture remote: the fleet's Git wrapper refuses force-pushes to main.
+	runGitTest(t, author, "push", "--quiet", "origin", "HEAD:refs/heads/replacement")
+	runGitTest(t, remote, "update-ref", "refs/heads/main", "refs/heads/replacement")
 	if _, err := UpdateSource(ctx, configPath, time.Now()); !errors.Is(err, ErrConflict) {
 		t.Fatalf("non-fast-forward error=%v, want conflict", err)
 	}
