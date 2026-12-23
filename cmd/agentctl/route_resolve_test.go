@@ -364,6 +364,17 @@ func TestRouteResolveT3Fanout(t *testing.T) {
 	if code, text, got := resolve("--work", "coding", "--mode", "t3", "--linked-hosts", "studio=0.1,multica-worker-1=0.4"); code != 0 || got.Placement != "linked_t3" || got.Host != "multica-worker-1" {
 		t.Fatalf("required capabilities: (%d) %s", code, text)
 	}
+	// So must this host: neither a pin nor the last fallback may place work on it.
+	profile.RoutingPolicy.HostCapabilities["m5-mbp"] = []string{"macos"}
+	save()
+	if code, text, _ := resolve("--work", "review", "--mode", "t3", "--linked-hosts", "studio=0.1"); code == 0 || !strings.Contains(text, "lacks required capabilities") {
+		t.Fatalf("fallback to an incapable local host: (%d) %s", code, text)
+	}
+	override("--pin", "m5-mbp")
+	if code, text, got := resolve("--work", "coding", "--mode", "t3", "--linked-hosts", "multica-worker-1=0.4"); code != 0 || got.Placement != "linked_t3" || got.Host != "multica-worker-1" {
+		t.Fatalf("pin of an incapable local host: (%d) %s", code, text)
+	}
+	delete(profile.RoutingPolicy.HostCapabilities, "m5-mbp")
 	codeOnly.Requires = nil
 	profile.RoutingPolicy.StatePools["code_only"] = codeOnly
 	// Without route.this_host, overrides apply to the "local" host.

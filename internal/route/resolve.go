@@ -213,9 +213,16 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 			// Overrides apply to the effective local host, including the
 			// "local" name used when route.this_host is unset. A linked pin
 			// comes before a local one: this host is last.
-			localExcluded := directives.isExcluded(host)
+			// As in the CLI local tier, only a host with configured
+			// capabilities can fail the state's requirements.
+			localBlocked := ""
+			if directives.isExcluded(host) {
+				localBlocked = "is excluded"
+			} else if caps, ok := capabilitiesOf(host, profile); ok && !hostSatisfies(caps, "", statePolicy.Requires) {
+				localBlocked = fmt.Sprintf("lacks required capabilities %v", statePolicy.Requires)
+			}
 			linkedPinned := hasPinnedLinkedHost(ranked, directives)
-			localPinned := !linkedPinned && !localExcluded && directives.isPinned(host)
+			localPinned := !linkedPinned && localBlocked == "" && directives.isPinned(host)
 			hostPinned = linkedPinned || localPinned
 			if !localPinned {
 				linkedHost, spill := linkedPlacement(ranked, req.Fanout, directives)
@@ -224,8 +231,8 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 				}
 				if linkedHost != "" {
 					res.Placement, res.Host = PlacementLinkedT3, linkedHost
-				} else if localExcluded {
-					return ResolveResult{}, fmt.Errorf("route resolve: no eligible placement for T3 fan-out (local host %q excluded and no linked or cloud host is available)", host)
+				} else if localBlocked != "" {
+					return ResolveResult{}, fmt.Errorf("route resolve: no eligible placement for T3 fan-out (local host %q %s and no linked or cloud host is available)", host, localBlocked)
 				}
 			}
 		}

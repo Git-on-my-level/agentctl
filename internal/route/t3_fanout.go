@@ -94,8 +94,9 @@ func rankLinkedHosts(linked []LinkedHost, thisHost string, requires []string, pr
 		}
 		seen[strings.ToLower(host)] = true
 		entry.Host = host
+		caps, _ := capabilitiesOf(host, profile)
 		switch {
-		case directives.isExcluded(host), !hostSatisfies(capabilitiesOf(host, profile), "", requires):
+		case directives.isExcluded(host), !hostSatisfies(caps, "", requires):
 			entry.Status = LinkedHostExcluded
 		case entry.LoadPerCPU == nil:
 			entry.Status = LinkedHostUnknown
@@ -118,16 +119,17 @@ func rankLinkedHosts(linked []LinkedHost, thisHost string, requires []string, pr
 	return out, nil
 }
 
-// capabilitiesOf returns the configured capabilities of a canonical host ID.
-func capabilitiesOf(host string, profile config.Profile) []string {
+// capabilitiesOf returns the configured capabilities of a host ID, and
+// whether the host has an entry.
+func capabilitiesOf(host string, profile config.Profile) ([]string, bool) {
 	if profile.RoutingPolicy != nil {
 		for id, caps := range profile.RoutingPolicy.HostCapabilities {
 			if strings.EqualFold(id, host) {
-				return caps
+				return caps, true
 			}
 		}
 	}
-	return nil
+	return nil, false
 }
 
 // hasPinnedLinkedHost reports whether a usable linked host is pinned.
