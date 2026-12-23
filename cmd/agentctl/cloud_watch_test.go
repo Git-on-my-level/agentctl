@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -67,7 +69,7 @@ func TestRemoteWatchRejectsLateInspection(t *testing.T) {
 		if err := w.watchRemote(t.Context(), opts, &result); err != nil {
 			t.Fatal(err)
 		}
-		if time.Since(start) != time.Second || result.WatchState != watchStallTimeout || result.StallReason != "no_first_push" || len(result.Events) != 0 || result.Correlation != "" {
+		if time.Since(start) != time.Second || result.WatchState != watchStallTimeout || result.StallReason != "no_first_push" || result.RemoteErrors != 1 || len(result.Events) != 0 || result.Correlation != "" {
 			t.Fatalf("accepted late inspection: %+v", result)
 		}
 	})
@@ -100,5 +102,29 @@ func TestRemoteWatchRefusesAMovedTip(t *testing.T) {
 	}}
 	if commit, ok := w.commit(t.Context(), "refs/heads/claude/fix", "listed"); ok {
 		t.Fatalf("moved tip attributed to the listed SHA: %+v", commit)
+	}
+}
+
+// Only commit messages are fetched: BasedHardware/omi's files are over a
+// gigabyte, so a full fetch timed out and a finished session looked stalled.
+func TestInspectRemoteCommitFetchesNoFiles(t *testing.T) {
+	origin, checkout := t.TempDir(), t.TempDir()
+	fixtureGit(t, origin, "init", "--quiet", "-b", "claude/fix")
+	fixtureGit(t, origin, "config", "uploadpack.allowFilter", "true")
+	if err := os.WriteFile(filepath.Join(origin, "big"), []byte("contents"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, origin, "add", "big")
+	fixtureGit(t, origin, "commit", "--quiet", "-m", "Fix", "-m", "Agentctl-Run: abc12345\nAgentctl-Status: done")
+	sha, blob := fixtureGit(t, origin, "rev-parse", "HEAD"), fixtureGit(t, origin, "rev-parse", "HEAD:big")
+	fixtureGit(t, checkout, "init", "--quiet")
+	fixtureGit(t, checkout, "remote", "add", "origin", "file://"+origin)
+	// Without the file's object, any fetch that asks for files fails.
+	if err := os.Remove(filepath.Join(origin, ".git", "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	commit, err := inspectRemoteCommit(t.Context(), checkout, "refs/heads/claude/fix", sha)
+	if err != nil || commit.SHA != sha || commit.Status != "done" || !commit.Runs["abc12345"] {
+		t.Fatalf("commit %+v, err %v", commit, err)
 	}
 }

@@ -193,10 +193,12 @@ func inspectRemoteCommit(ctx context.Context, cwd, ref, sha string) (remoteCommi
 	// Fetch from the checkout's directory so a relative origin path resolves
 	// as it does for the checkout; --git-dir keeps every write in scratch,
 	// and fetching by remote name keeps any URL credentials out of argv.
+	// Only commit messages are read, so skip trees and files: on a large
+	// repository they are over a gigabyte and outlast watchGitTimeout.
 	fetched := false
 	depth := fmt.Sprintf("--depth=%d", watchHistoryDepth)
 	for _, want := range []string{sha, ref} {
-		if _, err := runWatchGit(ctx, cwd, 64<<10, "--git-dir", scratch, "fetch", "--quiet", "--no-tags", depth, "origin", want); err == nil {
+		if _, err := runWatchGit(ctx, cwd, 64<<10, "--git-dir", scratch, "fetch", "--quiet", "--no-tags", depth, "--filter=tree:0", "origin", want); err == nil {
 			fetched = true
 			break
 		}
@@ -383,6 +385,7 @@ type remoteWatcher struct {
 	matchedSHA  string
 	initialSHA  string
 	polled      bool
+	unread      int // pushed tips this poll could not read
 }
 
 // poll lists the origin once and returns the event this poll produced, if
@@ -477,6 +480,7 @@ func (w *remoteWatcher) commit(ctx context.Context, ref, sha string) (remoteComm
 	// not this SHA: its trailers would be reported under the listed commit.
 	// The next poll lists the new tip and reads it under its own SHA.
 	if err != nil || commit.SHA != sha {
+		w.unread++
 		return remoteCommit{}, false
 	}
 	if len(w.commits) > 4*maxWatchRefs {
@@ -515,6 +519,8 @@ func (w *remoteWatcher) watchRemote(ctx context.Context, opts remoteWatchOptions
 		event, err := w.poll(pollCtx)
 		cancel()
 		result.Polls++
+		result.RemoteErrors += w.unread
+		w.unread = 0
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
