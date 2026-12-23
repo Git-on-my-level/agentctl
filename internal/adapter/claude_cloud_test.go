@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -105,6 +106,59 @@ sleep 30`)
 	}
 	if body, err := os.ReadFile(answers); err != nil || string(body) != "\x1b[B\n" {
 		t.Fatalf("answer = %q %v", body, err)
+	}
+}
+
+// trustDialogTerminal fakes Claude Code's trust dialog: Enter confirms only
+// when Down arrived earlier as its own write. A burst leaves it hanging.
+type trustDialogTerminal struct {
+	*io.PipeReader
+	output  *io.PipeWriter
+	onWrite func()
+	writes  []string
+	at      []time.Time
+}
+
+func (f *trustDialogTerminal) Write(p []byte) (int, error) {
+	f.writes, f.at = append(f.writes, string(p)), append(f.at, time.Now())
+	if f.onWrite != nil {
+		f.onWrite()
+	}
+	if len(f.writes) == 2 && f.writes[0] == "\x1b[B" && f.writes[1] == "\r" {
+		go io.WriteString(f.output, "Created cloud session: x\r\nView: https://claude.ai/code/"+claudeCloudSessionFixture+"\r\n")
+	}
+	return len(p), nil
+}
+
+func TestClaudeCloudFolderTrustKeysAreSplit(t *testing.T) {
+	settle, key := claudeCloudTrustSettleDelay, claudeCloudTrustKeyDelay
+	claudeCloudTrustSettleDelay, claudeCloudTrustKeyDelay = 10*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { claudeCloudTrustSettleDelay, claudeCloudTrustKeyDelay = settle, key })
+	drive := func(cancelAfterDown bool) (parsedObservation, *trustDialogTerminal, time.Time) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		terminal := &trustDialogTerminal{PipeReader: reader, output: writer}
+		if cancelAfterDown {
+			claudeCloudTrustKeyDelay = time.Minute
+			terminal.onWrite = cancel
+		}
+		started := time.Now()
+		go io.WriteString(writer, "Yes, I trust this folder\r\n")
+		return driveClaudeCloudTerminal(ctx, terminal, []string{"claude", "--cloud", "x"}), terminal, started
+	}
+	got, terminal, started := drive(false)
+	if !got.Success || got.Data["folder_trust"] != "accepted" || !reflect.DeepEqual(terminal.writes, []string{"\x1b[B", "\r"}) {
+		t.Fatalf("result = %+v, writes = %q", got, terminal.writes)
+	}
+	if terminal.at[0].Sub(started) < claudeCloudTrustSettleDelay || terminal.at[1].Sub(terminal.at[0]) < claudeCloudTrustKeyDelay {
+		t.Fatalf("keys were not delayed: started %v, writes %v", started, terminal.at)
+	}
+	// Cancelling between the keys never sends Enter.
+	got, terminal, _ = drive(true)
+	if got.State != StateCancelled || got.Data["folder_trust"] != nil || len(terminal.writes) != 1 {
+		t.Fatalf("cancelled result = %+v, writes = %q", got, terminal.writes)
 	}
 }
 
