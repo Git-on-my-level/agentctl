@@ -46,8 +46,17 @@ const (
 var claudeCloudStartupTimeout = 90 * time.Second
 
 // claudeCloudTrustKeys answers the folder-trust prompt once: Down selects
-// "Yes, I trust this folder" and Enter confirms it.
-const claudeCloudTrustKeys = "\x1b[B\r"
+// "Yes, I trust this folder" and Enter confirms it. Each key is its own write:
+// Claude Code 2.1.345 ignores the answer when both arrive in one burst.
+var claudeCloudTrustKeys = [...]string{"\x1b[B", "\r"}
+
+// The prompt gets claudeCloudTrustSettleDelay to finish drawing before the
+// first key, and claudeCloudTrustKeyDelay to apply each key before the next.
+// Tests shorten them.
+var (
+	claudeCloudTrustSettleDelay = 300 * time.Millisecond
+	claudeCloudTrustKeyDelay    = 300 * time.Millisecond
+)
 
 var (
 	claudeCloudBanner     = regexp.MustCompile(`(?im)^[ \t]*Created cloud session:`)
@@ -222,6 +231,10 @@ func driveClaudeCloudTerminal(ctx context.Context, terminal io.ReadWriter, argv 
 	var stripper ansiStripper
 	var window []byte
 	trusted := false
+	// trustKey fires when the next folder-trust key is due. It shares this
+	// loop so output keeps draining, and any return drops the unsent keys.
+	var trustKey <-chan time.Time
+	trustKeysSent := 0
 	for {
 		select {
 		case chunk, ok := <-chunks:
@@ -237,13 +250,20 @@ func driveClaudeCloudTerminal(ctx context.Context, terminal io.ReadWriter, argv 
 			}
 			if !trusted && (bytes.Contains(lower, []byte("trust this folder")) || bytes.Contains(lower, []byte("yes, i trust"))) {
 				trusted = true
-				data["folder_trust"] = "accepted"
-				if _, err := io.WriteString(terminal, claudeCloudTrustKeys); err != nil {
-					return fail("cloud_receipt_missing", "claude-cloud launcher closed its terminal at the folder-trust prompt")
-				}
+				trustKey = time.After(claudeCloudTrustSettleDelay)
 			}
 			if !ok {
 				return classifyClaudeCloudFailure(window, fail, "cloud_receipt_missing", "claude-cloud launcher exited without printing a cloud session")
+			}
+		case <-trustKey:
+			trustKey = nil
+			if _, err := io.WriteString(terminal, claudeCloudTrustKeys[trustKeysSent]); err != nil {
+				return fail("cloud_receipt_missing", "claude-cloud launcher closed its terminal at the folder-trust prompt")
+			}
+			if trustKeysSent++; trustKeysSent < len(claudeCloudTrustKeys) {
+				trustKey = time.After(claudeCloudTrustKeyDelay)
+			} else {
+				data["folder_trust"] = "accepted"
 			}
 		case <-timer.C:
 			return classifyClaudeCloudFailure(window, fail, "claude_cloud_pty_timeout", fmt.Sprintf("claude-cloud launcher printed no cloud session within %s", claudeCloudStartupTimeout))

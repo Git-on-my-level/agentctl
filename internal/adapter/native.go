@@ -1561,7 +1561,7 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 	var rolloutCheckpoint codexRolloutCheckpoint
 	if a.config.Parser != nil && a.config.Parser.Name() == "codex-json" && !codexEphemeral && req.ExecutionContext != nil && req.ExecutionContext.Delegated {
 		codexRolloutRequired = true
-		codexHome, err = effectiveCodexHome(cmd.Env, cmd.Dir)
+		codexHome, err = effectiveCodexHome(argv[0], cmd.Env, cmd.Dir)
 		if err != nil {
 			release()
 			return LaunchResult{}, dependencyError("cannot resolve effective Codex home", err)
