@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/Git-on-my-level/agentctl/internal/cloudauth"
 )
 
 const (
@@ -42,15 +44,22 @@ type codexRolloutCall struct {
 
 // effectiveCodexHome resolves only the home selected for this child. In
 // particular, rollout lookup never falls back to another user's or session's
-// Codex directory.
-func effectiveCodexHome(env []string, childDir string) (string, error) {
+// Codex directory. An account launcher (codex-<acct>) exports
+// CODEX_HOME=$HOME/.codex-<acct> itself, so env does not show it.
+func effectiveCodexHome(launcher string, env []string, childDir string) (string, error) {
 	home := envValue(env, "CODEX_HOME")
 	if home == "" {
-		userHome, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
+		userHome := envValue(env, "HOME")
+		if userHome == "" {
+			var err error
+			if userHome, err = os.UserHomeDir(); err != nil {
+				return "", err
+			}
 		}
 		home = filepath.Join(userHome, ".codex")
+		if account := cloudauth.Account(cloudauth.CodexCloud, launcher); account != "" {
+			home += "-" + account
+		}
 	}
 	if filepath.IsAbs(home) {
 		return filepath.Clean(home), nil

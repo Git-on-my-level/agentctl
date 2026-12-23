@@ -404,6 +404,51 @@ printf '%s\n' "{\"type\":\"turn.completed\",\"thread_id\":\"$thread_id\"}"`)
 	}
 }
 
+// An account launcher exports CODEX_HOME itself. Its rollout is found in that
+// account's home, and one in any other home never counts as evidence.
+func TestCodexAccountLauncherRolloutHome(t *testing.T) {
+	threadID := "550e8400-e29b-41d4-a716-446655440025"
+	for _, tc := range []struct {
+		name, launcher, exports, writes string
+		success                         bool
+	}{
+		{"account", "codex-2", ".codex-2", ".codex-2", true},
+		{"named account", "codex-work", ".codex-work", ".codex-work", true},
+		{"default", "codex", ".codex", ".codex", true},
+		{"account missing", "codex-2", ".codex-2", "", false},
+		{"account in default home", "codex-2", ".codex-2", ".codex", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(t.TempDir(), tc.launcher)
+			script := `#!/bin/sh
+export CODEX_HOME="$HOME/` + tc.exports + `"
+if [ -n '` + tc.writes + `' ]; then
+  dir="$HOME/` + tc.writes + `/sessions/2026/11/25"
+  mkdir -p "$dir"
+  printf '%s\n' '{"type":"session_meta","payload":{"id":"` + threadID + `"}}' '{"type":"response_item","payload":{"type":"message","role":"assistant","content":[]}}' > "$dir/rollout-2026-11-25T00-00-00-00000000-` + threadID + `.jsonl"
+fi
+printf '%s\n' '{"type":"thread.started","thread_id":"` + threadID + `"}' '{"type":"item.completed","thread_id":"` + threadID + `","item":{"type":"agent_message","text":"account answer"}}' '{"type":"turn.completed","thread_id":"` + threadID + `"}'
+`
+			if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			launched, err := NewCodex().Launch(context.Background(), LaunchRequest{
+				Argv: []string{path, "exec", "--json", "-"}, Stdin: []byte("task\n"),
+				PromptDelivery: PromptDeliveryStdin, DiscoveryWindow: 10 * time.Second,
+				Env:              []string{"HOME=" + home},
+				ExecutionContext: &ExecutionContext{ExecutionID: "delegated-test", Adapter: "codex", Authority: "native", Delegated: true},
+			})
+			if err != nil || launched.Result == nil {
+				t.Fatalf("launch = %#v %v", launched, err)
+			}
+			if launched.Result.Success != tc.success || (!tc.success && launched.Result.Data["diagnostic_code"] != codexRolloutFailure) {
+				t.Fatalf("result = %#v", launched.Result)
+			}
+		})
+	}
+}
+
 func TestCodexNonDelegatedCompletionDoesNotRequireRollout(t *testing.T) {
 	threadID := "550e8400-e29b-41d4-a716-446655440024"
 	path := fixtureExecutable(t, `printf '%s\n' '{"type":"thread.started","thread_id":"`+threadID+`"}'
