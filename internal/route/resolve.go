@@ -188,36 +188,54 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 		res := baseResult
 		res.Placement = "local"
 		res.Host = host
+		// spillToCloud places the whole fan-out on this work type's cloud pools.
+		spillToCloud := func(reason string) bool {
+			res.SpillReason = reason
+			if len(workPolicy.CloudPools) > 0 {
+				scored, err := scorePoolSet(workPolicy.CloudPools, true, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
+				if err == nil && (scored.hasEligible || scored.pinnedMatch) {
+					res.Placement, res.Host = "cloud", ""
+					applyPoolScore(&res, scored, nil, false)
+					res.Reason = buildResolveReason(res)
+					return true
+				}
+			}
+			res.CloudUnavailable = true
+			return false
+		}
+		hostPinned := false
 		if useFanout {
-			ranked, err := rankLinkedHosts(req.LinkedHosts, thisHost, profile, directives)
+			ranked, err := rankLinkedHosts(req.LinkedHosts, thisHost, statePolicy.Requires, profile, directives)
 			if err != nil {
 				return ResolveResult{}, err
 			}
 			res.Fanout, res.LinkedHosts = req.Fanout, ranked
-			localExcluded := thisHost != "" && directives.isExcluded(thisHost)
-			localPinned := thisHost != "" && !localExcluded && directives.isPinned(thisHost)
+			// Overrides apply to the effective local host, including the
+			// "local" name used when route.this_host is unset. A linked pin
+			// comes before a local one: this host is last.
+			localExcluded := directives.isExcluded(host)
+			linkedPinned := hasPinnedLinkedHost(ranked, directives)
+			localPinned := !linkedPinned && !localExcluded && directives.isPinned(host)
+			hostPinned = linkedPinned || localPinned
 			if !localPinned {
 				linkedHost, spill := linkedPlacement(ranked, req.Fanout, directives)
-				res.SpillReason = spill
-				if spill != "" {
-					scored, err := scorePoolSet(workPolicy.CloudPools, true, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
-					if err == nil && (scored.hasEligible || scored.pinnedMatch) {
-						res.Placement, res.Host = "cloud", ""
-						applyPoolScore(&res, scored, nil, false)
-						res.Reason = buildResolveReason(res)
-						return res, nil
-					}
-					res.CloudUnavailable = true
+				if spill != "" && spillToCloud(spill) {
+					return res, nil
 				}
 				if linkedHost != "" {
 					res.Placement, res.Host = PlacementLinkedT3, linkedHost
 				} else if localExcluded {
-					return ResolveResult{}, fmt.Errorf("route resolve: no eligible placement for T3 fan-out (local host %q excluded and no linked or cloud host is available)", thisHost)
+					return ResolveResult{}, fmt.Errorf("route resolve: no eligible placement for T3 fan-out (local host %q excluded and no linked or cloud host is available)", host)
 				}
 			}
 		}
 		scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, instanceMap, true, now)
 		if err != nil {
+			// Work with no T3 candidate, such as a cloud-only work type, can
+			// still fan out to cloud unless a host pin forbids it.
+			if useFanout && !hostPinned && res.SpillReason == "" && spillToCloud(spillNoT3Candidates) {
+				return res, nil
+			}
 			return ResolveResult{}, err
 		}
 		if scored.choice.Reason == capacity.ReasonAllExplicitOnly {

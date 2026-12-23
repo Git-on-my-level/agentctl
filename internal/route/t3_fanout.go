@@ -26,12 +26,13 @@ const (
 
 	LinkedHostIdle     = "idle"
 	LinkedHostBusy     = "busy"
-	LinkedHostUnknown  = "unknown" // No load was reported. Usable, after idle hosts.
-	LinkedHostExcluded = "excluded"
+	LinkedHostUnknown  = "unknown"  // No load was reported. Usable, after idle hosts.
+	LinkedHostExcluded = "excluded" // By an override, or by a missing required capability.
 
-	spillFanout        = "fanout_threshold"
-	spillBusy          = "linked_hosts_busy"
-	spillNoLinkedHosts = "no_linked_hosts"
+	spillFanout         = "fanout_threshold"
+	spillBusy           = "linked_hosts_busy"
+	spillNoLinkedHosts  = "no_linked_hosts"
+	spillNoT3Candidates = "no_t3_candidates"
 )
 
 // LinkedHost is one linked T3 host the caller offers for a fan-out. The caller
@@ -77,8 +78,9 @@ func ParseLinkedHosts(entries []string) ([]LinkedHost, error) {
 
 // rankLinkedHosts resolves aliases, drops this host and repeats, and orders
 // hosts for placement: idle by load, then unknown, then busy by load, then
-// excluded. Ties keep the caller's order.
-func rankLinkedHosts(linked []LinkedHost, thisHost string, profile config.Profile, directives overrideDirectives) ([]LinkedHost, error) {
+// excluded. A host without the state's required capabilities is excluded.
+// Ties keep the caller's order.
+func rankLinkedHosts(linked []LinkedHost, thisHost string, requires []string, profile config.Profile, directives overrideDirectives) ([]LinkedHost, error) {
 	rank := map[string]int{LinkedHostIdle: 0, LinkedHostUnknown: 1, LinkedHostBusy: 2, LinkedHostExcluded: 3}
 	seen := map[string]bool{strings.ToLower(thisHost): true}
 	out := make([]LinkedHost, 0, len(linked))
@@ -93,7 +95,7 @@ func rankLinkedHosts(linked []LinkedHost, thisHost string, profile config.Profil
 		seen[strings.ToLower(host)] = true
 		entry.Host = host
 		switch {
-		case directives.isExcluded(host):
+		case directives.isExcluded(host), !hostSatisfies(capabilitiesOf(host, profile), "", requires):
 			entry.Status = LinkedHostExcluded
 		case entry.LoadPerCPU == nil:
 			entry.Status = LinkedHostUnknown
@@ -114,6 +116,28 @@ func rankLinkedHosts(linked []LinkedHost, thisHost string, profile config.Profil
 		return *out[i].LoadPerCPU < *out[j].LoadPerCPU
 	})
 	return out, nil
+}
+
+// capabilitiesOf returns the configured capabilities of a canonical host ID.
+func capabilitiesOf(host string, profile config.Profile) []string {
+	if profile.RoutingPolicy != nil {
+		for id, caps := range profile.RoutingPolicy.HostCapabilities {
+			if strings.EqualFold(id, host) {
+				return caps
+			}
+		}
+	}
+	return nil
+}
+
+// hasPinnedLinkedHost reports whether a usable linked host is pinned.
+func hasPinnedLinkedHost(ranked []LinkedHost, directives overrideDirectives) bool {
+	for _, linked := range ranked {
+		if linked.Status != LinkedHostExcluded && directives.isPinned(linked.Host) {
+			return true
+		}
+	}
+	return false
 }
 
 // knownHost returns the canonical host ID for a configured host or alias.

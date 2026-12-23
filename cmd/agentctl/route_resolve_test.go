@@ -315,6 +315,68 @@ func TestRouteResolveT3Fanout(t *testing.T) {
 	if code, text, _ := resolve("--work", "review", "--mode", "t3", "--fanout", "2"); code == 0 || !strings.Contains(text, "m5-mbp") {
 		t.Fatalf("exclude thisHost should fail closed when no linked/cloud host is available: (%d) %s", code, text)
 	}
+
+	override := func(args ...string) {
+		t.Helper()
+		if code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "clear", "--all"); code != 0 {
+			t.Fatalf("override clear: %s %s", out, errOut)
+		}
+		for i := 0; i+1 < len(args); i += 2 {
+			if code, out, errOut := runRouteCLI(t, a, configPath, "route", "override", "set", args[i], args[i+1], "--expires", "1h", "--reason", "test"); code != 0 {
+				t.Fatalf("override %v: %s %s", args, out, errOut)
+			}
+		}
+	}
+	save := func() {
+		t.Helper()
+		cfg.Profiles["fleet"] = profile
+		if err := config.Save(configPath, cfg, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A linked pin comes before a local pin.
+	override("--pin", "m5-mbp", "--pin", "m1-mac-studio")
+	if code, text, got := resolve("--work", "coding", "--mode", "t3", "--fanout", "8", "--linked-hosts", "studio=0.1"); code != 0 || got.Placement != "linked_t3" || got.Host != "m1-mac-studio" {
+		t.Fatalf("both hosts pinned: (%d) %s", code, text)
+	}
+	// An account pin does not borrow another work type's cloud pool.
+	override("--pin", "codex")
+	if code, text, got := resolve("--work", "review", "--mode", "t3", "--fanout", "4", "--linked-hosts", "studio=0.1"); code != 0 || got.Placement != "linked_t3" || !got.CloudUnavailable {
+		t.Fatalf("spill without cloud pools: (%d) %s", code, text)
+	}
+	// Cloud-only work goes to cloud past an idle linked host, but not past a host pin.
+	override()
+	profile.RoutingPolicy.WorkTypes["cloud_only"] = config.WorkTypePolicy{CloudPools: []string{"cloud-codex"}}
+	save()
+	if code, text, got := resolve("--work", "cloud_only", "--mode", "t3", "--fanout", "2", "--linked-hosts", "studio=0.2"); code != 0 || got.Placement != "cloud" || got.Host != "" || got.SpillReason != "no_t3_candidates" {
+		t.Fatalf("cloud-only work: (%d) %s", code, text)
+	}
+	override("--pin", "m1-mac-studio")
+	if code, text, _ := resolve("--work", "cloud_only", "--mode", "t3", "--fanout", "2", "--linked-hosts", "studio=0.2"); code == 0 {
+		t.Fatalf("cloud-only work ignored a host pin: %s", text)
+	}
+	// Linked hosts must have the capabilities the state requires.
+	override()
+	codeOnly := profile.RoutingPolicy.StatePools["code_only"]
+	codeOnly.Requires = []string{"linux"}
+	profile.RoutingPolicy.StatePools["code_only"] = codeOnly
+	save()
+	if code, text, got := resolve("--work", "coding", "--mode", "t3", "--linked-hosts", "studio=0.1,multica-worker-1=0.4"); code != 0 || got.Placement != "linked_t3" || got.Host != "multica-worker-1" {
+		t.Fatalf("required capabilities: (%d) %s", code, text)
+	}
+	codeOnly.Requires = nil
+	profile.RoutingPolicy.StatePools["code_only"] = codeOnly
+	// Without route.this_host, overrides apply to the "local" host.
+	profile.Route.ThisHost = ""
+	save()
+	override("--pin", "local")
+	if code, text, got := resolve("--work", "coding", "--mode", "t3", "--fanout", "4"); code != 0 || got.Placement != "local" || got.Host != "local" || got.SpillReason != "" {
+		t.Fatalf("pin local without this_host: (%d) %s", code, text)
+	}
+	override("--exclude", "local")
+	if code, text, _ := resolve("--work", "review", "--mode", "t3", "--fanout", "2"); code == 0 || !strings.Contains(text, `local host`) {
+		t.Fatalf("exclude local without this_host: (%d) %s", code, text)
+	}
 }
 
 func TestRouteOverrideCLILifecycleAndDelegateWorkSelector(t *testing.T) {
