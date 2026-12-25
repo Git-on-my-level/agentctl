@@ -661,10 +661,10 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		environment = request.Selector.Settings.Environment
 		branch = request.Selector.Settings.Branch
 		if request.Selector.Settings.Repo != "" && !launchrecipe.CloudLaunch(selected.Harness) {
-			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_repo_unavailable", "selector.settings.repo targets a codex-cloud, claude-cloud or cursor-cloud repository; other harnesses refuse it").WithDetail("resolved_harness", selected.Harness))
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_repo_unavailable", "selector.settings.repo targets a codex-cloud, claude-cloud, antigravity-cloud or cursor-cloud repository; other harnesses refuse it").WithDetail("resolved_harness", selected.Harness))
 		}
 		if request.Selector.Settings.HandoffContract != "" && !launchrecipe.SupportsCloudEnvironment(selected.Harness) {
-			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_handoff_contract_unavailable", "selector.settings.handoff_contract requires codex-cloud or claude-cloud").WithDetail("resolved_harness", selected.Harness))
+			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_handoff_contract_unavailable", "selector.settings.handoff_contract requires codex-cloud, claude-cloud or antigravity-cloud").WithDetail("resolved_harness", selected.Harness))
 		}
 	}
 	executable, problem := delegateExecutable(profile, selected.Harness)
@@ -706,9 +706,12 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 			if selected.Harness == "claude-cloud" {
 				return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_branch_unavailable", "claude-cloud starts from the checkout's GitHub repository and pushes its own claude/... branch; omit selector.settings.branch"))
 			}
+			if selected.Harness == "antigravity-cloud" {
+				return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_branch_unavailable", "agy --remote-agent has no branch option; omit selector.settings.branch"))
+			}
 			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_branch_unavailable", "codex exec --cloud has no --branch option. Omit selector.settings.branch or choose a saved environment with the desired repository and ref"))
 		}
-		if selected.Harness == "claude-cloud" {
+		if asyncCloudSession(selected.Harness) {
 			// claude --cloud clones the checkout's GitHub origin: refuse a
 			// launch outside one, or one that names another repository.
 			requested := ""
@@ -717,10 +720,13 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 			}
 			repo, problem := resolveClaudeCloudCheckout(cwd, requested)
 			if problem != nil {
+				if selected.Harness == "antigravity-cloud" {
+					problem.Message = strings.ReplaceAll(problem.Message, "claude-cloud", selected.Harness)
+				}
 				return recoverAdmission(problem)
 			}
 			cloud.Repo = repo
-			cloud.RunTag = claudeCloudRunTag(profileName, request.RequestKey)
+			cloud.RunTag = cloudRunTag(selected.Harness, profileName, request.RequestKey)
 		}
 		if cloudCLI {
 			cloud.HandoffContract = delegation.HandoffContractDefault
@@ -808,10 +814,10 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		renderer = renderer.WithWarnings(warnings...)
 		defer a.resumePendingUpdate(c)
 		renderer = a.startAutomaticMaintenance(ctx, renderer, c)
-		if selected.Harness == "claude-cloud" && cloud != nil {
+		if asyncCloudSession(selected.Harness) && cloud != nil {
 			// Best effort and read-only: the origin's claude/* tips before the
 			// session exists, so await --watch-remote can tell its pushes apart.
-			cloud.Watch = snapshotClaudeCloudRefs(ctx, cwd, cloud.Repo, cloud.RunTag)
+			cloud.Watch = snapshotCloudRefs(ctx, cwd, cloud.Repo, cloud.RunTag, cloudBranchPrefix(selected.Harness))
 		}
 	}
 	prompt.Delivery = recipe.PromptDelivery
@@ -1022,6 +1028,8 @@ func writeDelegatePlan(renderer output.Renderer, binding model.DelegationBinding
 	}
 	if binding.Resolved.Harness == "claude-cloud" {
 		result["lifecycle"].(map[string]any)["collection"] = claudeCloudCollection
+	} else if binding.Resolved.Harness == "antigravity-cloud" {
+		result["lifecycle"].(map[string]any)["collection"] = antigravityCloudCollection
 	} else if binding.Resolved.Harness == "cursor-cloud" {
 		result["lifecycle"].(map[string]any)["collection"] = cursorCloudCollection
 	} else if launchrecipe.SupportsCloudEnvironment(binding.Resolved.Harness) {
@@ -1053,8 +1061,8 @@ func (opts delegateOptions) needsResultContent() bool {
 }
 
 func validateDelegateRoute(harness string, opts delegateOptions) *output.Error {
-	if harness == "claude-cloud" && opts.needsResultContent() {
-		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_content_unavailable", "claude-cloud returns a cloud session receipt, not an answer; watch the session's pushes with agentctl await <id> --watch-remote")
+	if asyncCloudSession(harness) && opts.needsResultContent() {
+		return delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_content_unavailable", harness+" returns a cloud session receipt, not an answer; watch the session's pushes with agentctl await <id> --watch-remote")
 	}
 	return nil
 }
@@ -1287,8 +1295,8 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 				result["cloud_receipt"] = execution.CloudReceipt
 			}
 			actions = cloudActions(binding, execution.CloudReceipt, execution.ID.String())
-			if execution.Adapter == "claude-cloud" && binding.NativePlan != nil && c.journalPath != "" {
-				// The first Claude action watches the local receipt's journal.
+			if asyncCloudSession(execution.Adapter) && binding.NativePlan != nil && c.journalPath != "" {
+				// The first action watches the local receipt's journal.
 				actions[0].Argv = append(actions[0].Argv, "--journal", absoluteJournalPath(c.journalPath))
 			}
 			if execution.State == model.StateCompleted && execution.CloudReceipt != nil && (adapter.IsCodexCloudThreadID(execution.CloudReceipt.SessionID) || execution.Adapter == "cursor-cloud") {
@@ -1298,7 +1306,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 				actions = append([]output.NextAction{{Label: "Inspect cloud submission receipt", Argv: []string{"agentctl", "status", execution.ID.String()}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}}, actions...)
 			}
 		}
-		if item, ok := executionCapability(execution, adapter.CapabilityResume); ok && execution.State == model.StateCompleted && item.Status == model.CapabilitySupported && execution.Adapter != "claude-cloud" {
+		if item, ok := executionCapability(execution, adapter.CapabilityResume); ok && execution.State == model.StateCompleted && item.Status == model.CapabilitySupported && !asyncCloudSession(execution.Adapter) {
 			actions = append(actions, output.NextAction{Label: "Send a follow-up turn to the same native session", Argv: []string{"agentctl", "continue", execution.ID.String(), "--request-key", "<key>", "--prompt-file", "<path>"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"choose a new request key for this turn"}})
 		}
 		if !cloudCLI && execution.State == model.StateCompleted && execution.Delegation.NativePlan != nil {
@@ -1318,8 +1326,8 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 			if collection := execution.CloudReceipt.Collection; collection != "" {
 				fields = append(fields, output.Field{Name: "collection", Value: collection})
 			}
-			if opts.wait && execution.Adapter == "claude-cloud" {
-				renderer = renderer.WithWarnings(claudeCloudSubmissionWarning(binding, execution.ID.String(), absoluteJournalPath(c.journalPath)))
+			if opts.wait && asyncCloudSession(execution.Adapter) {
+				renderer = renderer.WithWarnings(cloudSubmissionWarning(execution.Adapter, binding, execution.ID.String(), absoluteJournalPath(c.journalPath)))
 			}
 			fields = append(fields, output.Field{Name: "session_id", Value: execution.CloudReceipt.SessionID})
 			if execution.CloudReceipt.SessionURL != "" {

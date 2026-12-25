@@ -415,7 +415,7 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 		}
 		if !opts.plan {
 			// The prior turn's done/blocked commit cannot satisfy this watch.
-			clonedCloud.Watch = snapshotClaudeCloudRefs(ctx, *source.CWD, clonedCloud.Repo, clonedCloud.RunTag)
+			clonedCloud.Watch = snapshotCloudRefs(ctx, *source.CWD, clonedCloud.Repo, clonedCloud.RunTag, claudeCloudRefPrefix)
 		}
 	}
 	binding := &model.DelegationBinding{Continuation: continuation, RequestSHA256: inputDigest, ConfigurationSHA256: source.Delegation.ConfigurationSHA256, Requested: append(json.RawMessage(nil), source.Delegation.Requested...), RequestKey: strings.TrimSpace(requestKey),

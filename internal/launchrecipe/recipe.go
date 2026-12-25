@@ -112,11 +112,11 @@ func Build(in Input) (Recipe, error) {
 	if err != nil {
 		return Recipe{}, err
 	}
-	if SupportsCloudEnvironment(harness) && in.Environment == "" {
+	if RequiresCloudEnvironment(harness) && in.Environment == "" {
 		return Recipe{}, fail("missing_cloud_environment", harness+" requires a saved cloud environment ID")
 	}
 	if in.Environment != "" && !SupportsCloudEnvironment(harness) {
-		return Recipe{}, fail("invalid_cloud_environment", "environment requires codex-cloud or claude-cloud and a valid environment ID")
+		return Recipe{}, fail("invalid_cloud_environment", "environment requires codex-cloud, claude-cloud or antigravity-cloud and a valid environment ID")
 	}
 	if in.Environment != "" && harness == "codex-cloud" && !ValidCloudEnvironment(in.Environment) {
 		return Recipe{}, fail("invalid_cloud_environment", "environment requires codex-cloud and a valid environment ID")
@@ -128,6 +128,9 @@ func Build(in Input) (Recipe, error) {
 	if in.Branch != "" && harness == "claude-cloud" {
 		// claude --cloud starts from the local checkout's pushed repository; the session picks its claude/... branch.
 		return Recipe{}, fail("cloud_branch_unavailable", "claude-cloud pushes its own claude/... branch on the checkout's GitHub repository. Omit selector.settings.branch")
+	}
+	if in.Branch != "" && harness == "antigravity-cloud" {
+		return Recipe{}, fail("cloud_branch_unavailable", "agy --remote-agent has no branch option. Omit selector.settings.branch")
 	}
 	if in.Branch != "" && (harness != "cursor-cloud" || !ValidCloudBranch(in.Branch)) {
 		return Recipe{}, fail("invalid_cloud_branch", "branch requires cursor-cloud and a valid git branch name")
@@ -152,7 +155,7 @@ func Build(in Input) (Recipe, error) {
 		recipe, err = buildZCode(in.Executable, model, speed, effort, access)
 	case "devin":
 		recipe, err = buildDevin(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
-	case "codex-cloud", "cursor-cloud", "claude-cloud":
+	case "codex-cloud", "cursor-cloud", "claude-cloud", "antigravity-cloud":
 		recipe, err = buildCloud(in, harness, model, speed, effort)
 	case "devin-cloud":
 		recipe, err = buildDevinCloud(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
@@ -274,7 +277,7 @@ func CanonicalHarness(raw string) (string, error) {
 		return "zcode", nil
 	case "devin":
 		return "devin", nil
-	case "devin-cloud", "codex-cloud", "cursor-cloud", "claude-cloud":
+	case "devin-cloud", "codex-cloud", "cursor-cloud", "claude-cloud", "antigravity-cloud":
 		return h, nil
 	case "claude", "claude-code":
 		return "claude-code", nil
@@ -319,7 +322,7 @@ func normalizeEffort(raw string) (string, error) {
 
 func defaultExecutable(harness string) string {
 	switch harness {
-	case "antigravity":
+	case "antigravity", "antigravity-cloud":
 		return "agy"
 	case "cursor":
 		return "cursor-agent"

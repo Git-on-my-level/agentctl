@@ -131,6 +131,8 @@ func cloudHandoffFooter(harness string, cloud model.CloudTarget) string {
 		return codexCloudHandoffFooter
 	case "claude-cloud":
 		return claudeCloudHandoffFooter(cloud.RunTag)
+	case "antigravity-cloud":
+		return antigravityCloudHandoffFooter(cloud.RunTag)
 	}
 	return ""
 }
@@ -176,6 +178,9 @@ func codexCloudExecPlan(binding model.DelegationBinding, receipt *model.CloudRec
 func cloudActions(binding *model.DelegationBinding, receipt *model.CloudReceipt, executionID string) []output.NextAction {
 	if binding.Resolved.Harness == "claude-cloud" && binding.NativePlan != nil {
 		return claudeCloudActions(binding, receipt, executionID)
+	}
+	if binding.Resolved.Harness == "antigravity-cloud" && binding.NativePlan != nil {
+		return antigravityCloudActions(executionID)
 	}
 	if binding.Resolved.Harness != "codex-cloud" || binding.NativePlan == nil {
 		return nil
@@ -286,7 +291,8 @@ func filterCloudPoolCandidates(profile config.Profile, name string, pool config.
 			continue
 		}
 		match, err := config.ResolveCloudEnvironment(environments, fallback, request.repo)
-		if err != nil || match.EnvironmentID == "" {
+		optional := !launchrecipe.RequiresCloudEnvironment(item.resolution.Resolved.Harness)
+		if err != nil || (match.EnvironmentID == "" && !optional) {
 			reason := "no_environment_for_repo"
 			if err != nil {
 				reason = "ambiguous_repo_name"
@@ -385,7 +391,7 @@ func resolveDelegateCloudEnvironment(profile config.Profile, harness string, req
 		}
 		return match, problem
 	}
-	if match.EnvironmentID == "" {
+	if match.EnvironmentID == "" && launchrecipe.RequiresCloudEnvironment(harness) {
 		problem := delegateError(output.CodeUsage, "delegate_cloud_environment_required", harness+" has no saved environment for the target repository. Set selector.settings.environment or selector.settings.repo, or add adapters."+harness+".environments.").
 			WithDetail("configured", config.CloudEnvironmentKeys(environments, fallback))
 		for key, value := range request.detail() {

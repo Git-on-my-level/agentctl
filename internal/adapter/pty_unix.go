@@ -22,12 +22,15 @@ const (
 // stderr and controlling terminal, in a new session whose process group the
 // adapter signals as usual. The caller closes the returned slave after
 // cmd.Start, and owns master. Stdlib and golang.org/x/sys/unix only.
-func startTerminal(cmd *exec.Cmd) (master *os.File, slave *os.File, err error) {
+func startTerminal(cmd *exec.Cmd, rows, columns uint16) (master *os.File, slave *os.File, err error) {
 	fd, name, err := openPTYMaster()
 	if err != nil {
 		return nil, nil, err
 	}
-	_ = unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Row: ptyRows, Col: ptyColumns})
+	if rows == 0 || columns == 0 {
+		rows, columns = ptyRows, ptyColumns
+	}
+	_ = unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Row: rows, Col: columns})
 	// A non-blocking master joins Go's poller, so Close interrupts a
 	// pending Read and the handshake never strands its reader.
 	if err := unix.SetNonblock(fd, true); err != nil {

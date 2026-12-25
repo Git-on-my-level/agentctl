@@ -15,7 +15,12 @@ import (
 // ":" + request_key). --plan and the live launch derive the same tag, and a
 // retry with the same key keeps it.
 func claudeCloudRunTag(profile, requestKey string) string {
-	sum := sha256.Sum256([]byte("claude-cloud:" + profile + ":" + strings.TrimSpace(requestKey)))
+	return cloudRunTag("claude-cloud", profile, requestKey)
+}
+
+// cloudRunTag applies the same derivation to any asynchronous cloud harness.
+func cloudRunTag(harness, profile, requestKey string) string {
+	sum := sha256.Sum256([]byte(harness + ":" + profile + ":" + strings.TrimSpace(requestKey)))
 	return hex.EncodeToString(sum[:])[:8]
 }
 
@@ -35,8 +40,8 @@ func claudeCloudFollowUpReminder(tag string) string {
 	return "\n\n---\nagentctl follow-up contract (Agentctl-Run: " + tag + "): push to your assigned claude/... branch and end your final commit with trailers `Agentctl-Run: " + tag + "` and `Agentctl-Status: done` (or `blocked`).\n"
 }
 
-// resolveClaudeCloudCheckout reads the checkout claude --cloud will clone from
-// its GitHub origin. A repository named in selector.settings.repo must be that
+// resolveClaudeCloudCheckout reads the checkout an asynchronous cloud session
+// (claude-cloud or antigravity-cloud) starts from, by its GitHub origin. A repository named in selector.settings.repo must be that
 // same repository, so Claude never starts a session against the wrong one.
 func resolveClaudeCloudCheckout(cwd, requested string) (string, *output.Error) {
 	remote, _ := localCloudGit(cwd)
@@ -75,7 +80,7 @@ func absoluteJournalPath(path string) string {
 }
 
 // Remote watches require the execution ID and checkout on the launching host.
-func claudeCloudSubmissionWarning(binding *model.DelegationBinding, id, journal string) output.Warning {
+func cloudSubmissionWarning(harness string, binding *model.DelegationBinding, id, journal string) output.Warning {
 	where, scope := "", ""
 	if remote := binding.RemotePlan; remote != nil {
 		id = remote.ExecutionID.String()
@@ -84,7 +89,7 @@ func claudeCloudSubmissionWarning(binding *model.DelegationBinding, id, journal 
 		scope = " --journal " + shellQuote(journal)
 	}
 	return output.Warning{
-		Code:    "claude_cloud_async_submission",
+		Code:    strings.ReplaceAll(harness, "-", "_") + "_async_submission",
 		Message: "COMPLETED confirms submission only. Remote work may still be running. Check progress" + where + " with agentctl await " + id + " --watch-remote --until done" + scope,
 		Details: map[string]any{"collection": model.CloudCollectionAsyncSession},
 	}

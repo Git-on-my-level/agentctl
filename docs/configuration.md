@@ -484,7 +484,7 @@ See [retention and cleanup](state-security-and-privacy.md#retention-and-cleanup)
 
 ### Cloud delegation settings
 
-List `codex-cloud`, `claude-cloud` or `cursor-cloud` with a reviewed
+List `codex-cloud`, `claude-cloud`, `antigravity-cloud` or `cursor-cloud` with a reviewed
 model in `agent_preferences.preferred`. They can also be candidate
 harnesses in `capacity.pools`. Use the exact cloud name or select the
 pool explicitly.
@@ -544,6 +544,23 @@ checkout's GitHub `origin` and refuses a different `selector.settings.repo`.
     {"harness": "claude-cloud", "model": "<model>", "account": "claude-1", "executable": "/abs/claude-1-cloud",
      "environments": {"anx-saas": "env_<id>"}}
   ]}}}
+}
+```
+
+`antigravity-cloud` uses the same maps for the Antigravity Remote Project name
+or ID. Names with spaces are not accepted; use the ID. The project is optional:
+with nothing configured, `--project` is omitted and `agy` chooses.
+`selector.settings.environment` overrides the map. Like `claude-cloud`, the
+repository comes from the checkout's GitHub `origin`. The executable defaults
+to `agy`.
+
+```json
+{
+  "adapters": {
+    "antigravity-cloud": {
+      "environments": {"Git-on-my-level/agentctl": "<project-name-or-id>", "default": "<project-name-or-id>"}
+    }
+  }
 }
 ```
 

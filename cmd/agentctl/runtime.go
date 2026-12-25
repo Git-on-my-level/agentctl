@@ -1664,7 +1664,7 @@ func trailingAntigravityPrintFlag(adapterName string, argv []string) bool {
 	last := argv[len(argv)-1]
 	// claude --cloud [description] takes the new session's prompt as the
 	// option's value, so a leading '-' binds inline as --cloud=<prompt>.
-	if (adapterName == "grok" && last == "-p") || (adapterName == "claude-cloud" && last == "--cloud") {
+	if (adapterName == "grok" && last == "-p") || (adapterName == "claude-cloud" && last == "--cloud") || (adapterName == "antigravity-cloud" && last == "-i") {
 		return true
 	}
 	if last != "-p" && last != "--print" && last != "--prompt" {
@@ -2180,6 +2180,8 @@ func (a *app) runtimeAdapter(c common, name, issue, run string) (adapter.Adapter
 		return adapter.NewCodexCloud(), "", nil
 	case "claude-cloud":
 		return adapter.NewClaudeCloud(), "", nil
+	case "antigravity-cloud":
+		return adapter.NewAntigravityCloud(), "", nil
 	case "cursor-cloud":
 		return adapter.NewCursorCloud(), "", nil
 	case "devin-cloud":
@@ -2460,7 +2462,7 @@ func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journ
 			if execution.Delegation != nil && execution.Delegation.NativePlan != nil && execution.Delegation.NativePlan.Cloud != nil {
 				target := execution.Delegation.NativePlan.Cloud
 				execution.CloudReceipt.EnvironmentID, execution.CloudReceipt.Repo, execution.CloudReceipt.Account = target.EnvironmentID, target.Repo, target.Account
-				if execution.Adapter == "claude-cloud" {
+				if asyncCloudSession(execution.Adapter) {
 					execution.CloudReceipt.RunTag = target.RunTag
 					if target.Watch != nil {
 						watch := cloneCloudWatch(*target.Watch)
@@ -2468,7 +2470,13 @@ func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journ
 					}
 				}
 			}
-			if execution.Adapter == "claude-cloud" {
+			if execution.Adapter == "antigravity-cloud" {
+				execution.CloudReceipt.UVMID = stringData(result.Data, "uvm_id")
+				execution.CloudReceipt.CloudProjectID = stringData(result.Data, "cloud_project_id")
+				execution.CloudReceipt.CloudProjectName = stringData(result.Data, "cloud_project_name")
+				execution.CloudReceipt.ClientConversationID = stringData(result.Data, "client_conversation_id")
+			}
+			if asyncCloudSession(execution.Adapter) {
 				execution.CloudReceipt.Collection = model.CloudCollectionAsyncSession
 			}
 		}
@@ -2669,6 +2677,10 @@ func allowlistedFailureMessage(failure model.OutcomeFailure) string {
 		return failureMessageAuth
 	case adapter.ClaudeCloudAuthRequired, adapter.CodexCloudAuthRequired:
 		return failureMessageCloudAuth
+	case adapter.AntigravityCloudAuthRequired:
+		return adapter.AntigravityCloudAuthMessage
+	case adapter.AntigravityCloudOnboardingRequired:
+		return adapter.AntigravityCloudOnboardingMessage
 	case "approval_required":
 		return failureMessageApproval
 	case "quota_exceeded":
@@ -2786,6 +2798,10 @@ func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, provid
 	case adapter.ClaudeCloudAuthRequired, adapter.CodexCloudAuthRequired, adapter.CursorCloudAuthRequired:
 		// Only the account owner's interactive sign-in clears it.
 		return diagnosticCode, "authentication", "", false
+	case adapter.AntigravityCloudAuthRequired:
+		return diagnosticCode, "authentication", "", false
+	case adapter.AntigravityCloudOnboardingRequired:
+		return diagnosticCode, "configuration", "", false
 	case cursorcloud.DiagnosticRepoNotConnected, cursorcloud.DiagnosticAccessUnavailable, cursorcloud.DiagnosticModelInvalid, cursorcloud.DiagnosticRequestInvalid, cursorcloud.DiagnosticReceiptMismatch, cursorcloud.DiagnosticAgentUnavailable:
 		return diagnosticCode, "configuration", "", false
 	case cursorcloud.DiagnosticQuotaExhausted:

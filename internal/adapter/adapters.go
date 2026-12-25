@@ -767,7 +767,7 @@ func multicaManifest() Manifest {
 func baseManifest(name, version, kind, format string, capabilities []CapabilityDeclaration) Manifest {
 	executable := kind
 	switch name {
-	case "antigravity":
+	case "antigravity", "antigravity-cloud":
 		executable = "agy"
 	case "codex":
 		executable = "codex"

@@ -566,7 +566,7 @@ func scorePoolSet(
 			if directives.isExcluded(cand.Account, poolName, harness, provider) {
 				continue
 			}
-			if isCloud && strings.TrimSpace(repo) != "" && launchrecipe.SupportsCloudEnvironment(harness) {
+			if isCloud && strings.TrimSpace(repo) != "" && launchrecipe.RequiresCloudEnvironment(harness) {
 				envs, fallback, err := config.CandidateCloudEnvironments(profile, pool, cand)
 				if err != nil {
 					continue
@@ -722,7 +722,7 @@ func appendOverriddenEntries(
 			if !pinned && !preferred {
 				continue
 			}
-			if isCloud && strings.TrimSpace(repo) != "" && launchrecipe.SupportsCloudEnvironment(harness) {
+			if isCloud && strings.TrimSpace(repo) != "" && launchrecipe.RequiresCloudEnvironment(harness) {
 				envs, fallback, err := config.CandidateCloudEnvironments(profile, pool, cand)
 				if err != nil {
 					continue

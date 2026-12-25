@@ -166,7 +166,8 @@ type CloudWatch struct {
 	// BaselineStatus is "captured" or "unavailable" (offline, timed out, or
 	// too many refs); without a baseline only run-tag trailers correlate.
 	BaselineStatus string `json:"baseline_status"`
-	// BaselineRefs maps refs/heads/claude/* names to commit IDs at launch.
+	// BaselineRefs maps the watched refs/heads/claude/* (claude-cloud) or
+	// refs/heads/antigravity/* (antigravity-cloud) names to commit IDs at launch.
 	BaselineRefs map[string]string `json:"baseline_refs,omitempty"`
 }
 
@@ -179,8 +180,8 @@ type CloudReceipt struct {
 	EnvironmentID string `json:"environment_id,omitempty"`
 	Repo          string `json:"repo,omitempty"`
 	Account       string `json:"account,omitempty"`
-	// Collection is "async_cloud_session" for claude-cloud: the receipt
-	// proves submission only.
+	// Collection is "async_cloud_session" for claude-cloud and
+	// antigravity-cloud: the receipt proves submission only.
 	Collection string      `json:"collection,omitempty"`
 	RunTag     string      `json:"run_tag,omitempty"`
 	Watch      *CloudWatch `json:"watch,omitempty"`
@@ -194,6 +195,13 @@ type CloudReceipt struct {
 	RemoteCancel string `json:"remote_cancel,omitempty"`
 	Branch       string `json:"branch,omitempty"`
 	PRURL        string `json:"pr_url,omitempty"`
+	// antigravity-cloud: the cloud microVM, the Remote Project agy reported,
+	// and the conversation UUID the local client generated at launch (also
+	// SessionID). Durable results arrive through Git, not this conversation.
+	UVMID                string `json:"uvm_id,omitempty"`
+	CloudProjectID       string `json:"cloud_project_id,omitempty"`
+	CloudProjectName     string `json:"cloud_project_name,omitempty"`
+	ClientConversationID string `json:"client_conversation_id,omitempty"`
 }
 
 // DelegationNativePlan is private operational metadata retained with the admitted request.

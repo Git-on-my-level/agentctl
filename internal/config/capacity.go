@@ -295,7 +295,7 @@ func addCapacityChecks(report *ProvenanceReport, profile Profile, opts Provenanc
 			if harness, err := launchrecipe.CanonicalHarness(candidate.Harness); err == nil && launchrecipe.SupportsCloudEnvironment(harness) {
 				environments, fallback, err := CandidateCloudEnvironments(profile, profile.Capacity.Pools[name], candidate)
 				keys := CloudEnvironmentKeys(environments, fallback)
-				ok := err == nil && len(keys) != 0
+				ok := err == nil && (len(keys) != 0 || !launchrecipe.RequiresCloudEnvironment(harness))
 				detail := ""
 				switch {
 				case err != nil:

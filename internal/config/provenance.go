@@ -277,7 +277,7 @@ func inspectAdapterExecutable(adapterName, executable string, opts ProvenanceOpt
 	if entry.Resolvable {
 		return entry
 	}
-	if harness, err := launchrecipe.CanonicalHarness(adapterName); err == nil && harness == "antigravity" && strings.TrimSpace(executable) == "agy" {
+	if harness, err := launchrecipe.CanonicalHarness(adapterName); err == nil && (harness == "antigravity" || harness == "antigravity-cloud") && strings.TrimSpace(executable) == "agy" {
 		if home, homeErr := os.UserHomeDir(); homeErr == nil && home != "" {
 			fallback := inspectExecutable(filepath.Join(home, ".local", "bin", "agy"), opts)
 			if fallback.Resolvable {
