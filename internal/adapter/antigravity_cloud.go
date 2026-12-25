@@ -266,6 +266,19 @@ var antigravityCloudBlockers = []struct {
 
 var antigravityCloudTrustPhrases = []string{"Do you trust the contents of this project?", "Yes, I trust this folder"}
 
+// antigravityCloudTrustScreen reports whether both the folder-trust question
+// and its default option appear on screen without matching text echoed from
+// the user's prompt.
+func antigravityCloudTrustScreen(screen, echo string) bool {
+	for _, phrase := range antigravityCloudTrustPhrases {
+		squashed := squashScreen(phrase)
+		if !strings.Contains(screen, squashed) || strings.Contains(echo, squashed) {
+			return false
+		}
+	}
+	return true
+}
+
 // driveAntigravityCloudTerminal answers the folder-trust prompt once, fails on
 // screens only an operator may answer, and returns the receipt once the log
 // names the conversation and the cloud microVM. The caller then closes the PTY
@@ -352,11 +365,9 @@ func driveAntigravityCloudTerminal(ctx context.Context, terminal io.ReadWriter, 
 						}
 					}
 				}
-				for _, phrase := range antigravityCloudTrustPhrases {
-					if !trusted && strings.Contains(screen, squashScreen(phrase)) {
-						trusted = true
-						trustKey = time.After(antigravityCloudTrustSettleDelay)
-					}
+				if !trusted && antigravityCloudTrustScreen(screen, echo) {
+					trusted = true
+					trustKey = time.After(antigravityCloudTrustSettleDelay)
 				}
 			}
 			if !ok {

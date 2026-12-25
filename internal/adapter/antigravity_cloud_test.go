@@ -175,6 +175,30 @@ sleep 30`)
 	}
 }
 
+func TestAntigravityCloudTrustPromptEchoDoesNotSendEnter(t *testing.T) {
+	shortenAgyTimers(t)
+	answers := filepath.Join(t.TempDir(), "answers")
+	prompt := "Edit the check for Do you trust the contents of this project? and Yes, I trust this folder"
+	bin := writeFakeAgy(t, `stty raw -echo
+printf '> `+prompt+`\r\n'
+dd bs=1 count=1 of='`+answers+`' 2>/dev/null &
+reader=$!
+sleep 0.25
+kill "$reader" 2>/dev/null || true
+`+agyLaunchLines+`
+sleep 30`)
+	result := launchAgy(t, bin, prompt)
+	if !result.Success || result.Data["uvm_id"] != agyVMFixture {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Data["folder_trust"] != nil {
+		t.Fatalf("unexpected folder_trust acceptance from echoed prompt: %+v", result.Data)
+	}
+	if body, _ := os.ReadFile(answers); len(body) != 0 {
+		t.Fatalf("agentctl wrote keystrokes from echoed trust phrase: %q", body)
+	}
+}
+
 func TestAntigravityCloudNoReceipt(t *testing.T) {
 	shortenAgyTimers(t)
 	conversationOnly := `printf 'Created conversation ` + agyConversationFixture + ` (backend=BACKEND_TYPE_REMOTE_AICODE)\n' >> "$log"`

@@ -30,7 +30,6 @@ func startTerminal(cmd *exec.Cmd, rows, columns uint16) (master *os.File, slave 
 	if rows == 0 || columns == 0 {
 		rows, columns = ptyRows, ptyColumns
 	}
-	_ = unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Row: rows, Col: columns})
 	// A non-blocking master joins Go's poller, so Close interrupts a
 	// pending Read and the handshake never strands its reader.
 	if err := unix.SetNonblock(fd, true); err != nil {
@@ -43,6 +42,8 @@ func startTerminal(cmd *exec.Cmd, rows, columns uint16) (master *os.File, slave 
 		master.Close()
 		return nil, nil, fmt.Errorf("open pty slave: %w", err)
 	}
+	// Set window size after opening the slave: Darwin resets t_winsize to 0x0 on first slave open.
+	_ = unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: rows, Col: columns})
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	// Setsid makes the child a session and process-group leader, so group
 	// signals reach it exactly as Setpgid would; Setctty gives it the slave
