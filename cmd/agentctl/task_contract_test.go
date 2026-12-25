@@ -159,9 +159,9 @@ func TestBuiltBinaryRejectsInvalidTaskContractsAndRetainsForegroundContract(t *t
 		body       []byte
 		wantDetail string
 	}{
-		{name: "continuation-null", body: []byte(`{"continuation":{"same_session_required":null}}`), wantDetail: `"field":"continuation.same_session_required"`},
-		{name: "provenance-null", body: []byte(`{"provenance":{"portable_skill_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","context_digest":null}}`), wantDetail: `"field":"provenance.context_digest"`},
-		{name: "artifact-null", body: []byte(`{"expected_artifact_kinds":["report",null]}`), wantDetail: `"field":"expected_artifact_kinds[1]"`},
+		{name: "continuation-null", body: []byte(`{"continuation":{"same_session_required":null}}`), wantDetail: "continuation.same_session_required"},
+		{name: "provenance-null", body: []byte(`{"provenance":{"portable_skill_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","context_digest":null}}`), wantDetail: "provenance.context_digest"},
+		{name: "artifact-null", body: []byte(`{"expected_artifact_kinds":["report",null]}`), wantDetail: "expected_artifact_kinds[1]"},
 		{name: "invalid-utf8", body: invalidUTF8, wantDetail: "task contract must be valid UTF-8"},
 	}
 	invalidJournal := filepath.Join(root, "invalid", "journal.db")

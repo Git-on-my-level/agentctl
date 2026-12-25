@@ -459,6 +459,9 @@ func (a *app) admissionCommand(ctx context.Context, renderer output.Renderer, c 
 				{Name: "bucket", Value: key}, {Name: "enabled", Value: status.Enabled}, {Name: "window", Value: status.Window}, {Name: "in_use", Value: status.InUse}, {Name: "over_window", Value: status.OverWindow}, {Name: "queued", Value: status.Queued[admission.Interactive] + status.Queued[admission.Background]},
 			}})
 		}
+		if len(lines) == 0 {
+			lines = append(lines, output.Line{Lead: "admission.status", Fields: []output.Field{{Name: "buckets", Value: 0}}})
+		}
 		if format == "prom" {
 			if err := writeAdmissionMetrics(renderer.Writer, views); err != nil {
 				return output.Wrap(output.CodeInternal, "write admission metrics", false, err)

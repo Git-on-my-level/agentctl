@@ -44,7 +44,9 @@ for root in .codex .cursor .claude .omp .hermes .multica; do
   [ ! -e "$HOME/$root" ] || fail "empty-home install unexpectedly created $root"
 done
 
-"$AGENTCTL" help >"$TMP/help.json"
+"$AGENTCTL" help >"$TMP/help.txt"
+[ "$(wc -c <"$TMP/help.txt")" -le 2048 ] && grep -q '^Usage: agentctl ' "$TMP/help.txt" || fail 'root help is not bounded plain text'
+"$AGENTCTL" help --all --json >"$TMP/help.json"
 python3 - "$TMP/help.json" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1]))
@@ -52,6 +54,18 @@ assert doc['ok'] is True
 commands = doc['result']['commands']
 names = {command['name'] for command in commands}
 assert {'doctor', 'run', 'result'} <= names
+PY
+
+status=0
+"$AGENTCTL" nosuch >"$TMP/error.out" 2>"$TMP/error.json" || status=$?
+[ "$status" -eq 2 ] || fail "unknown command exited $status, want 2"
+[ ! -s "$TMP/error.out" ] || fail 'unknown command wrote to stdout'
+python3 - "$TMP/error.json" <<'PY'
+import json, sys
+raw = open(sys.argv[1], 'rb').read()
+error = json.loads(raw)
+assert len(raw) <= 300 and raw.count(b'\n') == 1, raw
+assert error['code'] == 'usage' and error['next'] == 'agentctl help' and error['write_sent'] is False, error
 PY
 
 "$AGENTCTL" doctor --static >"$TMP/doctor.json"

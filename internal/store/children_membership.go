@@ -20,7 +20,7 @@ var (
 // writes, so they cannot conceal an intervening legacy mutation.
 // All production journal writes must use this entry point, including no-ops.
 func (j *Journal) update(fn func(*bbolt.Tx) error) error {
-	return j.db.Update(func(tx *bbolt.Tx) error {
+	err := j.db.Update(func(tx *bbolt.Tx) error {
 		last, legacy, err := childrenWriter(tx)
 		if err != nil {
 			return err
@@ -37,6 +37,10 @@ func (j *Journal) update(fn func(*bbolt.Tx) error) error {
 		binary.BigEndian.PutUint64(raw[8:], legacy)
 		return tx.Bucket(bMetadata).Put(keyChildrenWriter, raw)
 	})
+	if err == nil && j.onCommit != nil {
+		j.onCommit()
+	}
+	return err
 }
 
 func childrenWriter(tx *bbolt.Tx) (last, legacy uint64, err error) {

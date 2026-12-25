@@ -319,7 +319,7 @@ func parseRecent(args []string) (recentOptions, *output.Error) {
 			continue
 		}
 		if i+1 >= len(args) {
-			return opts, output.NewError(output.CodeUsage, args[i]+" requires a value", false)
+			return opts, missingFlagValue("recent", args[i])
 		}
 		flag, value := args[i], strings.TrimSpace(args[i+1])
 		i++

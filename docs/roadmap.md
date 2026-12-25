@@ -14,7 +14,7 @@ part of the contract.
 - Versioned semantic event projection and store-side recomputation.
 - Capability manifests, probe actions, privacy bounds, and malformed-output
   fixtures.
-- Progressive `agentctl help <topic>` discovery with typed `next_actions` and
+- Progressive `agentctl help <topic>` discovery and
   safe agent-first defaults documented by the live command contract.
 
 The v1 word list is the frozen English BIP-39 list. It is portable and audited

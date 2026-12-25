@@ -59,7 +59,7 @@ func TestConfigBundlePlanIsExplicitReadOnlyAndReportsDigest(t *testing.T) {
 func TestConfigShowAndDoctorExposeBundleComposition(t *testing.T) {
 	bundle := cliBundle(t)
 	base := filepath.Join(testutil.TempDir(t), "missing-config.json")
-	for _, command := range [][]string{{"config", "show"}, {"config", "doctor"}, {"doctor", "--static"}} {
+	for _, command := range [][]string{{"config", "show"}, {"config", "doctor"}, {"doctor", "--static", "--verbose"}} {
 		var stdout, stderr bytes.Buffer
 		a := testApp(&stdout, &stderr)
 		args := append([]string{"--config", base, "--config-bundle", bundle, "--profile", "private"}, command...)

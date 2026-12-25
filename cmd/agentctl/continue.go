@@ -319,7 +319,7 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 	}
 	if source.Delegation == nil || source.Delegation.NativePlan == nil {
 		return continueError(output.CodeCapabilityUnavailable, "continue_launch_plan_missing", "only delegated executions record the launch plan a follow-up turn needs; start the work with delegate", source).
-			WithActions(output.NextAction{Label: "Discover delegate", Argv: []string{"agentctl", "help", "delegate"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
+			WithActions(output.NextAction{Label: "Start new work with delegate", Argv: []string{"agentctl", "help", "delegate"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
 	}
 	var latestParked *model.Execution
 	for _, successor := range continuationSuccessors(all, id) {

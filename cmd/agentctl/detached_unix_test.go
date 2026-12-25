@@ -393,7 +393,7 @@ printf '%s\n' "{\"type\":\"item.completed\",\"thread_id\":\"$thread_id\",\"item\
 			wg.Wait()
 			// Observer timeout does not cancel the owner or acknowledge collection.
 			short := exec.Command(binary, "--journal", f.journal, "await", doc.Result.ID.String(), "--content", "--timeout", "1ms")
-			if out, err := short.CombinedOutput(); err == nil || !bytes.Contains(out, []byte(`"exit_code":9`)) {
+			if out, err := short.CombinedOutput(); err == nil || !bytes.Contains(out, []byte(`"code":"timeout"`)) {
 				t.Fatalf("observer timeout %v %s", err, out)
 			}
 			if err := os.WriteFile(release, nil, 0600); err != nil {
@@ -663,11 +663,11 @@ func TestDetachedWorkerConcurrentAdmissionAndFailure(t *testing.T) {
 					t.Fatalf("%v %s", err, out)
 				}
 			case "failed":
-				if err == nil || !bytes.Contains(out, []byte(`"exit_code":11`)) {
+				if err == nil || !bytes.Contains(out, []byte(`"code":"execution_failed"`)) {
 					t.Fatalf("%v %s", err, out)
 				}
 			case "deadline":
-				if err == nil || !bytes.Contains(out, []byte(`"exit_code":12`)) {
+				if err == nil || !bytes.Contains(out, []byte(`"code":"execution_cancelled"`)) {
 					t.Fatalf("%v %s", err, out)
 				}
 			}

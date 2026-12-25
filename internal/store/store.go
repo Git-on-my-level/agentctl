@@ -56,6 +56,8 @@ type Options struct {
 	Generator   ids.Generator
 	Clock       func() time.Time
 	LockTimeout time.Duration
+	// OnCommit runs after each committed write that follows Open's own setup.
+	OnCommit func()
 }
 
 type Journal struct {
@@ -64,6 +66,7 @@ type Journal struct {
 	readOnly  bool
 	generator ids.Generator
 	clock     func() time.Time
+	onCommit  func()
 }
 
 func DefaultPath() (string, error) {
@@ -146,6 +149,7 @@ func Open(path string, options Options) (*Journal, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	j.onCommit = options.OnCommit
 	return j, nil
 }
 

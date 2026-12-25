@@ -188,6 +188,7 @@ func (a *app) promoteCommand(ctx context.Context, renderer output.Renderer, c co
 		}
 		return nil
 	}
+	c.noteWrite()
 	issue, err := runMulticaIssueCreate(ctx, argv, description)
 	if err != nil {
 		if errors.Is(err, errMulticaIssueConflict) {

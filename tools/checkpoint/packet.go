@@ -185,9 +185,11 @@ func fromStatus(r io.Reader, n notes, now time.Time) (packet, error) {
 	if decode(data, &fields, false) != nil {
 		return packet{}, invalid
 	}
+	// The envelope omits empty arrays; older releases print them.
+	arrayOrAbsent := func(raw json.RawMessage) bool { return raw == nil || bytes.HasPrefix(raw, []byte("[")) }
 	if fields["ok"] != nil || fields["result"] != nil {
 		if string(fields["ok"]) != "true" || string(fields["schema_version"]) != "1" || fields["error"] != nil ||
-			fields["id"] != nil || !bytes.HasPrefix(fields["warnings"], []byte("[")) || !bytes.HasPrefix(fields["next_actions"], []byte("[")) {
+			fields["id"] != nil || !arrayOrAbsent(fields["warnings"]) || !arrayOrAbsent(fields["next_actions"]) {
 			return packet{}, invalid
 		}
 		data = fields["result"]

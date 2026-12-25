@@ -587,7 +587,7 @@ func parseRemoteWatchArgs(args []string) (remoteWatchOptions, *output.Error) {
 			continue
 		}
 		if i+1 >= len(args) {
-			return opts, output.NewError(output.CodeUsage, flag+" requires a value", false).WithDetail("flag", flag)
+			return opts, missingFlagValue("await", flag)
 		}
 		i++
 		value := args[i]

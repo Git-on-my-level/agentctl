@@ -54,8 +54,8 @@ them.
 The release path is intentionally optimized for an agent that has only the
 binary and progressive help available:
 
-- `agentctl help <topic>` supplies usage, defaults, examples, and typed
-  `next_actions`; the portable skill points agents there instead of duplicating
+- `agentctl help <topic>` supplies usage, notes, and an example as bounded
+  plain text; the portable skill points agents there instead of duplicating
   every flag.
 - JSON is the default output. `--output text` is an explicit compact escape.
 - `doctor` discovers harnesses and checks launch, observation, and result

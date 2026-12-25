@@ -145,6 +145,7 @@ func (a *app) cancelThroughOwner(ctx context.Context, renderer output.Renderer, 
 	case err == nil:
 		pending = file.Name()
 		_ = file.Close()
+		c.noteWrite()
 	case !errors.Is(err, os.ErrNotExist):
 		return true, withID(output.Wrap(output.CodeInternal, "write cancellation request", false, err))
 	}

@@ -79,6 +79,9 @@ func TestRemoteThroughBuiltBinary(t *testing.T) {
 				t.Fatalf("run: %v %s", err, stderr.String())
 			}
 		}
+		if code != 0 {
+			return code, stderr.String()
+		}
 		return code, stdout.String()
 	}
 	// --wait collects the detached remote run's result through real wire shapes.
@@ -197,7 +200,7 @@ func TestRemoteThroughBuiltBinary(t *testing.T) {
 	}
 	defer holder.Close()
 	for _, fromEnv := range []bool{false, true} {
-		budgetArgs := []string{"delegate", "--cwd", f.root, "--request-file", f.request, "--prompt-stdin", "--plan"}
+		budgetArgs := []string{"--explain", "delegate", "--cwd", f.root, "--request-file", f.request, "--prompt-stdin", "--plan"}
 		if fromEnv {
 			t.Setenv(journalBusyBudgetEnv, "70ms")
 		} else {

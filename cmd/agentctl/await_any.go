@@ -287,7 +287,7 @@ func (a *app) awaitAny(ctx context.Context, renderer output.Renderer, c common, 
 	options, problem := parseAwaitAnyArgs(args)
 	if problem != nil {
 		if problem.Code == output.CodeUsage {
-			problem.WithActions(output.NextAction{Label: "Discover command usage", Argv: []string{"agentctl", "help", "await-any"}, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
+			problem.WithActions(output.NextAction{Label: "Show command usage", Argv: []string{"agentctl", "help", "await-any"}, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
 		}
 		return a.fail(renderer, problem)
 	}
@@ -461,7 +461,7 @@ func (a *app) awaitAnyScanJournal(ctx context.Context, c common, options awaitAn
 			return nil, 0, output.Wrap(output.CodeInternal, "resolve journal path", false, err)
 		}
 		reader := store.Reader{Open: func(ctx context.Context, ro bool) (*store.Journal, error) {
-			j, err := openJournalWithBusyBudget(ctx, path, store.Options{ReadOnly: ro}, c.journalBusyBudget > 0, c.journalBusyBudget)
+			j, err := openJournalWithBusyBudget(ctx, path, store.Options{ReadOnly: ro, OnCommit: c.noteWrite}, c.journalBusyBudget > 0, c.journalBusyBudget)
 			if err == nil {
 				*opened = true
 			}

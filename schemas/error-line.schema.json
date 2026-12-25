@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentctl:schema:error-line:v1",
+  "x-agentctl-docs": "../docs/agent-ergonomics.md#error-contract",
+  "title": "agentctl compact stderr error line v1",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["code", "message", "retryable", "write_sent", "next"],
+  "properties": {
+    "code": {
+      "enum": [
+        "usage",
+        "unsupported_schema",
+        "not_found",
+        "cursor_expired",
+        "ambiguous_reference",
+        "capability_unavailable",
+        "dependency_unavailable",
+        "authentication_required",
+        "authorization_denied",
+        "conflict",
+        "invalid_state",
+        "timeout",
+        "attention_required",
+        "execution_failed",
+        "remote_failure",
+        "execution_cancelled",
+        "execution_unknown",
+        "unknown_state",
+        "internal"
+      ]
+    },
+    "message": {"type": "string", "minLength": 1},
+    "retryable": {"type": "boolean"},
+    "write_sent": {
+      "type": "boolean",
+      "description": "True when this invocation may already have written state or reached an external system before it failed."
+    },
+    "next": {"type": "string", "minLength": 1, "description": "One POSIX shell command to run next."}
+  }
+}
