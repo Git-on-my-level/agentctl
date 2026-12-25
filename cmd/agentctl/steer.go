@@ -526,6 +526,7 @@ func (a *app) steerCommand(ctx context.Context, renderer output.Renderer, c comm
 	if queueErr != nil {
 		return inboxGone()
 	}
+	c.noteWrite()
 	return a.awaitSteerOutcome(ctx, renderer, c, execution, baseline, requestID, pending, now.Add(opts.timeout), route, false)
 }
 

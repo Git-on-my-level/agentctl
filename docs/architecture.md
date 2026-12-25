@@ -88,8 +88,7 @@ supports compact text and structured JSON, and reports source authority,
 observation time, and freshness. JSON is the default normative machine
 contract; callers opt into text with `--output text` when a compact line
 projection is useful. `agentctl help <topic>` provides progressive, just-in-time
-usage, defaults, examples, and typed `next_actions` so a skill need not carry
-every flag.
+usage, notes, and an example as plain text so a skill need not carry every flag.
 
 ### Adapter library
 
@@ -227,9 +226,9 @@ turns provably lost native owners into `orphaned` and stamps old uncollected
 terminals. It does not invent a successful outcome and it does not mutate
 Multica.
 
-Unacknowledged terminals re-notify as a pure function of terminal age. They
-lead the page oldest-first and carry `fresh`, `aging`, or `persistent` tiers,
-so finished work is not silently buried. Only a deliberate `result` or
+Unacknowledged terminals re-notify as a pure function of terminal age. The page
+is newest first, and they carry `fresh`, `aging`, or `persistent` tiers; `total`
+counts the work beyond the page. Only a deliberate `result` or
 terminal `await` acknowledgement removes an item, and that stamp is final;
 this requires no daemon, timer, or second store.
 

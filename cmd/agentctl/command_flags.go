@@ -1,6 +1,10 @@
 package main
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/Git-on-my-level/agentctl/internal/output"
+)
 
 // commandValueFlags lists the flags whose next token is a value rather than a
 // command token. Parsers consume those values verbatim, so a value such as
@@ -34,7 +38,7 @@ var commandValueFlags = map[string]map[string]bool{
 	"promote": flagSet("--title", "--handoff-file", "--output"),
 	"subscribe": flagSet("--execution", "--label-prefix", "--authority", "--destination", "--target",
 		"--arg", "--allow-host", "--credential-ref", "--kind", "--ttl", "--output"),
-	"supervisor":   flagSet("--output"),
+	"supervisor":   flagSet("--output", "--socket", "--state-dir", "--interval", "--platform", "--executable"),
 	"bootstrap":    flagSet("--harness", "--home", "--target-dir", "--expected-digest", "--output"),
 	"config":       flagSet("--config-bundle", "--remote", "--ref", "--bundle", "--checkout", "--output", "--environment"),
 	"skills":       flagSet("--expected-digest", "--output"),
@@ -65,6 +69,23 @@ func flagSet(flags ...string) map[string]bool {
 
 // goFlagCommands parse with Go's flag package, which accepts -name as well as --name.
 var goFlagCommands = map[string]bool{"context": true, "knowledge": true, "admission": true}
+
+// missingFlagValue reports a trailing token in a parser where every remaining
+// flag takes a value. A token the command does not define is unknown, not short
+// of a value.
+func missingFlagValue(command, token string) *output.Error {
+	if commandFlagTakesValue(command, token) {
+		return output.NewError(output.CodeUsage, token+" requires a value", false).WithDetail("flag", token)
+	}
+	return unexpectedArgument(command, token)
+}
+
+func unexpectedArgument(command, token string) *output.Error {
+	if strings.HasPrefix(token, "-") {
+		return output.NewError(output.CodeUsage, "unknown "+command+" flag", false).WithDetail("flag", token)
+	}
+	return output.NewError(output.CodeUsage, "unexpected "+command+" argument", false).WithDetail("argument", token)
+}
 
 func commandFlagTakesValue(command, flag string) bool {
 	if goFlagCommands[command] && strings.HasPrefix(flag, "-") && !strings.HasPrefix(flag, "--") {

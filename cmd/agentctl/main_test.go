@@ -55,7 +55,7 @@ type failingWriter struct{}
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("delivery failed") }
 
 func testApp(stdout, stderr *bytes.Buffer) *app {
-	return &app{stdout: stdout, stderr: stderr, getenv: func(key string) string {
+	return &app{stdout: stdout, stderr: stderr, inlineErrors: true, getenv: func(key string) string {
 		// Provenance discovery falls back to the real user home when HOME is
 		// empty. Keep fixtures independent of installed operator skills.
 		if key == "HOME" {
@@ -79,7 +79,8 @@ func TestAutomaticMaintenanceRunsOnlyWithExternalWork(t *testing.T) {
 		{args: []string{"delegate", "--plan"}, wantCode: -1},
 		{args: []string{"delegate"}, wantCode: -1},
 		{args: []string{"dispatch", "--plan"}, wantCode: -1},
-		{args: []string{"dispatch"}, wantCode: -1, wantCalled: true},
+		{args: []string{"dispatch"}, wantCode: 2},
+		{args: []string{"dispatch", "--key", "maintenance"}, wantCode: -1, wantCalled: true},
 	} {
 		var stdout, stderr bytes.Buffer
 		a := testApp(&stdout, &stderr)
@@ -249,7 +250,7 @@ func TestDoctorIncludesDetectedNativeAdaptersAlongsideConfiguredAuthority(t *tes
 func TestHelpSideEffectClassesReflectOptionalWrites(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	a := testApp(&stdout, &stderr)
-	if code := a.run(context.Background(), []string{"--output", "json", "help"}); code != 0 {
+	if code := a.run(context.Background(), []string{"help", "--all", "--json"}); code != 0 {
 		t.Fatalf("help exit=%d output=%s", code, stdout.String())
 	}
 	var doc struct {
@@ -272,7 +273,7 @@ func TestHelpSideEffectClassesReflectOptionalWrites(t *testing.T) {
 func TestDefaultOutputIsJSONAndTopicHelpIsProgressive(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	a := testApp(&stdout, &stderr)
-	if code := a.run(context.Background(), []string{"help", "bootstrap", "update"}); code != 0 {
+	if code := a.run(context.Background(), []string{"help", "bootstrap", "update", "--json"}); code != 0 {
 		t.Fatalf("help exit=%d output=%s", code, stdout.String())
 	}
 	var doc struct {
@@ -286,7 +287,7 @@ func TestDefaultOutputIsJSONAndTopicHelpIsProgressive(t *testing.T) {
 		t.Fatalf("topic help=%#v", doc)
 	}
 	stdout.Reset()
-	if code := a.run(context.Background(), []string{"run", "--help"}); code != 0 || !strings.Contains(stdout.String(), `"name":"run"`) {
+	if code := a.run(context.Background(), []string{"run", "--help"}); code != 0 || !strings.HasPrefix(stdout.String(), "run - ") {
 		t.Fatalf("inline help exit=%d output=%s", code, stdout.String())
 	}
 	stdout.Reset()
@@ -298,7 +299,7 @@ func TestDefaultOutputIsJSONAndTopicHelpIsProgressive(t *testing.T) {
 func TestHelpAwaitDefaultHasNoTimeout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	a := testApp(&stdout, &stderr)
-	if code := a.run(context.Background(), []string{"help", "await"}); code != 0 {
+	if code := a.run(context.Background(), []string{"help", "await", "--json"}); code != 0 {
 		t.Fatalf("help await exit=%d output=%s", code, stdout.String())
 	}
 	var doc struct {
@@ -350,7 +351,7 @@ func TestForegroundRunEnvelopeTeachesOwnership(t *testing.T) {
 	if problem := writeExecution(output.Renderer{Mode: output.JSON, Writer: &stdout}, execution, "run"); problem != nil {
 		t.Fatal(problem)
 	}
-	if !strings.Contains(stdout.String(), `"code":"foreground_execution_owned"`) || !strings.Contains(stdout.String(), "no default wall-clock timeout") || !strings.Contains(stdout.String(), `"argv":["agentctl","help","run"]`) || strings.Contains(stdout.String(), "--background") {
+	if !strings.Contains(stdout.String(), `"code":"foreground_execution_owned"`) || !strings.Contains(stdout.String(), "no default wall-clock timeout") || strings.Contains(stdout.String(), `"argv":["agentctl","help"`) || strings.Contains(stdout.String(), "--background") {
 		t.Fatalf("foreground run envelope omitted ownership guidance: %s", stdout.String())
 	}
 }
@@ -2632,7 +2633,7 @@ func TestGenericExtractionNoStoreDoesNotCaptureOutput(t *testing.T) {
 func TestHelpANXStatesWorkspaceAliasGrammar(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	a := testApp(&stdout, &stderr)
-	if code := a.run(context.Background(), []string{"help", "anx"}); code != 0 {
+	if code := a.run(context.Background(), []string{"help", "anx", "--json"}); code != 0 {
 		t.Fatalf("help anx exit=%d output=%s", code, stdout.String())
 	}
 	var doc struct {

@@ -29,7 +29,7 @@ func TestJSONSuccessIsOneNormativeDocument(t *testing.T) {
 	if err := json.Unmarshal(buffer.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if !doc.OK || doc.SchemaVersion != 1 || doc.Warnings == nil || doc.NextActions == nil {
+	if !doc.OK || doc.SchemaVersion != 1 || strings.Contains(buffer.String(), "warnings") || strings.Contains(buffer.String(), "next_actions") {
 		t.Fatalf("document=%#v", doc)
 	}
 }

@@ -183,6 +183,7 @@ func schemaCatalog() []map[string]any {
 		{"name": "delegate-request", "version": 1, "file": "schemas/delegate-request.schema.json"},
 		{"name": "delegate-result", "version": 1, "file": "schemas/delegate-result.schema.json"},
 		{"name": "error", "version": 1, "file": "schemas/error.schema.json"},
+		{"name": "error-line", "version": 1, "file": "schemas/error-line.schema.json"},
 		{"name": "event", "version": 1, "file": "schemas/event.schema.json"},
 		{"name": "event-page", "version": 1, "file": "schemas/event-page.schema.json"},
 		{"name": "execution", "version": 1, "file": "schemas/execution.schema.json"},
@@ -208,13 +209,16 @@ func schemaCatalog() []map[string]any {
 
 func (a *app) schemaCommand(renderer output.Renderer, args []string) *output.Error {
 	schemas := schemaCatalog()
+	if len(args) == 0 {
+		args = []string{"list"}
+	}
 	if len(args) == 1 && args[0] != "list" {
 		name := strings.ToLower(strings.TrimSpace(args[0]))
 		for _, item := range schemas {
 			if item["name"] != name {
 				continue
 			}
-			actions := []output.NextAction{{Label: "List every schema", Argv: []string{"agentctl", "schema", "list"}, Mutates: false, SideEffectClass: output.ReadOnly}}
+			var actions []output.NextAction
 			if name == "delegate-request" {
 				actions = append(actions, output.NextAction{Label: "Read the delegate request contract", Argv: []string{"agentctl", "help", "delegate"}, Mutates: false, SideEffectClass: output.ReadOnly})
 			}
@@ -249,18 +253,7 @@ func (a *app) examplesCommand(renderer output.Renderer, args []string) *output.E
 	if len(args) != 0 {
 		return output.NewError(output.CodeUsage, "examples takes no arguments", false)
 	}
-	examples := [][]string{
-		{"agentctl", "orient"},
-		{"agentctl", "route", "explain", "--", "glm"},
-		{"agentctl", "dispatch", "--route", "m5 sol", "--title", "Review change", "--prompt-file", "task.md", "--idempotency-key", "review-change-v1", "--plan"},
-		{"agentctl", "run", "--adapter", "codex", "--", "codex", "exec", "..."},
-		{"agentctl", "run", "--prompt-file", "task.md", "--prompt-delivery", "argv", "--", "codex", "exec", "--json"},
-		{"agentctl", "fanout", "--manifest", "fanout.json"},
-		{"agentctl", "skills", "plan"},
-		{"agentctl", "subscribe", "create", "--execution", "exec-...", "--kind", "terminal,attention", "--destination", "file", "--target", "/absolute/events.ndjson"},
-		{"agentctl", "knowledge", "compile", "--source", "source.json=/checkout", "--output", "/bundle"},
-		{"agentctl", "context", "--bundle", "/bundle", "--query", "deployment", "--render", "/context.md"},
-	}
+	examples := helpTopics()["examples"].Examples
 	lines := make([]output.Line, 0, len(examples))
 	for _, argv := range examples {
 		lines = append(lines, output.Line{Lead: "example", Fields: []output.Field{{Name: "argv", Value: argv}}})

@@ -88,5 +88,5 @@ type ErrorDocument struct {
 	OK            bool      `json:"ok"`
 	SchemaVersion int       `json:"schema_version"`
 	Error         *Error    `json:"error"`
-	Warnings      []Warning `json:"warnings"`
+	Warnings      []Warning `json:"warnings,omitempty"`
 }

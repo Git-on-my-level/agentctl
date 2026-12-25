@@ -57,8 +57,8 @@ type SuccessDocument struct {
 	OK            bool         `json:"ok"`
 	SchemaVersion int          `json:"schema_version"`
 	Result        any          `json:"result"`
-	Warnings      []Warning    `json:"warnings"`
-	NextActions   []NextAction `json:"next_actions"`
+	Warnings      []Warning    `json:"warnings,omitempty"`
+	NextActions   []NextAction `json:"next_actions,omitempty"`
 }
 
 type Field struct {
@@ -80,6 +80,15 @@ type Renderer struct {
 	Writer       io.Writer
 	Warnings     []Warning
 	warningsSent *atomic.Bool
+	// ErrorWriter receives failures as one CompactError line. Internal
+	// renderers leave it nil and keep the full ErrorDocument on Writer.
+	ErrorWriter io.Writer
+	// FullErrors keeps the complete document, in Mode, on ErrorWriter.
+	FullErrors bool
+	// HelpCommand is the fallback recovery command for errors without actions.
+	HelpCommand string
+	// WriteSent reports whether the failed invocation may have written state.
+	WriteSent func(*Error) bool
 }
 
 func (r Renderer) WithWarnings(warnings ...Warning) Renderer {
@@ -94,7 +103,7 @@ func (r Renderer) Success(value Success) error {
 	}
 	warnings := append(r.claimWarnings(), value.Warnings...)
 	if r.Mode == JSON {
-		return writeJSON(r.Writer, SuccessDocument{OK: true, SchemaVersion: 1, Result: value.Result, Warnings: nonNilWarnings(warnings), NextActions: nonNilActions(value.NextActions)})
+		return writeJSON(r.Writer, SuccessDocument{OK: true, SchemaVersion: 1, Result: value.Result, Warnings: warnings, NextActions: value.NextActions})
 	}
 	for _, line := range value.Lines {
 		if _, err := fmt.Fprintln(r.Writer, RenderLine(line)); err != nil {
@@ -113,15 +122,21 @@ func (r Renderer) Success(value Success) error {
 }
 
 func (r Renderer) Failure(err *Error) error {
-	if r.Writer == nil {
-		return errors.New("output writer is nil")
-	}
 	if err == nil {
 		err = NewError(CodeInternal, "internal error", false)
 	}
+	if r.ErrorWriter != nil {
+		if !r.FullErrors {
+			return r.compactFailure(err)
+		}
+		r.Writer = r.ErrorWriter
+	}
+	if r.Writer == nil {
+		return errors.New("output writer is nil")
+	}
 	warnings := append(r.claimWarnings(), err.Warnings...)
 	if r.Mode == JSON {
-		return writeJSON(r.Writer, ErrorDocument{OK: false, SchemaVersion: 1, Error: err, Warnings: nonNilWarnings(warnings)})
+		return writeJSON(r.Writer, ErrorDocument{OK: false, SchemaVersion: 1, Error: err, Warnings: warnings})
 	}
 	fields := []Field{{"code", err.Code}, {"exit", err.ExitCode}, {"retryable", err.Retryable}, {"message", err.Message}}
 	keys := make([]string, 0, len(err.Details))
@@ -241,16 +256,4 @@ func writeJSON(w io.Writer, value any) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	return enc.Encode(value)
-}
-func nonNilWarnings(v []Warning) []Warning {
-	if v == nil {
-		return []Warning{}
-	}
-	return v
-}
-func nonNilActions(v []NextAction) []NextAction {
-	if v == nil {
-		return []NextAction{}
-	}
-	return v
 }

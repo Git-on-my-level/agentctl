@@ -69,6 +69,7 @@ func TestSchemaListPublishesEverySchemaArtifact(t *testing.T) {
 		"delegate-request":          "schemas/delegate-request.schema.json",
 		"delegate-result":           "schemas/delegate-result.schema.json",
 		"error":                     "schemas/error.schema.json",
+		"error-line":                "schemas/error-line.schema.json",
 		"event":                     "schemas/event.schema.json",
 		"event-page":                "schemas/event-page.schema.json",
 		"execution":                 "schemas/execution.schema.json",

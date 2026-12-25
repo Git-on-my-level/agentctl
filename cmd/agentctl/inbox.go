@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -136,7 +135,6 @@ func (a *app) inbox(ctx context.Context, renderer output.Renderer, c common, arg
 	childQueryCtx, cancelChildQueries := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancelChildQueries()
 	items := make([]inboxExecution, 0, opts.limit)
-	unacked, ordered := make([]inboxExecution, 0, opts.limit), make([]inboxExecution, 0, opts.limit)
 	matched := 0
 	for i := len(executions) - 1; i >= 0; i-- {
 		execution := executions[i]
@@ -181,19 +179,10 @@ func (a *app) inbox(ctx context.Context, renderer output.Renderer, c common, arg
 			item.NextActions[j] = scopeInboxAction(item.NextActions[j], c)
 		}
 		matched++
-		if item.Unreconciled && item.RenotifyAgeSeconds != nil {
-			unacked = append(unacked, item)
-		} else {
-			ordered = append(ordered, item)
+		// The walk is newest first, the order recent uses.
+		if len(items) < opts.limit {
+			items = append(items, item)
 		}
-	}
-	// Prioritize unacknowledged terminals by age before applying the page cap.
-	sort.SliceStable(unacked, func(i, j int) bool { return *unacked[i].RenotifyAgeSeconds > *unacked[j].RenotifyAgeSeconds })
-	for _, item := range append(unacked, ordered...) {
-		if len(items) == opts.limit {
-			break
-		}
-		items = append(items, item)
 	}
 	lines := make([]output.Line, 0, len(items))
 	for _, item := range items {
@@ -243,7 +232,7 @@ func parseInbox(args []string) (inboxOptions, *output.Error) {
 	opts := inboxOptions{limit: 20, staleAfter: defaultInboxStaleAfter}
 	for i := 0; i < len(args); i++ {
 		if i+1 >= len(args) {
-			return opts, output.NewError(output.CodeUsage, args[i]+" requires a value", false)
+			return opts, missingFlagValue("inbox", args[i])
 		}
 		flag, value := args[i], strings.TrimSpace(args[i+1])
 		i++
@@ -422,7 +411,6 @@ func inboxRecoveryGuidance(execution model.Execution, mode output.Mode) (*inboxR
 				break
 			}
 		}
-		actions = append(actions, output.NextAction{Label: "Review native ownership and lifecycle", Argv: []string{"agentctl", "help", "run"}, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
 		return recovery, actions
 	}
 	if execution.Authority != model.AuthorityMultica {
@@ -471,7 +459,6 @@ func inboxRecoveryGuidance(execution model.Execution, mode output.Mode) (*inboxR
 			recovery.Limitations = append(recovery.Limitations, "await refreshes the journal and may acknowledge terminal collection; supervisor status only inspects the service and does not start it or refresh this item")
 			actions = append(actions,
 				output.NextAction{Label: "Inspect the configured refresh supervisor", Argv: []string{"agentctl", "supervisor", "status", "--output", string(mode)}, SideEffectClass: output.ReadOnly, Preconditions: []string{"the supervisor serves the same state directory as this journal"}},
-				output.NextAction{Label: "Review explicit authority refresh and collection semantics", Argv: []string{"agentctl", "help", "await"}, SideEffectClass: output.ReadOnly, Preconditions: []string{}},
 			)
 		}
 	}
@@ -487,7 +474,7 @@ func scopeInboxAction(action output.NextAction, c common) output.NextAction {
 		// The selected journal may belong to a different state directory; no
 		// supervisor socket identity was established by this cached projection.
 		action.Argv = []string{"agentctl", "help", "supervisor"}
-		action.Label = "Discover supervisor scope before inspection"
+		action.Label = "Check which state directory the supervisor serves"
 		action.Preconditions = []string{}
 		return action
 	}
