@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -64,16 +65,32 @@ type app struct {
 	// doctor folds into its readiness report. Production leaves it nil and
 	// dials the socket; tests inject a bounded fake health response.
 	supervisorHealthProbe func(context.Context) (supervisor.Status, error)
+	// inlineErrors writes full error documents to stdout, as the detached
+	// worker does; in-process tests use it to assert error details.
+	inlineErrors bool
 }
 type common struct {
 	mode                                                        output.Mode
 	profile, contextFile, configPath, configBundle, journalPath string
 	explain                                                     bool
+	// jsonRequested records an explicit --json or --output json; help is plain
+	// text otherwise.
+	jsonRequested bool
+	// wrote is shared by every copy of one invocation's options.
+	wrote *atomic.Bool
 	// journalBusyBudget bounds internal retry of journal lock contention; 0
 	// keeps the historical two-attempt open.
 	journalBusyBudget     time.Duration
 	journalBusyBudgetFlag string
 	journalBusyBudgetSet  bool
+}
+
+// noteWrite records that this invocation committed or sent a write, which its
+// error line reports as write_sent.
+func (c common) noteWrite() {
+	if c.wrote != nil {
+		c.wrote.Store(true)
+	}
 }
 
 func main() {
@@ -131,7 +148,14 @@ func (a *app) run(ctx context.Context, args []string) int {
 		return a.detachedNativeWorker(ctx)
 	}
 	commonArgs, rest, parseErr := a.parseCommon(args)
-	renderer := output.Renderer{Mode: commonArgs.mode, Writer: a.stdout}
+	commonArgs.wrote = &atomic.Bool{}
+	renderer := output.Renderer{Mode: commonArgs.mode, Writer: a.stdout, ErrorWriter: a.stderr, FullErrors: commonArgs.explain, HelpCommand: helpCommandFor(rest),
+		WriteSent: func(problem *output.Error) bool {
+			return commonArgs.wrote.Load() || mayWriteFiles(rest, problem.Code)
+		}}
+	if a.inlineErrors {
+		renderer.ErrorWriter = nil
+	}
 	if parseErr != nil {
 		return a.fail(renderer, output.NewError(output.CodeUsage, parseErr.Error(), false))
 	}
@@ -140,7 +164,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 		renderer = a.startAutomaticMaintenance(ctx, renderer, commonArgs)
 	}
 	if len(rest) == 0 {
-		return a.help(renderer, "")
+		return a.help(renderer, commonArgs, nil)
 	}
 	// Discovery must keep working even with a malformed budget override.
 	switch rest[0] {
@@ -153,7 +177,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 		commonArgs.journalBusyBudget = budget
 	}
 	if topic, ok := inlineHelpTopic(rest); ok {
-		return a.help(renderer, topic)
+		return a.help(renderer, commonArgs, strings.Fields(topic))
 	}
 	var err *output.Error
 	switch rest[0] {
@@ -170,9 +194,13 @@ func (a *app) run(ctx context.Context, args []string) int {
 	case "update":
 		err = a.updateCommand(ctx, renderer, commonArgs, rest[1:])
 	case "help", "--help", "-h":
-		topic := strings.Join(rest[1:], " ")
-		return a.help(renderer, topic)
+		return a.help(renderer, commonArgs, rest[1:])
+	case "portable":
+		return a.help(renderer, commonArgs, rest)
 	case "version", "--version":
+		if len(rest) != 1 {
+			return a.fail(renderer, unexpectedArgument("version", rest[1]))
+		}
 		_ = renderer.Success(output.Success{Result: map[string]any{"version": version}, Lines: []output.Line{{Lead: "agentctl", Fields: []output.Field{{Name: "version", Value: version}}}}})
 		return 0
 	case "id":
@@ -249,14 +277,13 @@ func (a *app) run(ctx context.Context, args []string) int {
 		err = a.examplesCommand(renderer, rest[1:])
 	default:
 		err = output.NewError(output.CodeUsage, "unknown command", false).WithDetail("command", rest[0])
+		if strings.HasPrefix(rest[0], "-") {
+			err = output.NewError(output.CodeUsage, "unknown flag", false).WithDetail("flag", rest[0])
+		}
 		if rest[0] != "ps" && rest[0] != "agents" {
 			if suggestion, ok := suggestCommand(rest[0]); ok {
-				actionArgv := []string{"agentctl", "help", suggestion}
-				if _, hasTopic := helpTopics()[suggestion]; !hasTopic {
-					actionArgv = []string{"agentctl", suggestion}
-				}
 				err = err.WithDetail("suggestion", suggestion).WithActions(output.NextAction{
-					Label: "Show help for the closest command", Argv: actionArgv,
+					Label: "Show help for the closest command", Argv: []string{"agentctl", "help", suggestion},
 					Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{},
 				})
 			}
@@ -264,14 +291,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 	}
 	if err != nil {
 		if err.Code == output.CodeUsage && len(err.NextActions) == 0 {
-			topic := rest[0]
-			if topic == "ps" || topic == "list" {
-				topic = "recent"
-			}
-			if topic == "agents" {
-				topic = "delegate"
-			}
-			err.NextActions = append(err.NextActions, output.NextAction{Label: "Discover command usage", Argv: []string{"agentctl", "help", topic}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
+			err.NextActions = append(err.NextActions, output.NextAction{Label: "Show command usage", Argv: strings.Fields(helpCommandFor(rest)), Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
 		}
 		return a.fail(renderer, err)
 	}
@@ -298,7 +318,8 @@ func (a *app) startAutomaticMaintenance(ctx context.Context, renderer output.Ren
 // that are about to create external work. Explicit maintenance commands own
 // their own side effects and therefore do not need this hook.
 func invocationAllowsAutomaticMaintenance(args []string) bool {
-	if len(args) == 0 {
+	// A bare command only reports usage; it creates no external work.
+	if len(args) < 2 {
 		return false
 	}
 	for _, arg := range args[1:] {
@@ -408,11 +429,13 @@ func (a *app) parseCommon(args []string) (common, []string, error) {
 			}
 			outputFlag = v
 			c.mode = mode
+			c.jsonRequested = mode == output.JSON
 		case "--json":
 			if outputFlag != "" && outputFlag != string(output.JSON) {
 				return c, nil, fmt.Errorf("--json conflicts with --output %s", outputFlag)
 			}
 			jsonFlag = true
+			c.jsonRequested = true
 			c.mode = output.JSON
 		case "--profile":
 			v, e := take()
@@ -469,7 +492,7 @@ func (a *app) parseCommon(args []string) (common, []string, error) {
 func (a *app) knowledgeCommand(ctx context.Context, renderer output.Renderer, args []string) *output.Error {
 	result, textLines, err := knowledgecmd.Run(ctx, args, knowledgecmd.IO{Now: a.now})
 	if err != nil {
-		return output.Wrap(output.CodeUsage, "knowledge command failed", false, err)
+		return output.Wrap(output.CodeUsage, "knowledge command failed", false, err).WithDetail("cause", err.Error())
 	}
 	lines := make([]output.Line, 0, len(textLines))
 	for _, line := range textLines {
@@ -570,8 +593,6 @@ func (a *app) routeExplainQuery(renderer output.Renderer, c common, query string
 	case "need_this_host":
 		warnings = append(warnings, output.Warning{Code: "route_this_host_unset", Message: "the configured route catalog does not identify this machine; local versus remote placement is unknown"})
 		actions = append(actions, output.NextAction{Label: "Inspect route configuration", Argv: []string{"agentctl", "config", "show"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
-	case "local":
-		actions = append(actions, output.NextAction{Label: "Discover direct run", Argv: []string{"agentctl", "help", "run"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
 	}
 	if err := renderer.Success(output.Success{Result: result, Lines: lines, Warnings: warnings, NextActions: actions}); err != nil {
 		return output.Wrap(output.CodeInternal, "write output", false, err)
@@ -1202,7 +1223,7 @@ func (a *app) events(ctx context.Context, renderer output.Renderer, c common, ar
 	query := contracts.EventQuery{}
 	for i := 1; i < len(args); i++ {
 		if i+1 >= len(args) {
-			return output.NewError(output.CodeUsage, args[i]+" requires a value", false)
+			return missingFlagValue("events", args[i])
 		}
 		flag := args[i]
 		value := args[i+1]
@@ -1658,7 +1679,6 @@ func writeExecutionReported(renderer output.Renderer, e model.Execution, operati
 	}
 	if operation == "run" {
 		warnings = append(warnings, output.Warning{Code: "foreground_execution_owned", Message: "foreground run is owned by this process and has no default wall-clock timeout; use delegate --detach for parent-independent structured native work, or dispatch for Multica-owned durable work"})
-		actions = append(actions, output.NextAction{Label: "Review run ownership and lifecycle", Argv: []string{"agentctl", "help", "run"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
 	}
 	if !e.State.Terminal() {
 		label := "Wait without timeout"

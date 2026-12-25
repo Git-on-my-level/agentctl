@@ -180,7 +180,7 @@ func (a *app) dispatchCommand(ctx context.Context, renderer output.Renderer, c c
 			return problem
 		}
 	}
-	journal := scopedJournal{path: initialJournal.Path(), busyBudget: c.journalBusyBudget}
+	journal := scopedJournal{path: initialJournal.Path(), busyBudget: c.journalBusyBudget, onCommit: c.noteWrite}
 	initialJournal.Close()
 	reused := found
 	routeOnlineCheckedNow := false
@@ -310,7 +310,6 @@ func (a *app) dispatchCommand(ctx context.Context, renderer output.Renderer, c c
 	actions := []output.NextAction{
 		{Label: "Wait for Multica progress", Argv: []string{"agentctl", "await", created.ID.String(), "--output", string(renderer.Mode)}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}},
 		{Label: "Inspect cached status", Argv: []string{"agentctl", "status", created.ID.String(), "--output", string(renderer.Mode)}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}},
-		{Label: "Discover durable callback setup", Argv: []string{"agentctl", "help", "subscribe"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{"choose an explicit callback destination and target"}},
 	}
 	if err := renderer.Success(output.Success{Result: result, Warnings: warnings, Lines: lines, NextActions: actions}); err != nil {
 		return output.Wrap(output.CodeInternal, "write output", false, err)

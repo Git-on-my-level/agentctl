@@ -334,7 +334,7 @@ func TestInboxReNotifyPersistsUntilAcknowledgement(t *testing.T) {
 	}
 }
 
-func TestInboxAgedUnacknowledgedTerminalSurvivesLimitInCommandOutput(t *testing.T) {
+func TestInboxPageIsNewestFirstWithinTheDefaultLimit(t *testing.T) {
 	journalPath := filepath.Join(testutil.TempDir(t), "state", "journal.db")
 	// Stamp the acknowledgement epoch two weeks in the past on first open, so
 	// the seeded terminals below are post-epoch like a journal that has been in
@@ -364,9 +364,8 @@ func TestInboxAgedUnacknowledgedTerminalSurvivesLimitInCommandOutput(t *testing.
 		t.Fatal(err)
 	}
 
-	// Backdate the last execution's terminal to a week ago. Its result was
-	// never collected, so it must keep resurfacing: it leads the page ahead of
-	// 25 fresh unacknowledged terminals and never falls off the default limit.
+	// Backdate the newest execution's terminal to a week ago. The page follows
+	// creation order, whatever the renotification age.
 	journal, err = store.Open(journalPath, store.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -406,9 +405,12 @@ func TestInboxAgedUnacknowledgedTerminalSurvivesLimitInCommandOutput(t *testing.
 	}
 	first := document.Result.Executions[0]
 	if first.ID != aged.ID || !first.Unreconciled || first.RenotifyAgeTier != "persistent" || first.RenotifyAgeSeconds == nil {
-		t.Fatalf("aged unacknowledged terminal did not lead the page: first=%#v", first)
+		t.Fatalf("newest execution did not lead the page: first=%#v", first)
 	}
-	for _, item := range document.Result.Executions[1:] {
+	for i, item := range document.Result.Executions[1:] {
+		if item.CreatedAt.After(document.Result.Executions[i].CreatedAt) {
+			t.Fatalf("row %d is newer than the row before it", i+1)
+		}
 		if !item.Unreconciled || item.RenotifyAgeTier != "fresh" {
 			t.Fatalf("follower projection=%#v", item)
 		}
@@ -445,7 +447,7 @@ func TestInboxNativeRecoveryUsesRecordedOwnerScope(t *testing.T) {
 		t.Fatalf("missing owner limitation: %+v", item.Recovery)
 	}
 	assertInboxRecoveryReadOnly(t, item.NextActions)
-	if len(item.NextActions) != 3 || item.NextActions[2].Argv[1] != "help" || item.NextActions[2].Argv[2] != "run" {
+	if len(item.NextActions) != 2 {
 		t.Fatalf("native actions=%+v", item.NextActions)
 	}
 
@@ -484,7 +486,7 @@ func TestInboxMulticaRecoveryRequiresExactBoundIssue(t *testing.T) {
 		t.Fatalf("Multica recovery=%+v", item)
 	}
 	assertInboxRecoveryReadOnly(t, item.NextActions)
-	if len(item.NextActions) != 4 || item.NextActions[2].Argv[1] != "supervisor" || item.NextActions[3].Argv[2] != "await" {
+	if len(item.NextActions) != 3 || item.NextActions[2].Argv[1] != "supervisor" {
 		t.Fatalf("Multica actions=%+v", item.NextActions)
 	}
 	encoded, err := json.Marshal(item)
@@ -510,7 +512,7 @@ func TestInboxMulticaRecoveryRequiresExactBoundIssue(t *testing.T) {
 				candidate.Capabilities.Items[0].Constraints = map[string]any{"scope": "bound_issue"}
 			}
 			projected, _ := projectInbox(candidate, now, time.Hour, store.AcknowledgementIndex{}, output.JSON)
-			if projected.Recovery.Route != "bound_multica_authority" || len(projected.NextActions) != 4 {
+			if projected.Recovery.Route != "bound_multica_authority" || len(projected.NextActions) != 3 {
 				t.Fatalf("bound-issue refresh was not advertised: %+v", projected)
 			}
 		})

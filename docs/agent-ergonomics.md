@@ -78,7 +78,9 @@ do not change the command result or exit code:
 warning code=agentctl_update_available current_version=v0.3.2 latest_version=v0.3.3 release_url=https://github.com/Git-on-my-level/agentctl/releases/tag/v0.3.3
 ```
 
-Errors follow the same compact grammar:
+Errors are one JSON line on stderr in either mode; see the
+[error contract](#error-contract). With `--explain`, text mode prints this
+longer form on stderr:
 
 ```text
 error code=ambiguous_reference exit=4 retryable=false ref="purple-monkey"
@@ -94,7 +96,6 @@ JSON output contains:
   "ok": true,
   "schema_version": 1,
   "result": {},
-  "warnings": [],
   "next_actions": [
     {
       "label": "Wait through execution deadline",
@@ -107,6 +108,9 @@ JSON output contains:
 }
 ```
 
+`warnings` and `next_actions` are omitted when empty. A `next_actions` entry is
+specific to this result; generic help pointers are not added.
+
 `next_actions` uses argv arrays, not prose commands requiring shell parsing.
 `argv` is always a pure argument vector: shell syntax such as redirection never
 appears in it. When an action reads stdin from a file, the file is named in the
@@ -114,17 +118,16 @@ separate `stdin_from` field, and the caller pipes that file into `argv`'s stdin.
 Actions include required preconditions and whether they mutate state. They are
 derived from the durable execution contract: a bounded run points at its
 recorded deadline, while an unbounded run recommends `await --no-timeout` as
-an explicit unbounded observer. Background results also offer subscription
-discovery for callers that cannot block.
+an explicit unbounded observer.
 
 Normal success emits no decorative banners. Bounded JSON mode writes exactly
 one JSON document to stdout. An explicitly streaming JSON command writes one
-document per line and no terminal summary outside the stream. Diagnostics never
-mix with stdout. Text diagnostics go to stderr by default; `--diagnostics json`
-makes each stderr diagnostic one JSON line using a separate diagnostic schema.
+document per line and no terminal summary outside the stream. Errors and
+diagnostics never mix with stdout: a failed command writes nothing there.
 
-Warnings are typed, bounded notices. They may appear on either success or error
-documents and never change `ok`, the primary error, or the process exit code.
+Warnings are typed, bounded notices. They may appear on success documents and on
+`--explain` error documents, and never change `ok`, the primary error, or the
+process exit code.
 
 ## Invocation-triggered release updates
 
@@ -192,13 +195,28 @@ candidate reports a different epoch or cannot answer. `--allow-live-owners` over
 
 ## Error contract
 
-Errors include:
+A failed command writes one JSON line of at most 300 bytes to stderr, nothing to
+stdout, and exits nonzero ([`error-line`](../schemas/error-line.schema.json)):
+
+```json
+{"code":"usage","message":"unknown recent flag: --bogus","retryable":false,"write_sent":false,"next":"agentctl help recent"}
+```
+
+- `message` names the offending token or the `diagnostic_code`, and is the only
+  field that is shortened to fit.
+- `next` is one POSIX shell command to run next.
+- `retryable` is true only for transient failures.
+- `write_sent` is true when this invocation may already have written the journal,
+  local files, or an external system. Recover with the same request key.
+
+`--explain` writes the full document to stderr instead, with every detail,
+candidate, and action ([`error`](../schemas/error.schema.json)). Paths such as
+`error.details.report` in these docs refer to this document:
 
 ```json
 {
   "ok": false,
   "schema_version": 1,
-  "warnings": [],
   "error": {
     "code": "ambiguous_reference",
     "message": "Reference 'purple-monkey' matches two executions.",
@@ -223,8 +241,8 @@ failed. Their `result.state` carries subject outcome.
 
 `await` is intentionally outcome-sensitive: completed returns success; failed,
 cancelled, orphaned, attention (when requested as a stop condition), timeout,
-or conflicted/unknown outcome returns an error document with the last bounded
-execution/event reference in `details`.
+or conflicted/unknown outcome returns an error whose `--explain` details hold the last
+bounded execution/event reference.
 
 | Exit | Error code(s) | Meaning |
 | ---: | --- | --- |
@@ -513,9 +531,9 @@ escape for callers that intentionally need weaker or broader behavior:
   actionable set; `has_more` alone never told a caller how large the backlog was.
   `work_health` describes task/collection state while `tool_health` repeats
   normalized liveness; `tool_unreachable` explicitly does not assert task
-  failure. Unacknowledged terminals re-notify until deliberately collected:
-  they lead the page oldest-terminal-first, so a week-old uncollected result
-  cannot be buried under newer activity, and each carries `renotify_age_seconds`
+  failure. Unacknowledged terminals re-notify until deliberately collected.
+  Rows are newest first, as in `recent`; `total` and `has_more` show when older
+  work is off the page, and `--limit` widens it. Each carries `renotify_age_seconds`
   plus a `renotify_age_tier` (`fresh` under a day, `aging` under three days,
   `persistent` beyond) derived purely from the terminal event. Aging never
   removes an item; only an acknowledgement stamp does, and that stamp is a
@@ -622,12 +640,15 @@ Default output is quiet (both JSON and the explicit text projection):
 
 ## Self-description
 
-`agentctl help` lists the command surface. `agentctl help <topic>` is the
-progressive, just-in-time contract: it returns usage, defaults, examples, and
-typed `next_actions` that point to related topics. `agentctl schema`,
+`agentctl help` is plain text of at most 2 KB, core loop first. `agentctl help
+<topic>` and `agentctl <topic> --help` are the progressive, just-in-time contract:
+usage, notes, and an example in at most 1.5 KB. Both exit 0 and touch no state.
+`agentctl help <topic> --json` returns every note of one topic, and
+`agentctl help --all --json` the whole catalog. Longer guidance lives in
+`agentctl help portable <topic>`. `agentctl schema`,
 `agentctl capabilities`, and `agentctl doctor` expose the live contract and
 readiness rather than requiring an agent to rely on a stale skill. JSON is
-already the default; use `--output text` when a human-readable projection is
+the default for results; use `--output text` when a human-readable projection is
 preferable.
 
 Every JSON schema and adapter manifest includes a version and canonical docs

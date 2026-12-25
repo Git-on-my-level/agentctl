@@ -201,7 +201,7 @@ func runGit(t *testing.T, cwd string, args ...string) {
 func TestWorkspaceGroupAndSubcommandAgreeInHelp(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	a := testApp(&stdout, &stderr)
-	if code := a.run(context.Background(), []string{"--output", "json", "help"}); code != 0 {
+	if code := a.run(context.Background(), []string{"help", "--all", "--json"}); code != 0 {
 		t.Fatalf("help exit=%d output=%s", code, stdout.String())
 	}
 	var document struct {

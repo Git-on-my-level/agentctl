@@ -2044,6 +2044,7 @@ func (a *app) cancelNative(ctx context.Context, renderer output.Renderer, c comm
 	if source.Empty() {
 		return output.NewError(output.CodeCapabilityUnavailable, "execution has no exact native source binding", false).WithDetail("execution_id", id.String())
 	}
+	c.noteWrite()
 	if err := runtime.Cancel(ctx, adapter.CancelRequest{Ref: source, Signal: "term", Grace: 5 * time.Second}); err != nil {
 		// No owner is servicing a spool: it is gone, or predates this route.
 		return mapAdapterError("native cancellation failed", err).WithDetail("execution_id", id.String()).WithActions(orphanIfGoneAction(id))
@@ -2096,6 +2097,7 @@ func (a *app) cancelMulticaForward(ctx context.Context, renderer output.Renderer
 		Adapter: execution.Adapter, Kind: "multica_run", OpaqueID: run, Issue: issue, Run: run,
 		Profile: profile, Endpoint: endpoint, Workspace: workspace,
 	}
+	c.noteWrite()
 	if err := runtime.Cancel(ctx, adapter.CancelRequest{Ref: ref}); err != nil {
 		return mapAdapterError("Multica cancel request failed", err).WithDetail("execution_id", id.String())
 	}
@@ -2203,7 +2205,7 @@ func (a *app) runtimeAdapter(c common, name, issue, run string) (adapter.Adapter
 func (a *app) resolveProfile(c common) (string, config.Profile, *output.Error) {
 	resolution, err := configResolution(c)
 	if err != nil {
-		return "", config.Profile{}, output.Wrap(output.CodeNotFound, "load profile config", false, err)
+		return "", config.Profile{}, output.Wrap(output.CodeNotFound, "load profile config", false, err).WithDetail("cause", err.Error())
 	}
 	name, profile, err := resolution.Config.ResolveProfile(c.profile)
 	if err != nil {
@@ -2221,7 +2223,7 @@ func (a *app) openWriteContext(ctx context.Context, c common) (*store.Journal, *
 	if err != nil {
 		return nil, output.Wrap(output.CodeInternal, "resolve journal path", false, err)
 	}
-	journal, err := openJournalWithBusyBudget(ctx, path, store.Options{}, false, c.journalBusyBudget)
+	journal, err := openJournalWithBusyBudget(ctx, path, store.Options{OnCommit: c.noteWrite}, false, c.journalBusyBudget)
 	if err != nil {
 		return nil, mapStoreError("open journal", err)
 	}
@@ -2251,7 +2253,7 @@ func (a *app) openExecutionWriteOwned(c common, id ids.ExecutionID) (*store.Jour
 		return nil, model.Execution{}, output.Wrap(output.CodeInternal, "resolve journal path", false, err)
 	}
 	for {
-		journal, openErr := store.Open(path, store.Options{LockTimeout: 2 * time.Second})
+		journal, openErr := store.Open(path, store.Options{LockTimeout: 2 * time.Second, OnCommit: c.noteWrite})
 		if openErr == nil {
 			execution, getErr := journal.GetExecution(context.Background(), id)
 			if getErr != nil {

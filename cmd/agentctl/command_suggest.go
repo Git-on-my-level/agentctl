@@ -8,24 +8,27 @@ var userCommands = []string{
 	"admission", "anx", "attach", "await", "await-any", "bootstrap", "cancel",
 	"capabilities", "children", "config", "context", "continue", "data", "delegate",
 	"dispatch", "doctor", "events", "examples", "fanout", "help", "id", "identity",
-	"inbox", "knowledge", "orient", "promote", "recent", "reconcile", "result",
+	"inbox", "knowledge", "orient", "portable", "promote", "recent", "reconcile", "result",
 	"route", "run", "schema", "skills", "status", "steer", "subscribe", "supervisor",
 	"update", "version", "workspace",
 }
 
-func suggestCommand(name string) (string, bool) {
+func suggestCommand(name string) (string, bool) { return closestName(name, userCommands) }
+
+// closestName accepts one unambiguous candidate within two edits.
+func closestName(name string, candidates []string) (string, bool) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", false
 	}
-	for _, cmd := range userCommands {
+	for _, cmd := range candidates {
 		if strings.EqualFold(name, cmd) {
 			return cmd, true
 		}
 	}
 	best, second := 1<<30, 1<<30
 	match := ""
-	for _, cmd := range userCommands {
+	for _, cmd := range candidates {
 		distance := editDistance(name, cmd)
 		if distance < best {
 			second = best

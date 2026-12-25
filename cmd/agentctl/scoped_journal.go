@@ -19,10 +19,11 @@ import (
 type scopedJournal struct {
 	path       string
 	busyBudget time.Duration
+	onCommit   func()
 }
 
 func (s scopedJournal) with(ctx context.Context, readOnly bool, fn func(*store.Journal) error) error {
-	j, err := openJournalWithBusyBudget(ctx, s.path, store.Options{ReadOnly: readOnly}, true, s.busyBudget)
+	j, err := openJournalWithBusyBudget(ctx, s.path, store.Options{ReadOnly: readOnly, OnCommit: s.onCommit}, true, s.busyBudget)
 	if err != nil {
 		return err
 	}

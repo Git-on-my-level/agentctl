@@ -389,7 +389,7 @@ func TestInvocationHandsOffPendingWithoutWaitingForInstall(t *testing.T) {
 		return nil
 	}
 	returned := make(chan struct{})
-	go func() { a.run(context.Background(), []string{"dispatch"}); close(returned) }()
+	go func() { a.run(context.Background(), []string{"dispatch", "--key", "maintenance"}); close(returned) }()
 	select {
 	case <-returned:
 	case <-time.After(time.Second):

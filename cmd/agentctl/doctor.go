@@ -63,7 +63,7 @@ type doctorReadinessReport struct {
 }
 
 func (a *app) doctorReadiness(ctx context.Context, renderer output.Renderer, c common, args []string) *output.Error {
-	selected, static, full := []string{}, false, false
+	selected, static, full, verbose := []string{}, false, false, false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--adapter":
@@ -76,6 +76,8 @@ func (a *app) doctorReadiness(ctx context.Context, renderer output.Renderer, c c
 			static = true
 		case "--full":
 			full = true
+		case "--verbose":
+			verbose = true
 		default:
 			return output.NewError(output.CodeUsage, "unknown doctor flag", false).WithDetail("flag", args[i])
 		}
@@ -139,7 +141,10 @@ func (a *app) doctorReadiness(ctx context.Context, renderer output.Renderer, c c
 			return mapConfigError("profile is unavailable", resolveErr)
 		}
 		provenance, provenanceErr := config.Doctor(ctx, cfg, c.profile)
-		report.Config = doctorConfig{Path: configPath, Status: "ready", Profile: name, AgentPreferences: profile.AgentPreferences, Bundle: resolution.Bundle, Composition: resolution.Composition}
+		report.Config = doctorConfig{Path: configPath, Status: "ready", Profile: name, Bundle: resolution.Bundle, Composition: resolution.Composition}
+		if verbose || full {
+			report.Config.AgentPreferences = profile.AgentPreferences
+		}
 		if full {
 			report.Config.Provenance = &provenance
 		}

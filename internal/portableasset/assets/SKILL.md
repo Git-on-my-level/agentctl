@@ -15,7 +15,7 @@ Routing, normalized state, durable callbacks, explicit Multica promotion, select
 
 `native.argv`, `native.env`, `native.permissions`. Coding is the default access. An explicit `delegation.unattended_coding_permissions` grant adds Cursor `--force`, Antigravity `--dangerously-skip-permissions`, Claude Code `--permission-mode bypassPermissions`, OpenCode `--auto`, and Devin ACP approval. Codex always keeps `--sandbox workspace-write` with `approval_policy="never"`; `read_only` uses `--sandbox read-only` with the same policy. No permission bypass or command allowlist is added. Expert `run` does not apply the grant. No hand-written cursor/codex argv; no global allowlist edit. Never infer force/yolo, sandbox, or MCP approval on `run`. `delegation.cursor_workspace_trust` adds `--trust`; without it read-only refuses (`workspace_trust_required`). Do not restate `launch_constraints`.
 
-`run --background` rejected since v0.6.0. Parent-background a foreground `run` only if the parent owns lifetime. `delegate --detach` is exclusive with `--wait`. `launch_status`: `launched` normal; `admitted` not native launch; `queued` admission; `handoff` not a finished cloud run. Scratch prompts use `--prompt-stdin`. Only expert `run` accepts `--prompt-delivery`; preserve verified delivery. Never copy prompt bytes into logs. `result <id> --content` exact; `result --unreconciled --summary` bulk. Check JSON `ok` before fields; `head` hides a failing exit. Completion, delivery, and acceptance stay distinct. `orphaned` is neither. stdout is not a result contract. Uncertain remote creation is never a new key. Never overwrite custom skills. `journal_busy`: same invocation, no raw CLI. `--journal-busy-budget` default 120s. Keep `required_argv`.
+`run --background` rejected since v0.6.0. Parent-background a foreground `run` only if the parent owns lifetime. `delegate --detach` is exclusive with `--wait`. `launch_status`: `launched` normal; `admitted` not native launch; `queued` admission; `handoff` not a finished cloud run. Scratch prompts use `--prompt-stdin`. Only expert `run` accepts `--prompt-delivery`; preserve verified delivery. Never copy prompt bytes into logs. `result <id> --content` exact; `result --unreconciled --summary` bulk. Errors: one stderr JSON line, empty stdout; `--explain` adds details. `head` hides a failing exit. Completion, delivery, and acceptance stay distinct. `orphaned` is neither. stdout is not a result contract. Uncertain remote creation is never a new key. Never overwrite custom skills. `journal_busy`: same invocation, no raw CLI. `--journal-busy-budget` default 120s. Keep `required_argv`.
 
 ## Discover
 
@@ -45,7 +45,7 @@ Do not invent an exit action. Load `help portable follow-ups` or `help portable 
 
 ## Load
 
-The full text lives in the binary, matched to its version: `agentctl help portable <topic>` (`--output text` prints Markdown; JSON puts it in `result.body`). `agentctl help portable` lists topics. Load the topic before acting on its commands. Do not act on a truncated read.
+The full text lives in the binary, matched to its version: `agentctl help portable <topic>` prints Markdown. No topic lists them. Load the topic before acting on its commands. Do not act on a truncated read.
 
 - `structured-delegation` — delegate, pool, cloud. `help delegate` wins.
 - `expert-native-path` — expert `run`, fanout. `help run` wins.

@@ -225,7 +225,7 @@ func (a *app) supervisorPlan(renderer output.Renderer, args []string) *output.Er
 	platform, executable, stateDir := "", "", ""
 	for i := 0; i < len(args); i++ {
 		if i+1 >= len(args) {
-			return output.NewError(output.CodeUsage, args[i]+" requires a value", false)
+			return missingFlagValue("supervisor", args[i])
 		}
 		value := args[i+1]
 		i++

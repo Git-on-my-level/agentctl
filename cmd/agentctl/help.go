@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"sort"
 	"strings"
@@ -16,14 +17,16 @@ type commandHelp struct {
 	SideEffectClass output.SideEffectClass `json:"side_effect_class"`
 	Defaults        []string               `json:"defaults"`
 	Examples        [][]string             `json:"examples"`
-	Related         []string               `json:"related_topics"`
+	Related         []string               `json:"related_topics,omitempty"`
+	// Text replaces the generated plain-text body when a topic needs its own.
+	Text string `json:"-"`
 }
 
 func helpTopics() map[string]commandHelp {
 	return map[string]commandHelp{
 		"doctor": {
-			Name: "doctor", Summary: "Answer whether detected agents can launch, be observed, and return results.", Usage: "agentctl doctor [--adapter name] [--static] [--full]",
-			SideEffectClass: output.ReadOnly, Defaults: []string{"checks bootstrap, journal, configuration, supervisor, and detected adapters", "a non-release installed version reports update_check skipped_dev_build", "live capability probes are enabled"},
+			Name: "doctor", Summary: "Answer whether detected agents can launch, be observed, and return results.", Usage: "agentctl doctor [--adapter name] [--static] [--full] [--verbose]",
+			SideEffectClass: output.ReadOnly, Defaults: []string{"checks bootstrap, journal, configuration, supervisor, and detected adapters", "a non-release installed version reports update_check skipped_dev_build", "live capability probes are enabled", "--verbose adds agent_preferences, which config show also reports"},
 			Examples: [][]string{{"agentctl", "doctor"}, {"agentctl", "doctor", "--adapter", "cursor"}}, Related: []string{"bootstrap", "capabilities", "run"},
 		},
 		"bootstrap": {
@@ -55,16 +58,16 @@ func helpTopics() map[string]commandHelp {
 			Name: "delegate", Summary: "Default way to start a native agent: resolve a selector and apply reviewed permission defaults.",
 			Usage:           "agentctl delegate (--request-file path|--request-json json) (--prompt-file path|--prompt-stdin) [--cwd path] [--plan] [--detach] [--wait [--content] [--require-result-source source] [--min-result-bytes n]] [--timeout duration] [--label name ...] [--anx-card card:<slug>] [--authority auto|native|multica]",
 			SideEffectClass: output.ExternalSideEffect,
-			Defaults: []string{"preferred over expert run for kicking off a new agent",
-				"selector.pool asks for a configured capacity pool. Omit selector.model when naming a pool. Choose a pool configured for the desired model. Both policies consider only the candidate’s listed windows, or all windows if the list is absent or empty. The default drain_before_reset policy prefers the earliest of each account’s latest resets. Each included window must fit current usage, local launch debits and expected_cost (0.01) within 1 minus epsilon (0.03). The capacity receipt records the effective policy and choice.",
-				"capacity.policy or a pool policy override of soonest_reset selects the legacy limiting-window reset and switch_threshold rule. Unusable facts, stale observations for included windows or an unreadable journal trigger a warning and the legacy policy. An all-over-threshold pool still runs the least-used account. An account with a fresh included window at used_ratio 1.0 or more never wins while another candidate is eligible (cutoff_exempt applies only when none is), and when every candidate is over its limit exhausted accounts rank last. A family or model request whose resolved harness and model belong to exactly one pool, and that pool runs only that harness and model, chooses its account through that pool as if selector.pool were given and records capacity.inferred_from (model or family); a model in several pools with different candidates or policies warns capacity_pool_inference_ambiguous (pools with identical candidates and policy choose alike, so the first by name is used), and a pool mixing models, a pinned effort, speed, family or version a candidate resolves differently, or no resolvable candidate warns capacity_pool_inference_conflict, and both keep the default account. A model in no pool is unchanged. Remote hosts infer from their own pools; continue stays on the recorded account.",
-				"Account IDs are unavailable as request selectors. launch_debit reserves usage for running work and completions newer than each window's observation. A fresh observation retires measured debits.", "send review feedback or the next instruction to a finished delegated agent with agentctl continue; it resumes the same native session", "a running delegated agent can be redirected with agentctl steer when its plan reports a steer route", `request example: {"schema_version":1,"request_key":"review-01","selector":{"family":"grok"}}`, "parent extracts only explicit constraints; omitted values use compatible reviewed defaults", "authentication is classified before capacity; retryable capacity requires Codex server_overloaded or its exact capacity sentence, ZCode provider code 1308 or parsed HTTP responseStatus 429, or OpenCode structured numeric error.status 429; a bare provider/native 429 does not; other usage-limit/quota/rate-limit wording follows shared classification", "coding launches add Cursor --force, Claude Code --permission-mode bypassPermissions, OpenCode --auto, and Devin ACP one-operation permission approval only when delegation.unattended_coding_permissions is true; Codex stays workspace-write with approval_policy=never", "Native grok (xAI Grok Build) uses -m, optional --reasoning-effort, --cwd, --output-format json and -p. Completed turns resume with -r. Read-only requests use plan mode, a read tool allowlist and no subagents or MCP tools. Only the unattended coding grant adds bypassPermissions for coding.", "selector.settings.access read_only uses Cursor --mode ask and Codex --sandbox read-only and never adds those coding permission flags; ZCode read_only occupies the project config slot. delegate --plan returns launch_constraints from the same check that refuses the launch (zcode_read_only_dotenv_present, zcode_read_only_project_config_present, or zcode_read_only_slot_held; other preparation failures stay zcode_read_only_unavailable). workspace owners is not that lock. OpenCode read_only has no reviewed enforcement mode; Claude Code refuses read_only because blocking edits and shell writes in --print is unverified; Devin refuses read_only because ACP read-only enforcement is unverified; missing coding grants select ACP reject_once and surface attention (cancelled only without a reject option)", "Claude Code coding grant adds --permission-mode bypassPermissions and reports permissions=full; without the grant no permission flag is added and permissions stay constrained", "Cursor --trust requires delegation.cursor_workspace_trust; read_only delegation refuses before launch without this grant", "ZCode --mode yolo bypasses ordinary approval prompts but retains native always-ask checks, so permissions=constrained regardless of the coding grant; harnesses without a reviewed unattended permission recipe are labeled permissions=unsupported and are not given an inferred flag", "Hermes uses chat --format stream-json --model MODEL --query-file - with closed managed stdin; --yolo requires the coding grant and permissions remain constrained; read_only and explicit service speed are refused; continue strips creation overrides on --resume, provider-backed resume is not verified and is degraded", "Codex delegate adds --skip-git-repo-check by default; coding stays workspace-write with approval_policy=never, read_only uses --sandbox read-only with approval_policy=never, and typed approval attention is cancelled after ten minutes with a parent-visible failure", "recent --summary includes by_model from resolved models and unknown otherwise", "preferred entries are the allowlist; configure family/version metadata; omitted host means local", "conflicting or ambiguous selectors launch nothing; no fuzzy matching or fallback", "labels are command metadata, not request fields: pass --label <value> (repeatable); accounts are chosen by a capacity pool: use selector.pool, or name a model or family that exactly one pool runs and agentctl chooses the account by capacity", "invalid requests report sanitized field paths, allowed keys and placeholder examples; a misplaced field that belongs on the command line or in a pool names its exact repair; selection errors return bounded reviewed catalog candidates", "supply exactly one of --request-file (regular non-symlink) or --request-json (inline, visible in argv). Both accept the same strict JSON up to 64 KiB. Keep prompts and secrets out of the request. Use exactly one of --prompt-file or --prompt-stdin", "prompt is separate and never journaled; prompt files must be within cwd and at most 8 MiB", "local plans may probe versions but never write state or run maintenance; remote delegate plans stage request.json in a fresh 0700 directory under remote TMPDIR (umask 077), forward --plan, remove the directory on exit, and disclose that temporary write as transport.request_staged; no local or remote journal admission; inspect native.argv, native.env, and native.permissions before launching", "same profile, request key, and inputs recover original work despite changed defaults; changed inputs conflict", "delegate --wait follows automatic OpenCode recovery from the original ID; JSON reports recovery_chain, and a structured 429 that cannot automatically retry parks with exit 10", `settings example: {"schema_version":1,"request_key":"review-02","selector":{"model":"gpt-6.1-sol","settings":{"access":"read_only"}}}`, "settings live inside the selector: write selector.settings, never a top-level settings object", "omitted selector.settings.access means coding", "Claude Code selector.settings.effort maps to --effort for low, medium, high, xhigh, and max; service speed is unsupported; selector.settings.auto_compact_window (100000 to 1000000 tokens, or 300k) sets CLAUDE_CODE_AUTO_COMPACT_WINDOW for that launch only, is reported in resolved settings, and is refused for other harnesses", "a missing prompt file returns not_found with the absolute path tried and a --prompt-stdin repair whose stdin_from names the file; a literal leading ~ is reported as an unexpanded shell path",
-				"FAILED/CANCELLED key replay reports replayed=true and a new-key retry action (error.details on --wait); it never relaunches", "foreground ownership by default; --detach transfers ownership to a separate agentctl session/process group, returns a durable admission ID (launch_status launched, admitted, or queued), and survives parent exit; no reboot recovery or external context handles", "--detach is incompatible with --wait; collect once with await <id> --content; keep cwd and journal on durable storage", "detached admission is journaled before worker creation; a lost worker receipt returns its known execution ID with launch_status admitted; normal receipts say launched; status/await establish outcome; replay the same request key, never relaunch; replay does not migrate foreground work", "--wait requires a successful execution. Cloud receipt semantics depend on the harness", "without wait a receipt does not assert successful work", "codex-cloud runs codex exec --cloud --env ID ... - with the prompt on stdin (Codex 0.175 or later) and requires a saved environment ID such as <owner>~asenvcfg_<hex>; omit selector.settings.effort, selector.settings.speed and selector.settings.branch because the CLI refuses these overrides and the environment owns repository and ref; name the cloud harness or select a pool explicitly; --wait returns cloud_receipt with the cloud thread ID and the turn's final agent_message after the cloud turn ends, and --content returns that answer; prefer --detach then agentctl await <id> --content for long turns. The default first-turn footer explains that .git is read-only and requests a final message with changes, test results and patch guidance; continue resumes the same cloud thread with the frozen launcher (exec resume --cloud, no --env or -m), so a pooled turn keeps its account", "claude-cloud runs <launcher> --settings '{\"remote\":{\"defaultEnvironmentId\":\"env_...\"}}' --model MODEL --cloud PROMPT in a pseudo-terminal (macOS/Linux) from a checkout whose GitHub origin is the target; it answers the folder-trust prompt once, returns when the session URL appears (90s bound), and records cloud_receipt with collection async_cloud_session: submission, not finished work; failures are claude_cloud_auth_required, claude_cloud_env_invalid, claude_cloud_pty_timeout or cloud_receipt_missing", "claude-cloud takes Anthropic-hosted env_<id> environments resolved like codex-cloud's (ccpool_ and ccarenv_ refused), refuses selector.settings.branch and a selector.settings.repo other than the checkout's origin (delegate_cloud_repo_mismatch), and refuses --content; the profile settings.json is snapshotted and restored if the launcher rewrites it", "claude-cloud appends a git handoff footer (claude/... branch only, WIP commit within 3-5m, final commit with Agentctl-Run: <run_tag> and Agentctl-Status: wip|done|blocked) unless selector.settings.handoff_contract is none; run_tag is sha256(claude-cloud:profile:request_key)[:8]; --plan shows handoff_contract, run_tag and handoff_footer; codex-cloud also accepts handoff_contract default or none and shows its footer in --plan. Other harnesses refuse handoff_contract", "claude-cloud --wait warns claude_cloud_async_submission. COMPLETED confirms submission only. Watch pushes with agentctl await <id> --watch-remote --until done. Other actions include continue <id> (claude -p --cloud SESSION --output-format json PROMPT on the same launcher, no terminal), and <launcher> --teleport SESSION from a clean checkout",
-				"a real codex-cloud, claude-cloud or cursor-cloud launch (never --plan) first runs the chosen launcher's own login status (claude auth status --json, codex login status, or GET /v1/me through the cursor-cloud launcher; 5s, no stdin, no credential file read): signed out, expired or wrong auth method exits 7 authentication_required with diagnostic_code codex_cloud_auth_required, claude_cloud_auth_required or cursor_cloud_auth_required (a missing or revoked CURSOR_API_KEY; refresh_command replaces the launcher's hostctl secret cursor-<acct>-api-key) before anything is journaled and without trying another pool account; details carry account, reason, expires_at, refresh_command, refresh_argv, guardrail and isolated_target plus a next action for the account owner; cloud_auth_expiring_soon (<7 days) and cloud_auth_unverified warnings still launch",
-				"runtime cloud auth failures (expired or revoked Codex tokens, even before thread.started; Claude PTY or follow-up sign-in errors; auth stderr or exit 78) fail with the same diagnostic codes and refresh fields, which --wait attaches to execution_failed; the refresh command is scoped to the launcher's account (claude-<N>-cloud auth login --claudeai, codex-<N>-login or codex-<N> login --device-auth); never bare claude auth login, claude-<N>-login, claude setup-token, bare codex login, or copying auth.json", "codex-cloud environment: selector.settings.environment, else adapters.codex-cloud.environments (or a pool candidate's environments) for the target repository - selector.settings.repo, else the GitHub origin of --cwd; keys owner/repo, bare repo name, or default - else adapters.codex-cloud.environment; a pool skips accounts without one (cloud_candidate_missing_environment) before capacity chooses, fails closed with delegate_cloud_environment_required, and refuses an explicit environment no single pool account owns", "cursor-cloud runs agentctl's own Cursor Cloud Agents API client (https://api.cursor.com/v1): <launcher|agentctl> --agentctl-cursor-cloud launch --repo https://github.com/OWNER/REPO --ref BRANCH --model MODEL - with the prompt on stdin; the repo is the GitHub origin of --cwd (selector.settings.repo must match it, else delegate_cloud_repo_mismatch) and the starting branch is selector.settings.branch, else the checked-out branch, which must be pushed; MODEL may carry [key=value] params; effort, speed, environment and handoff_contract are refused", "cursor-cloud auth: CURSOR_API_KEY from the pool candidate's or adapter's executable (an account launcher such as cursor-2 that exports the key and execs $CURSOR_ACCOUNT_REAL, which agentctl sets to itself), else from agentctl's environment; agentctl never reads a key file and never prints, journals or passes the key in argv", "cursor-cloud --wait blocks until the cloud run ends and returns cloud_receipt (session_id = bc-<uuid> agent, session_url, run_id, run_status, branch, pr_url) plus the run's final reply as --content; prefer --detach then await <id> --content; the agent ID is journaled as soon as the agent exists, so status and await --watch-remote see it while the run works; creates retry with one client-chosen agent ID, so a retry never makes a second agent", "cursor-cloud failures: cursor_cloud_auth_required (exit 7 at preflight), cursor_cloud_repo_not_connected (Cursor's GitHub integration cannot reach the repository), cursor_cloud_quota_exhausted, cursor_cloud_rate_limited, cursor_cloud_access_unavailable, cursor_cloud_model_invalid, cursor_cloud_run_failed (ERROR or EXPIRED), cursor_cloud_run_cancelled, cursor_cloud_status_unavailable; cancel (or a cancelled --wait) asks the API to cancel the active run and records remote_cancel", "cursor-cloud continue <id> sends a follow-up run to the same agent with the frozen launcher (--agentctl-cursor-cloud follow-up --agent ID -), so a pooled agent stays on its account; a follow-up while a run is active fails with cursor_cloud_agent_busy; steering is unavailable", "Devin ACP requires a nonempty valid UTF-8 prompt through managed stdin; invalid delivery or text fails before launch, including plans", "Devin ACP results keep the final assistant message: a message after tool activity replaces earlier narration", "Devin ACP sets and reads back the session model option before the prompt: a configured id that is not one of the session's model values fails with acp_config_value_unavailable instead of running a fuzzy match; events and the terminal record acp_config or acp_config_mismatch", "devin-cloud is reached only by harness devin-cloud: it runs devin acp --cloud, verifies devin_version (the configured model) and repos (the GitHub origin of --cwd) through ACP, works from the pushed remote rather than the local tree, records session_url, and never counts as a workspace owner", "an enabled OpenCode bucket can queue before launch; execution timeout starts at grant; AGENTCTL_ADMISSION_PRIORITY selects interactive or background", "no default execution timeout", "ZCode GLM-5.3-Flash and GLM-5.4 set ZCODE_MODEL and need a provisioned per-model config; GLM-5.3 clears inherited ZCODE_MODEL to keep its configured default", "ZCode resolved.settings.effort is the selected profile reasoningLevel observed at preflight; unknown omits effort with effort_warning; required effort mismatch refuses with zcode_effort_mismatch; follow-up rechecks and replay preserves the observation; native settings are not provider attestation", "remote native delegation uses SSH (AGENTCTL_SSH or ssh on PATH); route.ssh_hosts maps canonical hosts to SSH destinations; the same absolute cwd must already exist remotely; selectors and pools are resolved remotely; a pool route is checked before forwarding the prompt and again at admission; forwarded pools and result assertions require SSH routing-check support at the destination; remote runs always detach; Multica delegation remains unavailable", "Devin selector.settings.effort sets the ACP thought_level option (Devin lists medium, high, max), verified like the model; devin-cloud refuses effort",
-				"--anx-card card:<slug> is sugar for adding the anx.card.<slug> label; delegated runs carrying that label register with Agent Nexus best-effort, spooling when ANX is unreachable, and never block or fail the run"},
-			Examples: [][]string{{"agentctl", "delegate", "--request-json", `{"schema_version":1,"request_key":"review-01","selector":{"family":"grok"}}`, "--prompt-stdin", "--plan"}, {"agentctl", "delegate", "--request-file", "request.json", "--prompt-file", "task.md", "--plan"}, {"agentctl", "delegate", "--request-file", "request.json", "--prompt-file", "task.md", "--wait"}, {"agentctl", "delegate", "--request-file", "request.json", "--prompt-file", "task.md", "--detach"}},
-			Related:  []string{"schema", "config", "run", "dispatch", "result", "recent", "continue", "steer"},
+			Defaults: []string{
+				"the same profile, request key, and inputs recover the original work and never relaunch it; changed inputs conflict",
+				"the selector needs a family, model, or pool; selector.settings.access defaults to coding",
+				"foreground ownership and no execution timeout by default; --detach survives parent exit and excludes --wait",
+				"local plans never write state; remote native delegation uses SSH and always detaches",
+				"capacity pools, permissions, provider, cloud, and SSH contracts: agentctl help portable structured-delegation",
+			},
+			Examples: [][]string{{"agentctl", "delegate", "--request-json", `{"schema_version":1,"request_key":"review-01","selector":{"family":"grok"}}`, "--prompt-file", "task.md", "--wait", "--content"}},
+			Related:  []string{"portable structured-delegation", "await", "result", "continue", "steer"},
+			Text:     delegateHelp,
 		},
 		"admission": {
 			Name: "admission", Summary: "Inspect or share host-local provider slots with native launchers.",
@@ -122,7 +125,7 @@ func helpTopics() map[string]commandHelp {
 			Examples: [][]string{{"agentctl", "dispatch", "--route", "m5 sol", "--title", "Review the release", "--prompt-file", "task.md", "--idempotency-key", "release-review-v1", "--plan"}, {"agentctl", "dispatch", "--route", "m5 sol", "--title", "Review the release", "--prompt-stdin", "--idempotency-key", "release-review-v1"}}, Related: []string{"route", "await", "subscribe", "recent", "promote"},
 		},
 		"recent":           {Name: "recent", Summary: "Discover recent host-local executions without reading prompt or result records.", Usage: "agentctl recent [--limit n] [--state state|terminal|nonterminal] [--liveness value] [--unreconciled] [--adapter name] [--label name ...] [--caller harness|unknown] [--since RFC3339] [--until RFC3339] [--cursor token|--summary]", SideEffectClass: output.ReadOnly, Defaults: []string{"newest 20 executions", "without --summary, --caller or --unreconciled, rows outside the returned page are read only for id, created_at, state, liveness, adapter and labels; every returned row is fully decoded and validated", "--since includes the creation timestamp; --until excludes it", "--cursor preserves creation cutoff and binds journal/filter scope; repeat the original filters", "states and acknowledgements are live per page, not a persisted snapshot", "progress_at is recorded task progress, not probe time; null means unknown history", "--summary aggregates the entire filtered retained set without reading results or acknowledging; token_usage_by_model sums only recorded numeric token counters", "caller attribution is explicitly declared; absent means unknown", "preflight failures are not recorded in this export", "total reports the full filtered set while count reports the returned projection", "host-local journal only", "state and liveness are independent exact filters", "repeated exact label filters use AND semantics", "--unreconciled is terminal work whose result has never been acknowledged", "terminals that predate acknowledgement tracking are not unreconciled", "acknowledgement_source distinguishes result, await, and bulk_reconciled", "paths, prompts, transcripts, and results omitted"}, Examples: [][]string{{"agentctl", "recent"}, {"agentctl", "recent", "--state", "nonterminal", "--liveness", "alive", "--label", "review"}, {"agentctl", "recent", "--liveness", "unreachable"}, {"agentctl", "recent", "--unreconciled"}}, Related: []string{"status", "await", "result"}},
-		"inbox":            {Name: "inbox", Summary: "Explain host-local executions that need collection, intervention, integrity reconciliation, or bounded stale-work review.", Usage: "agentctl inbox [--limit n] [--stale-after duration] [--adapter name] [--label name ...]", SideEffectClass: output.ReadOnly, Defaults: []string{"newest 20 actionable executions", "total reports the full actionable set while count reports the returned projection", "one hour stale-observation bound", "host-local journal only", "unacknowledged terminals lead the page oldest-first with renotify_age_tier until deliberately acknowledged", "terminal failures leave the inbox when result or terminal await acknowledges collection", "conflicted evidence remains actionable after collection", "child_exit_recheck is historical indexed coverage metadata, not present uncollected work; covered-only exits do not warn or auto-continue; complete hydrated execution/ack snapshots plus bounded scoped membership/valid-expiry proof skip collected history before the separate live recheck budget; missing indexed rows retain incomplete coverage; covered children remain obligations until actual collection; inbox rechecks surface waiter loss or subscription expiry/cancellation", "work health and tool liveness are reported separately", "stale recovery guidance uses recorded capability and exact authority bindings; no inferred success or cross-process control", "no adapter probe, native status refresh, result read, or acknowledgement write", "execution paths, prompts, transcripts, and results omitted; action argv preserves explicitly supplied configuration and journal paths"}, Examples: [][]string{{"agentctl", "inbox"}, {"agentctl", "inbox", "--stale-after", "2h", "--label", "review"}}, Related: []string{"recent", "status", "await", "result", "reconcile"}},
+		"inbox":            {Name: "inbox", Summary: "Explain host-local executions that need collection, intervention, integrity reconciliation, or bounded stale-work review.", Usage: "agentctl inbox [--limit n] [--stale-after duration] [--adapter name] [--label name ...]", SideEffectClass: output.ReadOnly, Defaults: []string{"newest 20 actionable executions, newest first", "total reports the full actionable set while count reports the returned projection", "one hour stale-observation bound", "host-local journal only", "unacknowledged terminals carry renotify_age_tier until deliberately acknowledged", "terminal failures leave the inbox when result or terminal await acknowledges collection", "conflicted evidence remains actionable after collection", "child_exit_recheck is historical indexed coverage metadata, not present uncollected work; covered-only exits do not warn or auto-continue; complete hydrated execution/ack snapshots plus bounded scoped membership/valid-expiry proof skip collected history before the separate live recheck budget; missing indexed rows retain incomplete coverage; covered children remain obligations until actual collection; inbox rechecks surface waiter loss or subscription expiry/cancellation", "work health and tool liveness are reported separately", "stale recovery guidance uses recorded capability and exact authority bindings; no inferred success or cross-process control", "no adapter probe, native status refresh, result read, or acknowledgement write", "execution paths, prompts, transcripts, and results omitted; action argv preserves explicitly supplied configuration and journal paths"}, Examples: [][]string{{"agentctl", "inbox"}, {"agentctl", "inbox", "--stale-after", "2h", "--label", "review"}}, Related: []string{"recent", "status", "await", "result", "reconcile"}},
 		"reconcile":        {Name: "reconcile", Summary: "Plan or apply host-local repair for orphaned native executions and old uncollected terminals.", Usage: "agentctl reconcile [--stale-after duration] [--collect-older-than duration] [--legacy-stale-after duration] [--adapter name] [--label name ...] [--include-failures] [--include-legacy-unproven] (--plan|--apply --plan-digest sha256:...)", SideEffectClass: output.LocalOperationalWrite, Defaults: []string{"exactly one of --plan or --apply", "--plan writes nothing", "--apply requires --plan-digest from the reviewed plan and writes nothing when the recomputed candidate ids, actions, and proofs differ", "stale-after defaults to 24h and accepts 1m through 720h", "collect-older-than defaults to 168h (7d) and accepts 1m through 8760h", "a trailing d means exact 24-hour days", "recorded native owners are orphaned when the launcher-recorded PID is provably gone and the last observation is older than stale-after", "a provider queue with no recorded owner or launch can be orphaned after its recorded observation freshness window plus 10s and, for unclaimed detached reservations, the maximum journal retry budget plus bounded preflight time. Recovery records admission_owner_lease_expired and heartbeat_absent", "a numeric session id is not a PID; other rows without the launcher record are ownership_unproven unless --include-legacy-unproven", "--include-legacy-unproven is off by default", "legacy-stale-after defaults to 168h and accepts 72h through 8760h", "a legacy row must be native, match the journal host id, have no launch record, and have a last observation older than legacy-stale-after", "legacy rows are listed under legacy_orphan, included in plan_digest, and recorded with evidence heartbeat_absent", "heartbeat_absent is a multi-day gap from the runner's 10s heartbeat; it is evidence, not proof the process is gone", "the legacy outcome is orphaned with owner_unproven_legacy and is never owner_lost", "a legacy numeric PID that currently exists is left unchanged and reported legacy_pid_present, without comparing start time; one whose absence cannot be proved is left unchanged and reported legacy_pid_unproven", "an unexpired runner lease is left unchanged", "a live PID, an unexpired runner lease, a recent observation, or unproven start identity is left unchanged", "Linux absence is proved only when the recorded pid namespace matches and /proc/1 or the proving process's parent is visible; missing launch start ticks are unproven, not pid reuse", "completed and cancelled terminals older than collect-older-than are stamped bulk_reconciled without reading result content", "bulk_reconciled is shown by recent and status and makes that result eligible for data cleanup", "failed, orphaned, and integrity-conflicted terminals stay uncollected unless --include-failures", "terminals that predate acknowledgement tracking are already reconciled", "journal_host_match compares origin_host_id with the host id stored in this journal and is not a machine fingerprint", "Multica issue state is not changed; local collection stamps are written", "nonterminal Multica executions older than stale-after are reported with their issue binding; reconcile does not call Multica", "repeated --label filters use AND semantics"}, Examples: [][]string{{"agentctl", "reconcile", "--plan"}, {"agentctl", "reconcile", "--stale-after", "24h", "--collect-older-than", "7d", "--adapter", "cursor", "--plan"}, {"agentctl", "reconcile", "--apply", "--plan-digest", "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}, Related: []string{"inbox", "result", "recent"}},
 		"workspace":        {Name: "workspace", Summary: "Group the Git-worktree scoped views of host-local executions.", Usage: "agentctl workspace owners [--path directory]", SideEffectClass: output.ReadOnly, Defaults: []string{"owners is the only subcommand; the bare group name is not a command"}, Examples: [][]string{{"agentctl", "workspace", "owners"}}, Related: []string{"workspace owners", "recent", "status"}},
 		"workspace owners": {Name: "workspace owners", Summary: "Report nonterminal executions launched from Git worktrees.", Usage: "agentctl workspace owners [--path directory]", SideEffectClass: output.ReadOnly, Defaults: []string{"host-local journal only", "all attributed nonterminal executions when --path is omitted", "exact Git worktree match when --path is supplied", "launch-time provenance, never an exclusive lock", "ZCode read_only occupancy is launch_constraints on delegate --plan, not this command", "older nonterminal rows without workspace metadata make evidence_complete false"}, Examples: [][]string{{"agentctl", "workspace", "owners"}, {"agentctl", "workspace", "owners", "--path", "/absolute/worktree"}}, Related: []string{"recent", "status", "schema"}},
@@ -151,10 +154,28 @@ func helpTopics() map[string]commandHelp {
 			SideEffectClass: output.LocalOperationalWrite, Defaults: []string{"create filters terminal, attention, and artifact events", "24 hour TTL", "an --execution subscription expires after acknowledged terminal delivery", "--label-prefix matches events appended after creation by existing and future executions with any label starting with the prefix; it never auto-expires on a terminal and ends by TTL or cancel", "--execution and --label-prefix are mutually exclusive", "--kind stall is reserved and returns capability_unavailable (exit 5) until stall detection ships", "acknowledged events stay in the journal and are delivered only when --kind lists acknowledged; --kind all does not include them"},
 			Examples: [][]string{{"agentctl", "subscribe", "create", "--execution", "exec-...", "--destination", "file", "--target", "/absolute/events.ndjson"}, {"agentctl", "subscribe", "create", "--label-prefix", "two-lane.", "--kind", "terminal,attention", "--ttl", "72h", "--destination", "file", "--target", "/absolute/lead-events.ndjson"}}, Related: []string{"run", "events", "supervisor", "await-any"},
 		},
-		"status":        {Name: "status", Summary: "Read one normalized execution envelope.", Usage: "agentctl status <execution-id>", SideEffectClass: output.ReadOnly, Defaults: []string{"remote-forwarded executions contact their frozen SSH destination read-only and preserve the local execution id; no journal refresh or acknowledgement", "native paths, prompts, and transcripts remain redacted", "automatic OpenCode recovery reports waiting while pending, then follows the linked turns and lists recovery_chain", "a failed native turn includes a fixed diagnostic template, category and native_code when available; failure.stderr contains only an allow-listed code, a 96-bit SHA-256 prefix and first-line byte length; arbitrary stderr is never journaled or used as an answer", "acknowledgement_source distinguishes result, await, and bulk_reconciled when a collection stamp exists"}, Examples: [][]string{{"agentctl", "status", "exec-..."}}, Related: []string{"events", "await", "result"}},
-		"events":        {Name: "events", Summary: "Read bounded normalized event history.", Usage: "agentctl events <execution-id> [--after-sequence n] [--limit n] [--kind kind]", SideEffectClass: output.ReadOnly, Defaults: []string{"after sequence 0", "limit 100", "all semantic event kinds"}, Examples: [][]string{{"agentctl", "events", "exec-..."}, {"agentctl", "events", "exec-...", "--kind", "terminal"}}, Related: []string{"status", "subscribe", "await"}},
-		"promote":       {Name: "promote", Summary: "Explicitly create or recover a Multica issue for a direct execution.", Usage: "agentctl promote <execution-id> --title title [--handoff-file path] [--plan]", SideEffectClass: output.RemoteCoordinationWrite, Defaults: []string{"performs the remote mutation", "idempotent for identical semantics"}, Examples: [][]string{{"agentctl", "promote", "exec-...", "--title", "Durable follow-up", "--plan"}}, Related: []string{"route", "config"}},
-		"route":         {Name: "route", Summary: "Resolve unified routing policy, inspect route status, manage auto-expiring overrides, or explain ranked host/model matches.", Usage: "agentctl route resolve --work <work> [--state code_only] [--mode cli|t3|multica] [--repo owner/repo] [--instances csv] [--host name] [--fanout n] [--linked-hosts host[=load-per-cpu],...] | status | override set|list|clear ... | explain <selector...>", SideEffectClass: output.ReadOnly, Defaults: []string{"resolve evaluates active overrides -> state_pools priority -> work_types pools -> dynamic capacity scoring", "resolve --mode t3 stays on this host unless --fanout or --linked-hosts is given (code_only). Then it picks a linked host (placement linked_t3) and uses cloud when every linked host is at 1.0 load per CPU or above, when none is linked, or when fanout is 4 or more. This host is last", "loads in --linked-hosts are measured by the caller; a host without one ranks after idle hosts. resolve never probes hosts", "override set writes owner-only auto-expiring prescriptions to ~/.local/state/agentctl/route-overrides.json (overridable via AGENTCTL_ROUTE_OVERRIDES) and lazily prunes expired entries on write", "override set --preset burn-credit|protect|sprint <account> expires on credit consumption (burn-credit) or reset (protect and sprint) unless a stop is supplied", "protect defaults to --reserve-per-day 0.10. Use --reserve <target> with --reserve-per-day or --ceiling and a stop such as --expires 1d for custom limits", "explain ranks reviewed host/model aliases without launching or dispatching work"}, Examples: [][]string{{"agentctl", "route", "resolve", "--work", "coding", "--state", "code_only", "--mode", "cli"}, {"agentctl", "route", "resolve", "--work", "coding", "--mode", "t3", "--fanout", "2", "--linked-hosts", "studio=0.3,air=1.4"}, {"agentctl", "route", "status"}, {"agentctl", "route", "override", "list"}, {"agentctl", "route", "explain", "--", "studio", "omp"}}, Related: []string{"delegate", "run", "dispatch", "promote"}},
+		"status":  {Name: "status", Summary: "Read one normalized execution envelope.", Usage: "agentctl status <execution-id>", SideEffectClass: output.ReadOnly, Defaults: []string{"remote-forwarded executions contact their frozen SSH destination read-only and preserve the local execution id; no journal refresh or acknowledgement", "native paths, prompts, and transcripts remain redacted", "automatic OpenCode recovery reports waiting while pending, then follows the linked turns and lists recovery_chain", "a failed native turn includes a fixed diagnostic template, category and native_code when available; failure.stderr contains only an allow-listed code, a 96-bit SHA-256 prefix and first-line byte length; arbitrary stderr is never journaled or used as an answer", "acknowledgement_source distinguishes result, await, and bulk_reconciled when a collection stamp exists"}, Examples: [][]string{{"agentctl", "status", "exec-..."}}, Related: []string{"events", "await", "result"}},
+		"events":  {Name: "events", Summary: "Read bounded normalized event history.", Usage: "agentctl events <execution-id> [--after-sequence n] [--limit n] [--kind kind]", SideEffectClass: output.ReadOnly, Defaults: []string{"after sequence 0", "limit 100", "all semantic event kinds"}, Examples: [][]string{{"agentctl", "events", "exec-..."}, {"agentctl", "events", "exec-...", "--kind", "terminal"}}, Related: []string{"status", "subscribe", "await"}},
+		"promote": {Name: "promote", Summary: "Explicitly create or recover a Multica issue for a direct execution.", Usage: "agentctl promote <execution-id> --title title [--handoff-file path] [--plan]", SideEffectClass: output.RemoteCoordinationWrite, Defaults: []string{"performs the remote mutation", "idempotent for identical semantics"}, Examples: [][]string{{"agentctl", "promote", "exec-...", "--title", "Durable follow-up", "--plan"}}, Related: []string{"route", "config"}},
+		"route":   {Name: "route", Summary: "Resolve unified routing policy, inspect route status, manage auto-expiring overrides, or explain ranked host/model matches.", Usage: "agentctl route resolve --work <work> [--state code_only] [--mode cli|t3|multica] [--repo owner/repo] [--instances csv] [--host name] [--fanout n] [--linked-hosts host[=load-per-cpu],...] | status | override set|list|clear ... | explain <selector...>", SideEffectClass: output.ReadOnly, Defaults: []string{"resolve evaluates active overrides -> state_pools priority -> work_types pools -> dynamic capacity scoring", "resolve --mode t3 stays on this host unless --fanout or --linked-hosts is given (code_only). Then it picks a linked host (placement linked_t3) and uses cloud when every linked host is at 1.0 load per CPU or above, when none is linked, or when fanout is 4 or more. This host is last", "loads in --linked-hosts are measured by the caller; a host without one ranks after idle hosts. resolve never probes hosts", "override set writes owner-only auto-expiring prescriptions to ~/.local/state/agentctl/route-overrides.json (overridable via AGENTCTL_ROUTE_OVERRIDES) and lazily prunes expired entries on write", "override set --preset burn-credit|protect|sprint <account> expires on credit consumption (burn-credit) or reset (protect and sprint) unless a stop is supplied", "protect defaults to --reserve-per-day 0.10. Use --reserve <target> with --reserve-per-day or --ceiling and a stop such as --expires 1d for custom limits", "explain ranks reviewed host/model aliases without launching or dispatching work"}, Examples: [][]string{{"agentctl", "route", "resolve", "--work", "coding", "--state", "code_only", "--mode", "cli"}, {"agentctl", "route", "resolve", "--work", "coding", "--mode", "t3", "--fanout", "2", "--linked-hosts", "studio=0.3,air=1.4"}, {"agentctl", "route", "status"}, {"agentctl", "route", "override", "list"}, {"agentctl", "route", "explain", "--", "studio", "omp"}}, Related: []string{"delegate", "run", "dispatch", "promote"}},
+		"route resolve": {
+			Name: "route resolve", Summary: "Choose a pool, account, host, or cloud placement from routing policy without launching.", Usage: "agentctl route resolve --work <work> [--state code_only] [--mode cli|t3|multica] [--repo owner/repo] [--instances csv] [--host name] [--fanout n] [--linked-hosts host[=load-per-cpu],...]",
+			SideEffectClass: output.ReadOnly, Defaults: []string{"evaluates active overrides -> state_pools priority -> work_types pools -> dynamic capacity scoring", "--mode t3 stays on this host unless --fanout or --linked-hosts is given (code_only); it then picks a linked host, or cloud when every linked host is at 1.0 load per CPU or above, none is linked, or fanout is 4 or more", "linked-host loads are measured by the caller; resolve never probes hosts"},
+			Examples: [][]string{{"agentctl", "route", "resolve", "--work", "coding", "--state", "code_only", "--mode", "cli"}}, Related: []string{"route", "route override", "delegate"},
+		},
+		"route status": {
+			Name: "route status", Summary: "Show capacity facts and active overrides that routing uses.", Usage: "agentctl route status",
+			SideEffectClass: output.ReadOnly, Examples: [][]string{{"agentctl", "route", "status"}}, Related: []string{"route resolve", "route override"},
+		},
+		"route override": {
+			Name: "route override", Summary: "Set, list, or clear auto-expiring routing overrides.", Usage: "agentctl route override set (--prefer|--pin|--drain|--exclude|--reserve <target> | --preset burn-credit|protect|sprint <account>) [--work csv] [--state csv] [--ceiling n] [--reserve-per-day n] [--expires 1d|--until-reset account|--until-reset-consumed account] [--reason text] | list | clear ...",
+			SideEffectClass: output.LocalOperationalWrite, Defaults: []string{"set writes owner-only prescriptions to ~/.local/state/agentctl/route-overrides.json (AGENTCTL_ROUTE_OVERRIDES overrides it) and prunes expired entries", "burn-credit expires on credit consumption; protect and sprint expire on reset unless a stop is supplied", "protect defaults to --reserve-per-day 0.10"},
+			Examples: [][]string{{"agentctl", "route", "override", "list"}}, Related: []string{"route resolve", "route status"},
+		},
+		"route explain": {
+			Name: "route explain", Summary: "Rank reviewed host and model aliases for a short selector.", Usage: "agentctl route explain [--] <selector...>",
+			SideEffectClass: output.ReadOnly, Defaults: []string{"never launches, dispatches, or verifies a runtime"}, Examples: [][]string{{"agentctl", "route", "explain", "--", "studio", "omp"}}, Related: []string{"route resolve", "dispatch"},
+		},
 		"supervisor":    {Name: "supervisor", Summary: "Run, inspect, or plan the host-local callback supervisor.", Usage: "agentctl supervisor run|status|plan ...", SideEffectClass: output.LocalOperationalWrite, Defaults: []string{"Unix socket only", "status includes startup PID, version, and executable digest", "one service process per state directory; socket cleanup is identity-bound", "status requests time out after five seconds", "reprobes release journal locks during adapter I/O and back off failed revisions", "new service installation remains explicit", "default-on journal retention runs every five minutes after recovery and delivery, committing bounded batches for up to ten seconds and resuming after fifteen seconds while candidates remain; each delete commit rechecks only its target's protections, so unrelated writers do not defer it; host-local journal.retention controls enabled and days; deferrals remain in last_maintenance_error"}, Examples: [][]string{{"agentctl", "supervisor", "status"}}, Related: []string{"subscribe", "bootstrap"}},
 		"update":        {Name: "update", Summary: "Inspect or control invocation-triggered agentctl release updates.", Usage: "agentctl update status|now|policy auto|notify|off", SideEffectClass: output.LocalOperationalWrite, Defaults: []string{"status separates observed binary from installer records and exposes allowlisted failure stage, exit code, and rollback outcome", "auto policy", "first work-creating invocation per UTC day starts a detached short-lived worker", "read-only commands never trigger automatic maintenance", "managed packaged installations only", "status is read-only", "a non-release version such as a git-describe build reports update_check skipped_dev_build and omits a cached latest_version", "now forces a fresh release check, reconciles installed version state, and is a no-op when current", "a rate-limited release API falls back to the public same-origin latest-release redirect", "notify emits one daily update warning on eligible invocations", "off performs no release check"}, Examples: [][]string{{"agentctl", "update", "status"}, {"agentctl", "update", "policy", "notify"}, {"agentctl", "update", "now"}}, Related: []string{"bootstrap", "doctor"}},
 		"config":        {Name: "config", Summary: "Manage executable provenance expectations, advisory agent preferences, optional authority, and explicit local or Git-backed configuration.", Usage: "agentctl config set-profile|show|validate|doctor [--live]|bundle|source ...", SideEffectClass: output.LocalOperationalWrite, Defaults: []string{"set-profile --environment configures Codex Cloud; executable-only replacements preserve the configured cloud environment", "config doctor --live asks installed Codex, Cursor and Devin CLIs whether each preferred model and effort is offered now, without sending a prompt; other harnesses report unverified, and an unavailable entry exits with dependency_unavailable and the report in error.details", "doctor --live adds cloud_auth: each configured claude-cloud/codex-cloud/cursor-cloud adapter and cloud pool candidate is ok, expiring_soon (<7 days), auth_required or unverified, with its launcher-scoped refresh_command and guardrail; one probe per distinct launcher; status degraded exits 0 with cloud_auth_account_required, cloud_auth_expiring_soon or cloud_auth_unverified warnings; unavailable (a pool with every candidate auth_required, or a signed-out standalone adapter with no healthy pool) exits 6 with diagnostic_code cloud_auth_unavailable; plain doctor starts no cloud probe", "agent preferences are advisory", "no implicit unauthenticated Multica profile", "Git sources are explicit and fast-forward only", "native run argv remains caller-authoritative"}, Examples: [][]string{{"agentctl", "config", "show"}, {"agentctl", "config", "set-profile", "--name", "cloud", "--environment", "env-id"}, {"agentctl", "config", "doctor", "--live"}, {"agentctl", "config", "source", "status"}, {"agentctl", "--config-bundle", "/local/config-bundle.json", "config", "bundle", "plan"}}, Related: []string{"config source", "doctor", "promote"}},
@@ -236,108 +257,283 @@ func helpTopics() map[string]commandHelp {
 		},
 		"portable": {
 			Name: "portable", Summary: "Read an on-demand section of the portable agentctl skill.", Usage: "agentctl help portable [<topic>]", SideEffectClass: output.ReadOnly,
-			Defaults: []string{"without a topic, lists the embedded reference topics", "with a topic, text output prints the Markdown and JSON output returns it in result.body", "references are embedded in this binary and match its version; they are not installed into harness skill roots", "the topic's own agentctl help entry wins if they differ"},
-			Examples: [][]string{{"agentctl", "help", "portable"}, {"agentctl", "help", "portable", "structured-delegation", "--output", "text"}}, Related: []string{"delegate", "bootstrap update"},
+			Defaults: []string{"without a topic, lists the embedded reference topics", "with a topic, prints the Markdown; --json returns it in result.body", "references are embedded in this binary and match its version; they are not installed into harness skill roots", "the topic's own agentctl help entry wins if they differ"},
+			Examples: [][]string{{"agentctl", "help", "portable"}, {"agentctl", "help", "portable", "structured-delegation"}}, Related: []string{"delegate", "bootstrap update"},
 		},
-		"schema": {Name: "schema", Summary: "List normative JSON schema files or show one by name.", Usage: "agentctl schema list | agentctl schema <name>", SideEffectClass: output.ReadOnly, Defaults: []string{"an unknown name returns not_found with the available names and a list action", "delegate-request also points to agentctl help delegate"}, Examples: [][]string{{"agentctl", "schema", "list"}, {"agentctl", "schema", "delegate-request"}}},
+		"schema":  {Name: "schema", Summary: "List normative JSON schema files or show one by name.", Usage: "agentctl schema [list] | agentctl schema <name>", SideEffectClass: output.ReadOnly, Defaults: []string{"an unknown name returns not_found with the available names and a list action", "delegate-request also points to agentctl help delegate"}, Examples: [][]string{{"agentctl", "schema", "list"}, {"agentctl", "schema", "delegate-request"}}},
+		"version": {Name: "version", Summary: "Print the agentctl version.", Usage: "agentctl version", SideEffectClass: output.ReadOnly, Examples: [][]string{{"agentctl", "version"}}},
+		"examples": {
+			Name: "examples", Summary: "Show the core delegate, await, and result loop as runnable argv.", Usage: "agentctl examples", SideEffectClass: output.ReadOnly,
+			Examples: [][]string{
+				{"agentctl", "orient"},
+				{"agentctl", "delegate", "--request-json", `{"schema_version":1,"request_key":"review-01","selector":{"family":"grok"}}`, "--prompt-file", "task.md", "--plan"},
+				{"agentctl", "delegate", "--request-json", `{"schema_version":1,"request_key":"review-01","selector":{"family":"grok"}}`, "--prompt-file", "task.md", "--detach"},
+				{"agentctl", "await", "exec-...", "--timeout", "30m"},
+				{"agentctl", "result", "exec-...", "--content"},
+				{"agentctl", "continue", "exec-...", "--request-key", "review-01-round-2", "--prompt-file", "feedback.md", "--wait", "--content"},
+				{"agentctl", "inbox"},
+			},
+			Related: []string{"delegate", "await", "result"},
+		},
 	}
 }
 
-func (a *app) help(renderer output.Renderer, rawTopic string) int {
-	topic := strings.ToLower(strings.Join(strings.Fields(rawTopic), " "))
+const (
+	// rootHelpLimit and topicHelpLimit bound the plain-text help ladder.
+	rootHelpLimit  = 2048
+	topicHelpLimit = 1500
+)
+
+const rootHelp = `agentctl - start, track, and collect agent work
+
+Usage: agentctl <command> [flags]    Help: agentctl help <command>
+
+Core loop:
+  orient     Snapshot of this worktree, authorities, and executions
+  route      Choose a pool, account, or host: route resolve --work coding
+  delegate   Start an agent from a request and a prompt
+  await      Wait for one execution to finish or need attention
+  result     Read a finished execution's answer: result <id> --content
+  status     Read one execution
+  doctor     Check that agents can launch and return results
+  continue   Send a follow-up turn to a finished execution
+  cancel     Stop a running execution
+  inbox      Executions that need collection or a decision
+
+More work:  steer await-any fanout dispatch promote run attach
+Inspect:    recent children events workspace identity capabilities
+Manage:     config skills bootstrap update supervisor subscribe admission
+            reconcile data anx
+Reference:  examples schema portable knowledge context id version
+
+Example:
+  agentctl delegate --request-json '{"schema_version":1,"request_key":"review-01","selector":{"family":"grok"}}' --prompt-file task.md --detach
+  agentctl await <id> --content
+
+Global flags:
+  --output json|text     Result format (default json; --json is an alias)
+  --explain              Print the full error document instead of one line
+  --profile, --config, --config-bundle, --context-file, --journal
+  --journal-busy-budget  How long to retry a locked journal
+
+Results go to stdout. Errors go to stderr as one JSON line whose "next" is the
+command to run. Everything as JSON: agentctl help --all --json
+`
+
+const delegateHelp = `delegate - start an agent from a request and a prompt
+
+Usage: agentctl delegate (--request-json JSON | --request-file PATH)
+                         (--prompt-file PATH | --prompt-stdin) [flags]
+
+Minimal request (family, model, or pool; optional settings go in
+selector.settings):
+  {"schema_version":1,"request_key":"review-01","selector":{"family":"grok"}}
+
+Example:
+  agentctl delegate --request-file request.json --prompt-file task.md --wait --content
+
+Flags:
+  --cwd PATH           Working directory; prompt files must be inside it
+  --plan               Show the resolved launch without starting it
+  --detach             Return an execution ID now; collect it with await
+  --wait               Block until the work succeeds or fails
+  --content            With --wait, print only the answer text
+  --timeout DURATION   Execution limit (default none)
+  --label NAME         Searchable label, repeatable; not a request field
+  --authority auto|native|multica
+  --anx-card card:SLUG
+  --require-result-source SOURCE, --min-result-bytes N   With --wait
+
+Retry with the same request_key and inputs: it recovers the original work and
+never launches twice. A new key starts new work.
+
+Pools, permissions, providers, cloud, and SSH:
+  agentctl help portable structured-delegation
+Request schema: agentctl schema delegate-request
+`
+
+// helpAliases maps spellings and subcommands to the topic that documents them.
+var helpAliases = map[string]string{
+	"ps": "recent", "agents": "delegate",
+	"list":    "recent",
+	"request": "delegate", "request file": "delegate", "request-file": "delegate", "request-json": "delegate", "delegate request": "delegate",
+	"selector": "delegate", "settings": "delegate",
+	"bootstrap status": "bootstrap", "route override set": "route override", "route override list": "route override", "route override clear": "route override",
+	"subscribe create": "subscribe", "subscribe list": "subscribe", "subscribe show": "subscribe", "subscribe cancel": "subscribe",
+	"supervisor run": "supervisor", "supervisor status": "supervisor", "supervisor plan": "supervisor",
+	"update status": "update", "update now": "update", "update policy": "update",
+	"config set-profile": "config", "config show": "config", "config validate": "config", "config doctor": "config", "config bundle": "config", "config bundle validate": "config", "config bundle show": "config", "config bundle plan": "config", "config source init": "config source", "config source status": "config source", "config source update": "config source", "config source restore": "config source", "skills plan": "skills", "skills status": "skills", "skills doctor": "skills", "skills update": "skills", "skills reconcile": "skills", "skills diff": "skills", "skills restore": "skills", "skills propose": "skills", "skills source rebind": "skills",
+	"data inventory":     "data",
+	"knowledge validate": "knowledge", "knowledge sync": "knowledge", "knowledge compile": "knowledge", "knowledge verify": "knowledge",
+}
+
+// lookupHelp resolves the longest documented prefix, so a positional id or
+// extra word after the command does not hide the command's help.
+func lookupHelp(words []string) (commandHelp, bool) {
 	topics := helpTopics()
-	if words := strings.Fields(topic); len(words) > 0 && words[0] == "portable" {
-		return a.helpPortable(renderer, words[1:])
+	for n := len(words); n >= 1; n-- {
+		candidate := strings.ToLower(strings.Join(words[:n], " "))
+		if canonical, ok := helpAliases[candidate]; ok {
+			candidate = canonical
+		}
+		if item, ok := topics[candidate]; ok {
+			return item, true
+		}
 	}
-	if topic != "" {
-		aliases := map[string]string{
-			"list":    "recent",
-			"request": "delegate", "request file": "delegate", "request-file": "delegate", "request-json": "delegate", "delegate request": "delegate",
-			"selector": "delegate", "settings": "delegate",
-			"bootstrap status": "bootstrap", "route explain": "route", "route resolve": "route", "route status": "route", "route override": "route", "route override set": "route", "route override list": "route", "route override clear": "route",
-			"subscribe create": "subscribe", "subscribe list": "subscribe", "subscribe show": "subscribe", "subscribe cancel": "subscribe",
-			"supervisor run": "supervisor", "supervisor status": "supervisor", "supervisor plan": "supervisor",
-			"update status": "update", "update now": "update", "update policy": "update",
-			"config set-profile": "config", "config show": "config", "config validate": "config", "config doctor": "config", "config bundle": "config", "config bundle validate": "config", "config bundle show": "config", "config bundle plan": "config", "config source init": "config source", "config source status": "config source", "config source update": "config source", "config source restore": "config source", "skills plan": "skills", "skills status": "skills", "skills doctor": "skills", "skills update": "skills", "skills reconcile": "skills", "skills diff": "skills", "skills restore": "skills", "skills propose": "skills", "skills source rebind": "skills",
-			"data inventory":     "data",
-			"knowledge validate": "knowledge", "knowledge sync": "knowledge", "knowledge compile": "knowledge", "knowledge verify": "knowledge",
+	return commandHelp{}, false
+}
+
+// helpCommandFor names help that exists for the invoked command words.
+func helpCommandFor(args []string) string {
+	words := make([]string, 0, len(args))
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			break
 		}
-		// A positional id or extra word after the command must not hide the
-		// command's help. Resolve the longest documented prefix instead.
-		words := strings.Fields(topic)
-		resolved := ""
-		for n := len(words); n >= 1; n-- {
-			candidate := strings.Join(words[:n], " ")
-			if canonical, ok := aliases[candidate]; ok {
-				candidate = canonical
-			}
-			if _, ok := topics[candidate]; ok {
-				resolved = candidate
-				break
-			}
+		words = append(words, arg)
+	}
+	if item, ok := lookupHelp(words); ok {
+		return "agentctl help " + item.Name
+	}
+	return "agentctl help"
+}
+
+// help prints plain text. JSON is available only when explicitly requested for
+// one topic, or for the whole catalog behind --all.
+func (a *app) help(renderer output.Renderer, c common, args []string) int {
+	all := false
+	words := []string{}
+	for _, arg := range args {
+		switch {
+		case arg == "--all":
+			all = true
+		case arg == "--help" || arg == "-h":
+		case strings.HasPrefix(arg, "-"):
+			return a.fail(renderer, unexpectedArgument("help", arg))
+		default:
+			words = append(words, strings.Fields(strings.ToLower(arg))...)
 		}
-		item, ok := topics[resolved]
-		if !ok {
-			return a.fail(renderer, output.NewError(output.CodeNotFound, "help topic not found", false).WithDetail("topic", topic).
-				WithActions(output.NextAction{Label: "List help topics", Argv: []string{"agentctl", "help"}, Mutates: false, SideEffectClass: output.ReadOnly}))
+	}
+	if all {
+		return a.helpAll(renderer, c)
+	}
+	if len(words) == 0 || words[0] == "help" {
+		return a.writeHelp(renderer, rootHelp)
+	}
+	if words[0] == "portable" {
+		return a.helpPortable(renderer, c, words[1:])
+	}
+	item, ok := lookupHelp(words)
+	if !ok {
+		problem := output.NewError(output.CodeNotFound, "help topic not found", false).WithDetail("topic", strings.Join(words, " "))
+		action := output.NextAction{Label: "List commands", Argv: []string{"agentctl", "help"}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}
+		if suggestion, ok := suggestCommand(words[0]); ok {
+			problem.WithDetail("suggestion", suggestion)
+			action.Label, action.Argv = "Show help for the closest command", append(action.Argv, suggestion)
 		}
-		topic = resolved
-		lines := []output.Line{{Lead: "help", Fields: []output.Field{{Name: "topic", Value: item.Name}, {Name: "summary", Value: item.Summary}}}, {Lead: "usage", Fields: []output.Field{{Name: "argv", Value: item.Usage}}}}
-		for _, value := range item.Defaults {
-			lines = append(lines, output.Line{Lead: "default", Fields: []output.Field{{Name: "behavior", Value: value}}})
-		}
-		for _, argv := range item.Examples {
-			lines = append(lines, output.Line{Lead: "example", Fields: []output.Field{{Name: "argv", Value: argv}}})
-		}
-		actions := make([]output.NextAction, 0, len(item.Related))
-		for _, related := range item.Related {
-			actions = append(actions, output.NextAction{Label: "Discover " + related, Argv: []string{"agentctl", "help", related}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
-		}
-		_ = renderer.Success(output.Success{Result: item, Lines: lines, NextActions: actions})
+		return a.fail(renderer, problem.WithActions(action))
+	}
+	if c.jsonRequested {
+		_ = renderer.Success(output.Success{Result: item})
 		return 0
 	}
+	return a.writeHelp(renderer, topicHelpText(item))
+}
 
+func (a *app) writeHelp(renderer output.Renderer, text string) int {
+	if _, err := io.WriteString(renderer.Writer, text); err != nil {
+		return a.fail(renderer, output.Wrap(output.CodeInternal, "write output", false, err))
+	}
+	return 0
+}
+
+// topicHelpText renders usage, one example, and the notes that fit
+// topicHelpLimit. The footer names the JSON form when notes were left out.
+func topicHelpText(item commandHelp) string {
+	if item.Text != "" {
+		return item.Text
+	}
+	var head, notes, tail strings.Builder
+	fmt.Fprintf(&head, "%s - %s\n\nUsage: %s\n", item.Name, item.Summary, strings.TrimPrefix(item.Usage, "usage: "))
+	if item.Name == "examples" {
+		tail.WriteString("\nExamples:\n")
+		for _, argv := range item.Examples {
+			fmt.Fprintf(&tail, "  %s\n", output.ShellCommand(argv))
+		}
+	} else if len(item.Examples) != 0 {
+		fmt.Fprintf(&tail, "\nExample:\n  %s\n", output.ShellCommand(item.Examples[0]))
+	}
+	if len(item.Related) != 0 {
+		fmt.Fprintf(&tail, "\nSee also: %s\n", strings.Join(item.Related, ", "))
+	}
+	more := fmt.Sprintf("All notes: agentctl help %s --json\n", item.Name)
+	budget := topicHelpLimit - head.Len() - tail.Len() - len(more) - len("\nNotes:\n")
+	omitted := false
+	for _, note := range item.Defaults {
+		line := "  - " + note + "\n"
+		if notes.Len()+len(line) > budget {
+			omitted = true
+			continue
+		}
+		notes.WriteString(line)
+	}
+	text := head.String()
+	if notes.Len() != 0 {
+		text += "\nNotes:\n" + notes.String()
+	}
+	text += tail.String()
+	if omitted {
+		text += more
+	}
+	return text
+}
+
+func (a *app) helpAll(renderer output.Renderer, c common) int {
+	topics := helpTopics()
 	names := make([]string, 0, len(topics))
 	for name := range topics {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	commands := make([]map[string]any, 0, len(names))
-	lines := []output.Line{{Lead: "agentctl", Fields: []output.Field{{Name: "version", Value: version}}}, {Lead: "usage", Fields: []output.Field{{Name: "argv", Value: "agentctl help <topic>"}}}}
-	for _, name := range names {
-		item := topics[name]
-		commands = append(commands, map[string]any{"name": item.Name, "summary": item.Summary, "side_effect_class": item.SideEffectClass})
-		lines = append(lines, output.Line{Lead: "topic", Fields: []output.Field{{Name: "name", Value: item.Name}, {Name: "summary", Value: item.Summary}}})
+	if !c.jsonRequested {
+		var text strings.Builder
+		for _, name := range names {
+			fmt.Fprintf(&text, "%s - %s\n", name, topics[name].Summary)
+		}
+		return a.writeHelp(renderer, text.String())
 	}
-	result := map[string]any{"name": "agentctl", "version": version, "commands": commands, "global_flags": []string{"--output json|text (default json; --json is an alias for --output json)", "--profile <name>", "--context-file <path>", "--explain", "--config <path>", "--config-bundle <explicit-local-path>", "--journal <path>", "--journal-busy-budget <duration> (default 120s for run, delegate, dispatch, continue, await, await-any, result, reconcile, and steer; 0 restores two attempts; env AGENTCTL_JOURNAL_BUSY_BUDGET)"}, "discovery": []string{"agentctl help <topic>", "agentctl doctor"}}
-	_ = renderer.Success(output.Success{Result: result, Lines: lines, NextActions: []output.NextAction{{Label: "Check readiness", Argv: []string{"agentctl", "doctor"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}}}})
+	commands := make([]commandHelp, 0, len(names))
+	for _, name := range names {
+		commands = append(commands, topics[name])
+	}
+	result := map[string]any{"name": "agentctl", "version": version, "commands": commands, "global_flags": []string{"--output json|text (default json; --json is an alias for --output json)", "--profile <name>", "--context-file <path>", "--explain (full error document on stderr)", "--config <path>", "--config-bundle <explicit-local-path>", "--journal <path>", "--journal-busy-budget <duration> (default 120s for run, delegate, dispatch, continue, await, await-any, result, reconcile, and steer; 0 restores two attempts; env AGENTCTL_JOURNAL_BUSY_BUDGET)"}}
+	_ = renderer.Success(output.Success{Result: result})
 	return 0
 }
 
 // helpPortable serves one embedded portable skill reference.  The always-loaded
 // SKILL.md is an index; these sections are read only when a task needs them.
-func (a *app) helpPortable(renderer output.Renderer, words []string) int {
-	listAction := output.NextAction{Label: "List portable skill references", Argv: []string{"agentctl", "help", "portable"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}}
+func (a *app) helpPortable(renderer output.Renderer, c common, words []string) int {
 	references, err := portableasset.References()
 	if err != nil {
 		return a.fail(renderer, output.Wrap(output.CodeInternal, "load embedded portable skill references", false, err))
 	}
-	available := make([]string, 0, len(references))
-	for _, reference := range references {
-		available = append(available, reference.Topic)
-	}
 	if len(words) == 0 {
 		item := helpTopics()["portable"]
-		topics := make([]map[string]any, 0, len(references))
-		lines := []output.Line{{Lead: "help", Fields: []output.Field{{Name: "topic", Value: item.Name}, {Name: "summary", Value: item.Summary}}}, {Lead: "usage", Fields: []output.Field{{Name: "argv", Value: item.Usage}}}}
-		actions := make([]output.NextAction, 0, len(references))
-		for _, reference := range references {
-			topics = append(topics, map[string]any{"topic": reference.Topic, "bytes": len(reference.Bytes), "digest": reference.Digest})
-			lines = append(lines, output.Line{Lead: "reference", Fields: []output.Field{{Name: "topic", Value: reference.Topic}, {Name: "bytes", Value: len(reference.Bytes)}}})
-			actions = append(actions, output.NextAction{Label: "Read " + reference.Topic, Argv: []string{"agentctl", "help", "portable", reference.Topic}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
+		if c.jsonRequested {
+			topics := make([]map[string]any, 0, len(references))
+			for _, reference := range references {
+				topics = append(topics, map[string]any{"topic": reference.Topic, "bytes": len(reference.Bytes), "digest": reference.Digest})
+			}
+			_ = renderer.Success(output.Success{Result: map[string]any{"name": item.Name, "summary": item.Summary, "usage": item.Usage, "defaults": item.Defaults, "references": topics}})
+			return 0
 		}
-		_ = renderer.Success(output.Success{Result: map[string]any{"name": item.Name, "summary": item.Summary, "usage": item.Usage, "defaults": item.Defaults, "references": topics}, Lines: lines, NextActions: actions})
-		return 0
+		var text strings.Builder
+		fmt.Fprintf(&text, "%s - %s\n\nUsage: %s\n\nTopics:\n", item.Name, item.Summary, item.Usage)
+		for _, reference := range references {
+			fmt.Fprintf(&text, "  %-24s %d bytes\n", reference.Topic, len(reference.Bytes))
+		}
+		return a.writeHelp(renderer, text.String())
 	}
 	topic := strings.TrimSuffix(strings.Join(words, "-"), ".md")
 	reference, ok, err := portableasset.LookupReference(topic)
@@ -345,15 +541,44 @@ func (a *app) helpPortable(renderer output.Renderer, words []string) int {
 		return a.fail(renderer, output.Wrap(output.CodeInternal, "load embedded portable skill reference", false, err))
 	}
 	if !ok {
-		return a.fail(renderer, output.NewError(output.CodeNotFound, "portable skill reference not found", false).WithDetail("topic", topic).WithDetail("available", available).WithActions(listAction))
-	}
-	if renderer.Mode == output.Text {
-		if _, err := io.WriteString(renderer.Writer, string(reference.Bytes)); err != nil {
-			return a.fail(renderer, output.Wrap(output.CodeInternal, "write output", false, err))
+		available := make([]string, 0, len(references))
+		for _, reference := range references {
+			available = append(available, reference.Topic)
 		}
+		action := output.NextAction{Label: "List portable skill references", Argv: []string{"agentctl", "help", "portable"}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}
+		if suggestion, ok := closestName(topic, available); ok {
+			action.Label, action.Argv = "Read the closest reference", append(action.Argv, suggestion)
+		}
+		return a.fail(renderer, output.NewError(output.CodeNotFound, "portable skill reference not found", false).WithDetail("topic", topic).WithDetail("available", available).WithActions(action))
+	}
+	if c.jsonRequested {
+		_ = renderer.Success(output.Success{Result: map[string]any{"topic": reference.Topic, "bytes": len(reference.Bytes), "digest": reference.Digest, "body": string(reference.Bytes)}})
 		return 0
 	}
-	result := map[string]any{"topic": reference.Topic, "bytes": len(reference.Bytes), "digest": reference.Digest, "body": string(reference.Bytes)}
-	_ = renderer.Success(output.Success{Result: result, NextActions: []output.NextAction{listAction}})
-	return 0
+	return a.writeHelp(renderer, string(reference.Bytes))
+}
+
+// fileCommands change files outside the journal, so a failure cannot rule out a
+// partial write unless its code or a read-only word does.
+var fileCommands = flagSet("anx", "bootstrap", "config", "context", "data", "knowledge", "route", "skills", "supervisor", "update")
+
+var readOnlyWords = flagSet("--dry-run", "--plan", "diff", "doctor", "explain", "inventory", "list", "plan", "resolve", "show", "status", "validate", "verify")
+
+func mayWriteFiles(args []string, code output.Code) bool {
+	if len(args) < 2 || !fileCommands[args[0]] {
+		return false
+	}
+	switch code {
+	case output.CodeUsage, output.CodeUnsupportedSchema, output.CodeNotFound, output.CodeCapabilityUnavailable, output.CodeAuthenticationRequired, output.CodeAuthorizationDenied:
+		return false
+	}
+	subcommand := true
+	for _, arg := range args[1:] {
+		flag := strings.HasPrefix(arg, "-")
+		subcommand = subcommand && !flag
+		if readOnlyWords[arg] && (flag || subcommand) {
+			return false
+		}
+	}
+	return true
 }

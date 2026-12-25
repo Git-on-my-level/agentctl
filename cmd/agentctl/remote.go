@@ -132,11 +132,16 @@ func sshStep(ctx context.Context, destination, command string, stdin []byte) (ss
 		"--", destination, command)
 	cmd.Stdin = bytes.NewReader(stdin)
 	stdout := sshCapture{limit: 8 << 20}
-	stderr := sshCapture{limit: 4096, tail: true}
+	// Large enough to hold a full error document; diagnostics keep the last 4 KiB.
+	stderr := sshCapture{limit: 1 << 20, tail: true}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
-	tail := strings.ToValidUTF8(stderr.String(), "�")
+	document, diagnostics := splitErrorDocument(stdout.Bytes(), stderr.Bytes())
+	if len(diagnostics) > 4096 {
+		diagnostics = diagnostics[len(diagnostics)-4096:]
+	}
+	tail := strings.ToValidUTF8(string(diagnostics), "�")
 	annotate := func(problem *output.Error) *output.Error {
 		if tail != "" {
 			problem.WithDetail("remote_diagnostic_tail", tail)
@@ -157,8 +162,7 @@ func sshStep(ctx context.Context, destination, command string, stdin []byte) (ss
 				return sshResponse{}, annotate(delegateError(output.CodeDependencyUnavailable, "delegate_remote_agentctl_missing", "remote agentctl is unavailable; bootstrap agentctl on the destination").WithActions(output.NextAction{Label: "Inspect bootstrap instructions", Argv: []string{"agentctl", "help", "bootstrap"}, SideEffectClass: output.ReadOnly}))
 			}
 			if exit.ExitCode() != 255 {
-				var document output.ErrorDocument
-				if json.Unmarshal(stdout.Bytes(), &document) == nil && !document.OK && document.SchemaVersion == 1 && document.Error != nil && document.Error.ExitCode == exit.ExitCode() && output.ExitCodeFor(document.Error.Code) == exit.ExitCode() {
+				if document != nil && document.Error.ExitCode == exit.ExitCode() && output.ExitCodeFor(document.Error.Code) == exit.ExitCode() {
 					if document.Error.Details == nil {
 						document.Error.Details = map[string]any{}
 					}
@@ -179,6 +183,29 @@ func sshStep(ctx context.Context, destination, command string, stdin []byte) (ss
 		}
 	}
 	return sshResponse{body: stdout.Bytes(), diagnosticTail: tail}, nil
+}
+
+// splitErrorDocument finds the remote's full error document and the remaining
+// diagnostics. Current releases write the document as one stderr line; earlier
+// releases wrote it to stdout.
+func splitErrorDocument(stdout, stderr []byte) (*output.ErrorDocument, []byte) {
+	decode := func(raw []byte) *output.ErrorDocument {
+		var document output.ErrorDocument
+		if json.Unmarshal(raw, &document) != nil || document.OK || document.SchemaVersion != 1 || document.Error == nil {
+			return nil
+		}
+		return &document
+	}
+	if document := decode(stdout); document != nil {
+		return document, stderr
+	}
+	lines := bytes.SplitAfter(stderr, []byte("\n"))
+	for i := len(lines) - 1; i >= 0; i-- {
+		if document := decode(lines[i]); document != nil {
+			return document, bytes.Join(append(lines[:i:i], lines[i+1:]...), nil)
+		}
+	}
+	return nil, stderr
 }
 
 func remoteResult(body []byte) (json.RawMessage, *output.Error) {
@@ -300,7 +327,7 @@ func (a *app) delegateRemote(ctx context.Context, renderer output.Renderer, c co
 	if len(replay) != 0 {
 		destination = replay[0].Delegation.RemotePlan.SSHDestination
 	}
-	launch := a.remoteNativeCommand("agentctl", "delegate", "--output", "json", "--cwd", opts.cwd)
+	launch := a.remoteNativeCommand("agentctl", "delegate", "--output", "json", "--explain", "--cwd", opts.cwd)
 	// mktemp creates a fresh 0700 directory; shared TMPDIR entries cannot
 	// redirect the request write. Stage both file and inline JSON via stdin,
 	// never in the shell command. Only the remote request key provides replay.
@@ -350,6 +377,9 @@ func (a *app) delegateRemote(ctx context.Context, renderer output.Renderer, c co
 		if json.Unmarshal(raw, &result) != nil || !result.Checked {
 			return route.problem(delegateError(output.CodeRemoteFailure, "delegate_remote_receipt_invalid", "remote route check receipt is invalid"))
 		}
+	}
+	if !opts.plan {
+		c.noteWrite()
 	}
 	body, problem := sshStep(ctx, destination, trap+command(args), prompt)
 	if problem != nil {
@@ -498,7 +528,7 @@ func remoteCheckpointActions(mode output.Mode, id ids.ExecutionID) []output.Next
 
 func remoteObservation(ctx context.Context, execution model.Execution, command string, flags []string) (remoteReceipt, *output.Error) {
 	plan := execution.Delegation.RemotePlan
-	args := append([]string{"agentctl", command, plan.ExecutionID.String(), "--output", "json"}, flags...)
+	args := append([]string{"agentctl", command, plan.ExecutionID.String(), "--output", "json", "--explain"}, flags...)
 	body, problem := sshStep(ctx, plan.SSHDestination, remoteCommand(args...), nil)
 	if problem != nil {
 		return remoteReceipt{}, remoteErrorLocal(problem, execution)
@@ -557,7 +587,7 @@ func (a *app) observeRemoteTerminal(ctx context.Context, c common, execution mod
 		return execution, remoteErrorLocal(delegateError(output.CodeRemoteFailure, "delegate_remote_receipt_invalid", "remote await did not return terminal evidence"), execution)
 	}
 	plan := execution.Delegation.RemotePlan
-	body, problem := sshStep(ctx, plan.SSHDestination, remoteCommand("agentctl", "result", plan.ExecutionID.String(), "--output", "json", "--allow-empty", "--journal-busy-budget", c.journalBusyBudget.String()), nil)
+	body, problem := sshStep(ctx, plan.SSHDestination, remoteCommand("agentctl", "result", plan.ExecutionID.String(), "--output", "json", "--explain", "--allow-empty", "--journal-busy-budget", c.journalBusyBudget.String()), nil)
 	if problem != nil {
 		return execution, remoteErrorLocal(problem, execution)
 	}
@@ -714,7 +744,7 @@ func (a *app) continueRemote(ctx context.Context, renderer output.Renderer, c co
 	if len(opts.labels) == 0 {
 		opts.labels = append([]string(nil), source.Labels...)
 	}
-	args := []string{"agentctl", "continue", plan.ExecutionID.String(), "--output", "json", "--request-key", key, "--mode", opts.continuationMode, "--prompt-stdin", "--journal-busy-budget", c.journalBusyBudget.String()}
+	args := []string{"agentctl", "continue", plan.ExecutionID.String(), "--output", "json", "--explain", "--request-key", key, "--mode", opts.continuationMode, "--prompt-stdin", "--journal-busy-budget", c.journalBusyBudget.String()}
 	if opts.plan {
 		args = append(args, "--plan")
 	}
@@ -728,6 +758,9 @@ func (a *app) continueRemote(ctx context.Context, renderer output.Renderer, c co
 	}
 	for _, label := range opts.labels {
 		args = append(args, "--label", label)
+	}
+	if !opts.plan {
+		c.noteWrite()
 	}
 	body, problem := sshStep(ctx, plan.SSHDestination, a.remoteNativeCommand(args...), prompt)
 	if problem != nil {
