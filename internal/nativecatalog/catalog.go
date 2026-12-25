@@ -78,13 +78,14 @@ var probers = map[string]prober{
 }
 
 var unprobed = map[string]string{
-	"codex-cloud":  "no reviewed cloud model catalog",
-	"claude-cloud": "no reviewed cloud model catalog",
-	"devin-cloud":  "reading cloud options opens a remote session",
-	"antigravity":  "no reviewed native model catalog",
-	"claude-code":  "no reviewed native model catalog",
-	"grok":         "no reviewed native model catalog",
-	"zcode":        "no reviewed native model catalog",
+	"codex-cloud":       "no reviewed cloud model catalog",
+	"antigravity-cloud": "no reviewed cloud model catalog",
+	"claude-cloud":      "no reviewed cloud model catalog",
+	"devin-cloud":       "reading cloud options opens a remote session",
+	"antigravity":       "no reviewed native model catalog",
+	"claude-code":       "no reviewed native model catalog",
+	"grok":              "no reviewed native model catalog",
+	"zcode":             "no reviewed native model catalog",
 }
 
 // CheckEntries probes each harness once and compares every entry with its catalog.
@@ -148,7 +149,7 @@ func resolveCatalogExecutable(harness, executable string, lookPath func(string) 
 	if err == nil {
 		return resolved, nil
 	}
-	if harness == "antigravity" && executable == "agy" {
+	if (harness == "antigravity" || harness == "antigravity-cloud") && executable == "agy" {
 		if home, homeErr := os.UserHomeDir(); homeErr == nil && home != "" {
 			if candidate, candErr := lookPath(filepath.Join(home, ".local", "bin", "agy")); candErr == nil {
 				return candidate, nil

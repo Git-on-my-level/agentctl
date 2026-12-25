@@ -15,13 +15,21 @@ var cloudEnvironmentPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:~-]{
 var claudeCloudEnvironmentPattern = regexp.MustCompile(`^env_[A-Za-z0-9]{8,64}$`)
 
 // SupportsCloudEnvironment reports a cloud CLI harness that launches into a
-// saved, account-scoped environment ID: codex-cloud and claude-cloud.
+// configured environment: codex-cloud, claude-cloud and antigravity-cloud
+// (where it is an Antigravity Remote Project name or ID).
 func SupportsCloudEnvironment(harness string) bool {
+	return RequiresCloudEnvironment(harness) || harness == "antigravity-cloud"
+}
+
+// RequiresCloudEnvironment reports a harness that cannot launch without one.
+// antigravity-cloud may omit it and let agy choose the project.
+func RequiresCloudEnvironment(harness string) bool {
 	return harness == "codex-cloud" || harness == "claude-cloud"
 }
 
 // CloudLaunch reports a harness whose launcher starts remote cloud work and
-// records a cloud receipt: codex-cloud, claude-cloud and cursor-cloud. The
+// records a cloud receipt: codex-cloud, claude-cloud, antigravity-cloud and
+// cursor-cloud. The
 // remote work can outlive or hold state beyond the local process, so a
 // failed launch is never retried under a new request key automatically.
 func CloudLaunch(harness string) bool {
@@ -56,8 +64,13 @@ func HarnessCloudEnvironmentProblem(harness, id string) (string, string) {
 			return "invalid_cloud_environment", "codex-cloud requires a valid saved environment ID"
 		}
 		return "", ""
+	case "antigravity-cloud":
+		if !ValidCloudEnvironment(id) {
+			return "invalid_cloud_environment", "antigravity-cloud takes an Antigravity Remote Project name or ID without spaces"
+		}
+		return "", ""
 	}
-	return "invalid_cloud_environment", "environment requires codex-cloud or claude-cloud"
+	return "invalid_cloud_environment", "environment requires codex-cloud, claude-cloud or antigravity-cloud"
 }
 
 // ValidHarnessCloudEnvironment reports whether id has the stored shape the
@@ -121,6 +134,10 @@ func CloudSettingsProblem(harness, speed, effort string) *Error {
 	}
 	const hint = " Omit selector.settings.effort and selector.settings.speed."
 	switch harness {
+	case "antigravity-cloud":
+		if speed != "" {
+			return fail("cloud_settings_unavailable", "agentctl does not support speed overrides for antigravity-cloud. Omit selector.settings.speed.")
+		}
 	case "codex-cloud":
 		return fail("cloud_settings_unavailable", "codex exec --cloud does not accept reasoning-effort or speed overrides."+hint)
 	case "claude-cloud", "cursor-cloud":
@@ -138,6 +155,9 @@ func buildCloud(in Input, harness, model, speed, effort string) (Recipe, error) 
 	}
 	if harness == "cursor-cloud" {
 		return buildCursorCloud(in, model)
+	}
+	if harness == "antigravity-cloud" {
+		return buildAntigravityCloud(in, model, effort)
 	}
 	if RuntimeEnvironmentID(in.Environment) {
 		return Recipe{}, fail("cloud_runtime_environment", "ccarenv_ IDs name a cloud task's runtime; use the saved environment ID <owner>~asenvcfg_<hex>")
@@ -199,4 +219,67 @@ func buildCursorCloud(in Input, model string) (Recipe, error) {
 	}
 	argv := []string{exe, cursorcloud.HelperFlag, cursorcloud.OpLaunch, "--repo", cursorcloud.RepoURL(in.Repo), "--ref", in.Branch, "--model", model, "-"}
 	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryStdin}, nil
+}
+
+// antigravityEffortSuffixes are the reasoning levels agy model slugs encode.
+var antigravityEffortSuffixes = []string{"-low", "-medium", "-high", "-xhigh", "-max"}
+
+// antigravityCloudModel composes <model>-<effort>, the slug form `agy models`
+// lists. A slug that already names an effort, or an orchestrator slug, is
+// passed verbatim.
+func antigravityCloudModel(model, effort string) string {
+	if effort == "" || strings.Contains(model, "orchestrator") {
+		return model
+	}
+	for _, suffix := range antigravityEffortSuffixes {
+		if strings.HasSuffix(model, suffix) {
+			return model
+		}
+	}
+	return model + "-" + effort
+}
+
+// buildAntigravityCloud submits an Antigravity Remote Agent from the local
+// checkout: `agy --remote-agent --model SLUG [--project P] -i <prompt>`. The
+// adapter adds --log-file at launch. agy refuses --print with --remote-agent.
+func buildAntigravityCloud(in Input, model, effort string) (Recipe, error) {
+	if effort == "ultra" {
+		return Recipe{}, fail("effort_unavailable", "antigravity-cloud model slugs support low, medium, high, xhigh, and max")
+	}
+	if in.Environment != "" {
+		if code, diagnostic := HarnessCloudEnvironmentProblem("antigravity-cloud", in.Environment); code != "" {
+			return Recipe{}, fail(code, diagnostic)
+		}
+	}
+	exe, err := resolveExecutable("antigravity-cloud", in.Executable)
+	if err != nil {
+		return Recipe{}, err
+	}
+	argv := []string{exe, "--remote-agent", "--model", antigravityCloudModel(model, effort)}
+	if in.Environment != "" {
+		argv = append(argv, "--project", in.Environment)
+	}
+	argv = append(argv, "-i")
+	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryArgv}, nil
+}
+
+// MaxCloudArgvPromptBytes keeps an argv-delivered antigravity-cloud prompt
+// argument under Linux's 128 KiB single-argument limit (MAX_ARG_STRLEN).
+const MaxCloudArgvPromptBytes = 100 << 10
+
+// CloudArgvPromptProblem checks the argument antigravity-cloud will pass: the
+// composed prompt, handoff footer included, plus "-i=" when a leading '-'
+// binds it to the flag.
+func CloudArgvPromptProblem(harness string, prompt []byte) *Error {
+	if harness != "antigravity-cloud" {
+		return nil
+	}
+	size := len(prompt)
+	if size != 0 && prompt[0] == '-' {
+		size += len("-i=")
+	}
+	if size > MaxCloudArgvPromptBytes {
+		return fail("cloud_prompt_too_large", "antigravity-cloud takes its prompt, handoff footer included, as one command-line argument limited to 100 KiB")
+	}
+	return nil
 }

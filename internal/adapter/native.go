@@ -418,7 +418,7 @@ func (p *processRecord) ingestObservation(obs parsedObservation) {
 
 func nativePolicyFamily(name string) bool {
 	switch name {
-	case "antigravity", "codex", "codex-cloud", "claude-cloud", "cursor-cloud", "cursor", "claude-code", "grok", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
+	case "antigravity", "codex", "codex-cloud", "claude-cloud", "antigravity-cloud", "cursor-cloud", "cursor", "claude-code", "grok", "omp", "openclaw", "opencode", "zcode", "devin", "devin-cloud", "hermes", "generic-process":
 		return true
 	default:
 		return false
@@ -1090,6 +1090,8 @@ type nativeConfig struct {
 	// child's exit status no longer decides the outcome.
 	Terminal       func(argv []string) bool
 	TerminalDriver func(ctx context.Context, terminal io.ReadWriter, argv []string) parsedObservation
+	// TerminalRows and TerminalColumns size the PTY; zero keeps the default.
+	TerminalRows, TerminalColumns uint16
 }
 
 // cloudSubmissionParser reads a finite cloud CLI's whole stdout and returns
@@ -1161,7 +1163,7 @@ func (a *NativeAdapter) Probe(ctx context.Context, req ProbeRequest) (ProbeResul
 	if path == "" {
 		return ProbeResult{}, dependencyError("adapter has no executable discovery rule", nil)
 	}
-	if a.Name() == "antigravity" {
+	if a.Name() == "antigravity" || a.Name() == "antigravity-cloud" {
 		path = resolveAntigravityExecutable(path)
 	}
 	resolved, err := resolveExecutable(path)
@@ -1390,7 +1392,7 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		}()
 	}
 	argv := append([]string(nil), req.Argv...)
-	if a.Name() == "antigravity" {
+	if a.Name() == "antigravity" || a.Name() == "antigravity-cloud" {
 		argv[0] = resolveAntigravityExecutable(argv[0])
 	}
 	if a.config.TransformArgv != nil {
@@ -1500,7 +1502,7 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 			return LaunchResult{}, invalidRequest("a terminal launch takes its prompt in argv")
 		}
 		var err error
-		if terminal, terminalSlave, err = startTerminal(cmd); err != nil {
+		if terminal, terminalSlave, err = startTerminal(cmd, a.config.TerminalRows, a.config.TerminalColumns); err != nil {
 			var adapterErr *AdapterError
 			if errors.As(err, &adapterErr) {
 				return LaunchResult{}, err

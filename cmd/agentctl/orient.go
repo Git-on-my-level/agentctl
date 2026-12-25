@@ -388,11 +388,11 @@ func unconfiguredAuthorities() []orientAuthority {
 }
 
 func discoveredOrientAdapters(deps orientDependencies) []orientAdapter {
-	known := []struct{ name, executable string }{{"antigravity", "agy"}, {"claude", "claude"}, {"codex", "codex"}, {"codex-cloud", "codex"}, {"claude-cloud", "claude"}, {"cursor-cloud", "agentctl"}, {"cursor", "cursor-agent"}, {"devin", "devin"}, {"devin-cloud", "devin"}, {"grok", "grok"}, {"hermes", "hermes"}, {"omp", "omp"}, {"openclaw", "openclaw"}, {"opencode", "opencode"}, {"zcode", "zcode"}}
+	known := []struct{ name, executable string }{{"antigravity", "agy"}, {"antigravity-cloud", "agy"}, {"claude", "claude"}, {"codex", "codex"}, {"codex-cloud", "codex"}, {"claude-cloud", "claude"}, {"cursor-cloud", "agentctl"}, {"cursor", "cursor-agent"}, {"devin", "devin"}, {"devin-cloud", "devin"}, {"grok", "grok"}, {"hermes", "hermes"}, {"omp", "omp"}, {"openclaw", "openclaw"}, {"opencode", "opencode"}, {"zcode", "zcode"}}
 	values := make([]orientAdapter, 0, len(known))
 	for _, item := range known {
 		path, err := deps.lookPath(item.executable)
-		if err != nil && item.name == "antigravity" {
+		if err != nil && (item.name == "antigravity" || item.name == "antigravity-cloud") {
 			path, err = discoverAntigravityHomeLauncher(deps)
 		}
 		if err != nil && item.name == "zcode" {
@@ -459,7 +459,7 @@ func inspectOrientAdapter(name, authority, configurationStatus, executable strin
 		return result
 	}
 	resolved, err := deps.lookPath(executable)
-	if err != nil && result.Name == "antigravity" && executable == "agy" {
+	if err != nil && (result.Name == "antigravity" || result.Name == "antigravity-cloud") && executable == "agy" {
 		resolved, err = discoverAntigravityHomeLauncher(deps)
 	}
 	if err != nil {

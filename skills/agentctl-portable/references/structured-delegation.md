@@ -148,6 +148,19 @@ suggests `agentctl continue`), send follow-ups with `agentctl continue
 <id>` (same account), and teleport with `<launcher> --teleport
 <session_id>` from a clean checkout.
 
+`antigravity-cloud` submits an Antigravity Remote Agent with `agy`, from a
+checkout with a GitHub `origin`. The Remote Project is optional
+(`selector.settings.environment` or `adapters.antigravity-cloud.environments`).
+`effort` composes `<model>-<effort>` unless the slug names one or is an
+orchestrator. Like Claude Cloud it returns a submission receipt
+(`antigravity_cloud_async_submission`); watch `antigravity/...` pushes with
+`agentctl await <id> --watch-remote --until done`. `continue`, steering,
+`--content` and `branch` are unavailable. On
+`antigravity_cloud_auth_required` or `antigravity_cloud_onboarding_required`,
+ask the account owner to run `agy login` or finish onboarding; never answer
+those screens. After a launch timeout, check for a running remote agent before
+using a new request key.
+
 If the launch worktree is gone, point `--cwd` at another checkout with the
 same GitHub `origin`. The watch checks it before polling. On `claude-cloud`,
 `continue` refreshes the baseline and adds a one-line reminder to push the

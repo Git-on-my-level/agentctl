@@ -23,6 +23,7 @@ var builtinModelFamilies = []ModelRecord{
 	{Adapter: "devin-cloud", Aliases: []string{"devin-cloud"}},
 	{Adapter: "codex-cloud", Aliases: []string{"codex-cloud"}},
 	{Adapter: "claude-cloud", Aliases: []string{"claude-cloud"}},
+	{Adapter: "antigravity-cloud", Aliases: []string{"antigravity-cloud"}},
 	{Adapter: "cursor-cloud", Aliases: []string{"cursor-cloud"}},
 }
 

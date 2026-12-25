@@ -723,6 +723,16 @@ follow-up turn with `agentctl continue`, and teleport its branch with the
 launcher's `--teleport <session_id>`. For SSH launches, watch on the launching
 host using its remote execution ID.
 
+`antigravity-cloud` behaves like `claude-cloud` for waiting, warnings
+(`antigravity_cloud_async_submission`), the handoff footer and
+`--watch-remote`, with `antigravity/...` branches, an optional project and no
+`continue`, steering or login preflight
+([Antigravity Cloud](adapters.md#antigravity-cloud)):
+
+```sh
+agentctl delegate --request-json '{"schema_version":1,"request_key":"fix-42","selector":{"harness":"antigravity-cloud","model":"gemini-4-neon","settings":{"effort":"high"}}}' --prompt-file task.md --plan
+```
+
 Both cloud CLIs accept `selector.settings.handoff_contract` as `default` or
 `none`. Choose `none` for an unchanged first prompt. Neither CLI gets a footer
 on `continue`. The 8 MiB limit includes the footer. An oversized composed

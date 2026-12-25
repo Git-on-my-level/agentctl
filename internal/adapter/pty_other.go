@@ -9,7 +9,7 @@ import (
 
 // startTerminal is unavailable: claude-cloud's interactive launcher needs a
 // Unix pseudo-terminal.
-func startTerminal(*exec.Cmd) (*os.File, *os.File, error) {
+func startTerminal(*exec.Cmd, uint16, uint16) (*os.File, *os.File, error) {
 	return nil, nil, capabilityError(CapabilityLaunch, "claude-cloud needs a Unix pseudo-terminal (macOS or Linux) to start a cloud session")
 }
 

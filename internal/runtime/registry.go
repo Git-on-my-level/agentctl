@@ -80,6 +80,7 @@ func DefaultRegistry() *Registry {
 	registerSingleton([]string{"devin-cloud"}, adapter.NewDevinCloud())
 	registerSingleton([]string{"codex-cloud"}, adapter.NewCodexCloud())
 	registerSingleton([]string{"claude-cloud"}, adapter.NewClaudeCloud())
+	registerSingleton([]string{"antigravity-cloud"}, adapter.NewAntigravityCloud())
 	registerSingleton([]string{"cursor-cloud"}, adapter.NewCursorCloud())
 	registerSingleton([]string{"generic", "generic-process"}, adapter.NewGenericProcess())
 	_ = r.Register("multica", func(spec AdapterSpec) (adapter.Adapter, error) {

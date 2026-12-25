@@ -1664,7 +1664,7 @@ func trailingAntigravityPrintFlag(adapterName string, argv []string) bool {
 	last := argv[len(argv)-1]
 	// claude --cloud [description] takes the new session's prompt as the
 	// option's value, so a leading '-' binds inline as --cloud=<prompt>.
-	if (adapterName == "grok" && last == "-p") || (adapterName == "claude-cloud" && last == "--cloud") {
+	if (adapterName == "grok" && last == "-p") || (adapterName == "claude-cloud" && last == "--cloud") || (adapterName == "antigravity-cloud" && last == "-i") {
 		return true
 	}
 	if last != "-p" && last != "--print" && last != "--prompt" {
@@ -2182,6 +2182,8 @@ func (a *app) runtimeAdapter(c common, name, issue, run string) (adapter.Adapter
 		return adapter.NewCodexCloud(), "", nil
 	case "claude-cloud":
 		return adapter.NewClaudeCloud(), "", nil
+	case "antigravity-cloud":
+		return adapter.NewAntigravityCloud(), "", nil
 	case "cursor-cloud":
 		return adapter.NewCursorCloud(), "", nil
 	case "devin-cloud":
@@ -2462,7 +2464,7 @@ func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journ
 			if execution.Delegation != nil && execution.Delegation.NativePlan != nil && execution.Delegation.NativePlan.Cloud != nil {
 				target := execution.Delegation.NativePlan.Cloud
 				execution.CloudReceipt.EnvironmentID, execution.CloudReceipt.Repo, execution.CloudReceipt.Account = target.EnvironmentID, target.Repo, target.Account
-				if execution.Adapter == "claude-cloud" {
+				if asyncCloudSession(execution.Adapter) {
 					execution.CloudReceipt.RunTag = target.RunTag
 					if target.Watch != nil {
 						watch := cloneCloudWatch(*target.Watch)
@@ -2470,7 +2472,13 @@ func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journ
 					}
 				}
 			}
-			if execution.Adapter == "claude-cloud" {
+			if execution.Adapter == "antigravity-cloud" {
+				execution.CloudReceipt.UVMID = stringData(result.Data, "uvm_id")
+				execution.CloudReceipt.CloudProjectID = stringData(result.Data, "cloud_project_id")
+				execution.CloudReceipt.CloudProjectName = stringData(result.Data, "cloud_project_name")
+				execution.CloudReceipt.ClientConversationID = stringData(result.Data, "client_conversation_id")
+			}
+			if asyncCloudSession(execution.Adapter) {
 				execution.CloudReceipt.Collection = model.CloudCollectionAsyncSession
 			}
 		}
@@ -2635,6 +2643,14 @@ const (
 // allowlistedFailureMessage returns constant diagnostic templates. Legacy
 // message_source=stderr never authorizes persisting or showing arbitrary text.
 func allowlistedFailureMessage(failure model.OutcomeFailure) string {
+	if failure.Source == "antigravity-cloud" {
+		switch failure.Code {
+		case "antigravity_cloud_pty_timeout":
+			return "agy reported no cloud microVM in time; check for a running remote agent before retrying with a new request key"
+		case "cloud_receipt_missing":
+			return "agy exited without a launch receipt; check for a running remote agent before retrying with a new request key"
+		}
+	}
 	if failure.Source == "zcode" && failure.Code == "provider_capacity" && failure.Category == "capacity" && zcodeUsageLimitFailure(failure) {
 		return zcodeCapacityFailureMessage(failure.Message)
 	}
@@ -2671,6 +2687,10 @@ func allowlistedFailureMessage(failure model.OutcomeFailure) string {
 		return failureMessageAuth
 	case adapter.ClaudeCloudAuthRequired, adapter.CodexCloudAuthRequired:
 		return failureMessageCloudAuth
+	case adapter.AntigravityCloudAuthRequired:
+		return adapter.AntigravityCloudAuthMessage
+	case adapter.AntigravityCloudOnboardingRequired:
+		return adapter.AntigravityCloudOnboardingMessage
 	case "approval_required":
 		return failureMessageApproval
 	case "quota_exceeded":
@@ -2768,6 +2788,16 @@ func localCompletionDiagnostic(code string) bool {
 }
 
 func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, providerCategory string) (string, string, string, bool) {
+	// A remote agent may be running after these, so they keep their own code
+	// and recovery text, and are never retried automatically.
+	if harness == "antigravity-cloud" {
+		switch diagnosticCode {
+		case "antigravity_cloud_pty_timeout":
+			return diagnosticCode, "timeout", "", false
+		case "cloud_receipt_missing":
+			return diagnosticCode, "observation", "", false
+		}
+	}
 	switch diagnosticCode {
 	case nativeApprovalWaitDiagnostic:
 		return nativeApprovalWaitDiagnostic, "timeout", "permission", false
@@ -2788,6 +2818,10 @@ func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, provid
 	case adapter.ClaudeCloudAuthRequired, adapter.CodexCloudAuthRequired, adapter.CursorCloudAuthRequired:
 		// Only the account owner's interactive sign-in clears it.
 		return diagnosticCode, "authentication", "", false
+	case adapter.AntigravityCloudAuthRequired:
+		return diagnosticCode, "authentication", "", false
+	case adapter.AntigravityCloudOnboardingRequired:
+		return diagnosticCode, "configuration", "", false
 	case cursorcloud.DiagnosticRepoNotConnected, cursorcloud.DiagnosticAccessUnavailable, cursorcloud.DiagnosticModelInvalid, cursorcloud.DiagnosticRequestInvalid, cursorcloud.DiagnosticReceiptMismatch, cursorcloud.DiagnosticAgentUnavailable:
 		return diagnosticCode, "configuration", "", false
 	case cursorcloud.DiagnosticQuotaExhausted:

@@ -237,7 +237,7 @@ func (c Config) Validate() error {
 			if strings.TrimSpace(adapterName) == "" || (strings.TrimSpace(adapter.Executable) == "" && (!cloud || adapter.Executable != "")) {
 				return fmt.Errorf("profile %q has invalid adapter entry", name)
 			}
-			if cloud && adapter.Environment == "" && len(adapter.Environments) == 0 {
+			if launchrecipe.RequiresCloudEnvironment(harness) && adapter.Environment == "" && len(adapter.Environments) == 0 {
 				return fmt.Errorf("profile %q adapter %q requires environment or environments for the saved cloud environment", name, adapterName)
 			}
 			if adapter.Environment != "" && (!cloud || !launchrecipe.ValidCloudEnvironment(adapter.Environment)) {

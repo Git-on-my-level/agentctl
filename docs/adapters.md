@@ -821,6 +821,7 @@ provider. Structured Multica delegation remains unavailable.
 | --- | --- | --- |
 | `codex-cloud` | `codex exec --cloud --env ID --skip-git-repo-check --json -m MODEL -` with the prompt on stdin (Codex 0.175 or later) | `--wait` returns the cloud thread ID and the turn's final answer after the cloud turn ends; prefer `--detach` then `agentctl await <id> --content` for long turns. Send a follow-up turn with `agentctl continue`, which runs `codex exec resume --cloud --skip-git-repo-check --json ID -` with the same account's launcher. Open the thread with `codex resume --cloud ID`. |
 | `claude-cloud` | `claude --settings '{"remote":{"defaultEnvironmentId":"env_..."}}' --model MODEL --cloud PROMPT` in a pseudo-terminal, from a checkout with a GitHub origin | The launch returns a `cloud_receipt` (`session_id`, `session_url`, `collection: "async_cloud_session"`) once the session exists; the remote work continues. Watch its pushes with `agentctl await <id> --watch-remote --until done`, send a follow-up turn with `agentctl continue`, which runs `claude -p --cloud SESSION --output-format json PROMPT` without a terminal, and teleport the branch with `<launcher> --teleport SESSION`. See [Claude Cloud](#claude-cloud). |
+| `antigravity-cloud` | `agy --remote-agent --model SLUG [--project NAME_OR_ID] -i PROMPT` in a pseudo-terminal, from a checkout with a GitHub origin | Submission receipt once the cloud microVM starts. Watch pushes with `agentctl await <id> --watch-remote`. See [Antigravity Cloud](#antigravity-cloud). |
 | `cursor-cloud` | The Cursor Cloud Agents API (`https://api.cursor.com/v1`), called by agentctl's own helper: `<launcher> --agentctl-cursor-cloud launch --repo https://github.com/OWNER/REPO --ref BRANCH --model MODEL -` with the prompt on stdin | `--wait` returns the `cloud_receipt` (agent, run, branch, PR) and the run's final reply after the run ends; prefer `--detach` then `agentctl await <id> --content`. Watch the run with `agentctl await <id> --watch-remote`, send a follow-up run with `agentctl continue`, cancel the remote run with `agentctl cancel`. See [Cursor Cloud](#cursor-cloud). |
 
 Codex 0.175 removed `codex cloud exec`, `status`, `diff` and `apply`.
@@ -1000,6 +1001,65 @@ clean local checkout). `agentctl continue` reuses the frozen launcher,
 so a pooled session stays on its account, and records the follow-up as a
 new execution in the same lineage with its own receipt. Steering is
 unavailable: no route to interrupt a running remote turn is verified.
+
+### Antigravity Cloud
+
+`antigravity-cloud` submits an Antigravity Remote Agent from a local checkout
+with the unmodified `agy` CLI (verified against `agy` 1.6.4). Like
+`claude-cloud`, a completed execution is a submission receipt
+(`collection: "async_cloud_session"`), never the remote job's outcome.
+
+```text
+agy --remote-agent --model SLUG [--project NAME_OR_ID] --log-file TMP -i PROMPT
+```
+
+- `--print` and `-p` are never passed; `agy --remote-agent` rejects them.
+  `agy` is found on `PATH`, else at `~/.local/bin/agy`.
+- `selector.settings.effort` composes `SLUG-<effort>`. A slug that already ends
+  in an effort, and any orchestrator slug, is passed verbatim, so the requested
+  effort then has no effect. `ultra`, `speed`, `branch` and `read_only` access
+  are refused.
+- The command runs in a 30x120 pseudo-terminal (macOS and Linux) with
+  `TERM=xterm-256color`. agentctl answers the folder-trust prompt once with
+  Enter. It never answers sign-in or first-run screens. Terms of Service and
+  Data Use are yours to accept.
+- The receipt comes from three lines in the private `--log-file`: the cloud
+  project, the created conversation and `cloudproxy: starting on ACE uVM`.
+  Two seconds after the last one, agentctl closes the terminal and ends the
+  local process group. The microVM keeps running.
+
+| Failure | Meaning and recovery |
+| --- | --- |
+| `antigravity_cloud_auth_required` | Not signed in: run `agy login` on this host. |
+| `antigravity_cloud_onboarding_required` | Complete `agy`'s interactive first-run onboarding on this host. |
+| `antigravity_cloud_pty_timeout` | No microVM was reported within 90 seconds. |
+| `cloud_receipt_missing` | `agy` exited without reporting a microVM. |
+
+The prompt, handoff footer included, is one argument of at most 100 KiB; a larger
+one is refused before planning (`delegate_cloud_prompt_too_large`).
+
+A `--timeout` that ends first reports the ordinary `timeout` error without this
+recovery text; check for a remote agent in that case too.
+
+A launch is never retried automatically. After a timeout or a missing receipt,
+check for a running remote agent before you use a new request key. The log is
+removed after a successful parse and kept on failure as
+`agentctl-antigravity-cloud-*.log` in the temporary directory; it can contain
+task text. There is no login preflight: `agy` has no status command.
+
+The receipt records `uvm_id`, `cloud_project_id`, `cloud_project_name` and
+`client_conversation_id` (also `session_id`). The conversation UUID is generated
+by the local client. It does not retrieve results; they arrive through Git
+pushes and pull requests. agentctl reads no Antigravity database. `continue`,
+`steer`, `--content` and a session URL are unavailable.
+
+Unless `handoff_contract` is `none`, the prompt gets a footer that asks for a
+branch named `antigravity/agentctl-<run_tag>`, an early WIP push and a final
+push with `Agentctl-Run` and `Agentctl-Status` trailers. `run_tag` is
+`sha256("antigravity-cloud:" + profile + ":" + request_key)[:8]`.
+`agentctl await <id> --watch-remote` watches `refs/heads/antigravity/*` with
+the same correlation and stall rules as [Claude Cloud](#claude-cloud). With
+`handoff_contract: none`, pushes outside `antigravity/` are not seen.
 
 ### Cursor Cloud
 

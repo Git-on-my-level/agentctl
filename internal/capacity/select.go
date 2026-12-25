@@ -345,7 +345,7 @@ func EffectiveProvider(provider, account string) string {
 		}
 	}
 	switch p {
-	case "antigravity", "neon", "gemini":
+	case "antigravity", "antigravity-cloud", "neon", "gemini":
 		return "gemini"
 	case "anthropic", "claude", "claude-cloud", "claudeagent":
 		return "claude"

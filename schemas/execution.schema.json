@@ -199,12 +199,16 @@
     "cloud_receipt": {
       "type": "object", "additionalProperties": false, "required": ["session_id"],
       "properties": {
-        "session_id": {"type": "string", "pattern": "^(?:(?:task|session|cse)_[A-Za-z0-9_-]{1,200}|(?:bc-)?[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$", "description": "Legacy cloud task ID, the Codex Cloud thread UUID from codex exec --cloud, the claude-cloud session_..., or the cursor-cloud agent ID bc-<uuid>."},
+        "session_id": {"type": "string", "pattern": "^(?:(?:task|session|cse)_[A-Za-z0-9_-]{1,200}|(?:bc-)?[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$", "description": "Legacy cloud task ID, the Codex Cloud thread UUID from codex exec --cloud, the claude-cloud session_..., the antigravity-cloud client-generated conversation UUID, or the cursor-cloud agent ID bc-<uuid>."},
         "session_url": {"type": "string", "format": "uri"},
         "environment_id": {"type": "string", "description": "codex-cloud saved environment the thread was started in."},
         "repo": {"type": "string", "description": "Target repository resolved at delegate preflight, when known."},
         "account": {"type": "string", "description": "Capacity pool account whose launcher ran the turn."},
-        "collection": {"const": "async_cloud_session", "description": "claude-cloud: the receipt proves the cloud session was created (or the follow-up queued), never that its remote work finished."},
+        "collection": {"const": "async_cloud_session", "description": "claude-cloud and antigravity-cloud: the receipt proves the cloud session was created (or the follow-up queued), never that its remote work finished."},
+        "uvm_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,200}$", "description": "antigravity-cloud: the ACE cloud microVM agy reported launching."},
+        "cloud_project_id": {"type": "string", "pattern": "^[0-9a-f-]{1,200}$", "description": "antigravity-cloud: the Remote Project agy reported using."},
+        "cloud_project_name": {"type": "string", "maxLength": 256, "description": "antigravity-cloud: that project's name."},
+        "client_conversation_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "description": "antigravity-cloud: the conversation UUID the local client generated at launch (same as session_id). It is not a durable result handle; results arrive through Git pushes and pull requests."},
         "run_tag": {"$ref": "#/$defs/run_tag"},
         "watch": {"$ref": "#/$defs/cloud_watch"},
         "run_id": {"type": "string", "pattern": "^run-[A-Za-z0-9-]{1,128}$", "description": "cursor-cloud: the run this turn created on the agent."},
@@ -213,7 +217,7 @@
         "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "cursor-cloud: the branch the agent pushed, when it pushed one."},
         "pr_url": {"type": "string", "format": "uri", "description": "cursor-cloud: the pull request the agent opened, when it opened one."}
       },
-      "description": "Receipt from the cloud launch CLI. For codex exec --cloud and cursor-cloud, execution completion describes the cloud turn's or run's outcome; for claude-cloud (collection async_cloud_session) and legacy receipts, the local submission."
+      "description": "Receipt from the cloud launch CLI. For codex exec --cloud and cursor-cloud, execution completion describes the cloud turn's or run's outcome; for claude-cloud and antigravity-cloud (collection async_cloud_session) and legacy receipts, the local submission."
     },
     "delegation": {
       "type": "object",
@@ -294,7 +298,7 @@
                   "maxLength": 256,
                   "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
                 },
-                "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$", "description": "Saved Codex Cloud environment ID for codex-cloud (required at launch)."},
+                "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$", "description": "Saved Codex Cloud environment ID for codex-cloud (required at launch), claude-cloud env_ ID, or antigravity-cloud Remote Project name or ID (optional)."},
                 "branch": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Pushed Git branch for cursor-cloud; codex-cloud refuses it because the saved environment owns the ref."},
                 "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$", "description": "codex-cloud target repository that selects the saved environment."},
                 "auto_compact_window": {
@@ -468,15 +472,15 @@
     }
   ],
   "$defs": {
-    "run_tag": {"type": "string", "pattern": "^[0-9a-f]{8}$", "description": "claude-cloud Agentctl-Run trailer value: the first 8 hex characters of sha256(\"claude-cloud:\" + profile + \":\" + request_key)."},
+    "run_tag": {"type": "string", "pattern": "^[0-9a-f]{8}$", "description": "claude-cloud or antigravity-cloud Agentctl-Run trailer value: the first 8 hex characters of sha256(\"<harness>:\" + profile + \":\" + request_key)."},
     "cloud_watch": {
       "type": "object", "additionalProperties": false, "required": ["baseline_status"],
-      "description": "What agentctl await --watch-remote needs for a claude-cloud session: repository, run tag, and the origin's refs/heads/claude/* tips read with git ls-remote at launch. No remote URL, credentials or prompt text.",
+      "description": "What agentctl await --watch-remote needs for a claude-cloud or antigravity-cloud session: repository, run tag, and the origin's refs/heads/claude/* or refs/heads/antigravity/* tips read with git ls-remote at launch. No remote URL, credentials or prompt text.",
       "properties": {
         "repo": {"type": "string"},
         "run_tag": {"$ref": "#/$defs/run_tag"},
-        "baseline_status": {"enum": ["captured", "unavailable"], "description": "unavailable when the origin was offline, slow (5s bound) or had more than 1000 claude/* refs; without a baseline only Agentctl-Run trailers correlate."},
-        "baseline_refs": {"type": "object", "maxProperties": 1000, "propertyNames": {"pattern": "^refs/heads/claude/"}, "additionalProperties": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}}
+        "baseline_status": {"enum": ["captured", "unavailable"], "description": "unavailable when the origin was offline, slow (5s bound) or had more than 1000 watched refs; without a baseline only Agentctl-Run trailers correlate."},
+        "baseline_refs": {"type": "object", "maxProperties": 1000, "propertyNames": {"pattern": "^refs/heads/(claude|antigravity)/"}, "additionalProperties": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}}
       }
     },
     "provider_admission": {

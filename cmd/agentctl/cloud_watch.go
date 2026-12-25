@@ -28,8 +28,8 @@ import (
 // repository that is deleted afterwards.
 
 const (
-	claudeCloudRefPattern = "refs/heads/claude/*"
-	claudeCloudRefPrefix  = "refs/heads/claude/"
+	claudeCloudRefPrefix      = "refs/heads/claude/"
+	antigravityCloudRefPrefix = "refs/heads/antigravity/"
 	// maxWatchRefs bounds the stored baseline; beyond it the baseline is
 	// reported unavailable rather than silently truncated.
 	maxWatchRefs = 1000
@@ -101,9 +101,19 @@ func runWatchGit(ctx context.Context, dir string, limit int64, args ...string) (
 	return body, nil
 }
 
-// lsRemoteClaudeRefs lists the origin's refs/heads/claude/* tips, read-only.
-func lsRemoteClaudeRefs(ctx context.Context, cwd string) (map[string]string, error) {
-	body, err := runWatchGit(ctx, cwd, 4<<20, "-C", cwd, "--no-optional-locks", "ls-remote", "origin", claudeCloudRefPattern)
+// cloudBranchPrefix is where a harness's cloud session pushes: claude cloud
+// picks claude/..., and the antigravity-cloud handoff footer asks for
+// antigravity/....
+func cloudBranchPrefix(harness string) string {
+	if harness == "antigravity-cloud" {
+		return antigravityCloudRefPrefix
+	}
+	return claudeCloudRefPrefix
+}
+
+// lsRemoteCloudRefs lists the origin's tips under prefix, read-only.
+func lsRemoteCloudRefs(ctx context.Context, cwd, prefix string) (map[string]string, error) {
+	body, err := runWatchGit(ctx, cwd, 4<<20, "-C", cwd, "--no-optional-locks", "ls-remote", "origin", prefix+"*")
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +121,7 @@ func lsRemoteClaudeRefs(ctx context.Context, cwd string) (map[string]string, err
 	scanner := bufio.NewScanner(bytes.NewReader(body))
 	for scanner.Scan() {
 		sha, ref, ok := strings.Cut(strings.TrimSpace(scanner.Text()), "\t")
-		if !ok || !gitObjectID.MatchString(sha) || !strings.HasPrefix(ref, claudeCloudRefPrefix) || strings.ContainsAny(ref, " \t") {
+		if !ok || !gitObjectID.MatchString(sha) || !strings.HasPrefix(ref, prefix) || strings.ContainsAny(ref, " \t") {
 			continue
 		}
 		refs[ref] = sha
@@ -119,14 +129,13 @@ func lsRemoteClaudeRefs(ctx context.Context, cwd string) (map[string]string, err
 	return refs, nil
 }
 
-// snapshotClaudeCloudRefs records the origin's claude/* tips before a
-// claude-cloud launch. It is best effort: offline, slow or oversized origins
+// snapshotCloudRefs records the origin's watched tips before a cloud launch. It is best effort: offline, slow or oversized origins
 // yield an unavailable baseline and never block the launch.
-func snapshotClaudeCloudRefs(ctx context.Context, cwd, repo, tag string) *model.CloudWatch {
+func snapshotCloudRefs(ctx context.Context, cwd, repo, tag, prefix string) *model.CloudWatch {
 	watch := &model.CloudWatch{Repo: repo, RunTag: tag, BaselineStatus: model.CloudWatchBaselineUnavailable}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeCloudBaselineTimeout)
 	defer cancel()
-	refs, err := lsRemoteClaudeRefs(ctx, cwd)
+	refs, err := lsRemoteCloudRefs(ctx, cwd, prefix)
 	if err != nil || len(refs) > maxWatchRefs {
 		return watch
 	}
@@ -626,8 +635,8 @@ func remoteWatchFlag(args []string) bool {
 	return false
 }
 
-// awaitWatchRemote waits for a claude-cloud submission receipt, then watches
-// the session's claude/... pushes read-only from a matching checkout.
+// awaitWatchRemote waits for a claude-cloud or antigravity-cloud submission
+// receipt, then watches the session's claude/... or antigravity/... pushes read-only from a matching checkout.
 func (a *app) awaitWatchRemote(ctx context.Context, renderer output.Renderer, c common, id ids.ExecutionID, args []string) int {
 	opts, problem := parseRemoteWatchArgs(args)
 	if problem != nil {
@@ -656,7 +665,9 @@ func (a *app) awaitWatchRemote(ctx context.Context, renderer output.Renderer, c 
 		return a.fail(renderer, problem.WithDetail("execution_id", id.String()).WithDetail("repo", result.Repo))
 	}
 	watcher := &remoteWatcher{cwd: cwd, tag: tag, baseline: watch.BaselineRefs, inferable: watch.BaselineStatus == model.CloudWatchBaselineCaptured,
-		inspect: inspectRemoteCommit, list: lsRemoteClaudeRefs, commits: map[string]remoteCommit{}}
+		inspect: inspectRemoteCommit, list: func(ctx context.Context, cwd string) (map[string]string, error) {
+			return lsRemoteCloudRefs(ctx, cwd, cloudBranchPrefix(execution.Adapter))
+		}, commits: map[string]remoteCommit{}}
 	if watcher.baseline == nil {
 		watcher.baseline = map[string]string{}
 	}
@@ -666,7 +677,7 @@ func (a *app) awaitWatchRemote(ctx context.Context, renderer output.Renderer, c 
 	if err != nil {
 		return a.fail(renderer, output.Wrap(output.CodeExecutionCancelled, "remote watch cancelled", false, err).WithDetail("execution_id", id.String()))
 	}
-	actions := remoteWatchActions(execution, result, opts.cwd)
+	actions := remoteWatchActions(execution, result, opts.cwd, c.journalPath)
 	if result.WatchState == watchStallTimeout {
 		message := "the cloud session pushed nothing within --first-push-timeout"
 		if result.StallReason == "no_progress" {
@@ -716,8 +727,8 @@ func (a *app) awaitCloudReceipt(ctx context.Context, c common, id ids.ExecutionI
 		if err != nil {
 			return model.Execution{}, mapStoreError("read awaited execution", err)
 		}
-		if execution.Adapter != "claude-cloud" || execution.RemoteForwarded() {
-			return execution, output.NewError(output.CodeCapabilityUnavailable, "--watch-remote watches a local claude-cloud session's Git pushes or a cursor-cloud agent's run", false).WithDetail("execution_id", id.String()).WithDetail("adapter", execution.Adapter).WithDetail("diagnostic_code", "watch_remote_unavailable")
+		if !asyncCloudSession(execution.Adapter) || execution.RemoteForwarded() {
+			return execution, output.NewError(output.CodeCapabilityUnavailable, "--watch-remote watches a local claude-cloud or antigravity-cloud session's Git pushes or a cursor-cloud agent's run", false).WithDetail("execution_id", id.String()).WithDetail("adapter", execution.Adapter).WithDetail("diagnostic_code", "watch_remote_unavailable")
 		}
 		switch execution.State {
 		case model.StateCompleted:
@@ -755,12 +766,28 @@ func remoteWatchCheckout(cwd, repo string) (string, *output.Error) {
 	return path, nil
 }
 
-func remoteWatchActions(execution model.Execution, result remoteWatchResult, cwd string) []output.NextAction {
+func remoteWatchActions(execution model.Execution, result remoteWatchResult, cwd, journal string) []output.NextAction {
 	id := execution.ID.String()
 	follow := output.NextAction{Label: "Send the cloud session a follow-up turn", Argv: []string{"agentctl", "continue", id, "--request-key", "<key>", "--prompt-file", "<path>"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"choose a new request key for this turn"}}
 	rewatch := output.NextAction{Label: "Keep watching until the session reports done or blocked", Argv: []string{"agentctl", "await", id, "--watch-remote", "--until", "done"}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}
 	if cwd != "" {
 		rewatch.Argv = append(rewatch.Argv, "--cwd", cwd)
+	}
+	if execution.Adapter == "antigravity-cloud" {
+		// No follow-up or teleport route exists.
+		status := output.NextAction{Label: "Inspect the session receipt", Argv: []string{"agentctl", "status", id}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}
+		if journal != "" {
+			scope := []string{"--journal", absoluteJournalPath(journal)}
+			status.Argv = append(status.Argv, scope...)
+			rewatch.Argv = append(rewatch.Argv, scope...)
+		}
+		switch result.WatchState {
+		case watchDone, watchBlocked:
+			return []output.NextAction{status}
+		case watchStallTimeout:
+			return []output.NextAction{status, rewatch}
+		}
+		return []output.NextAction{rewatch}
 	}
 	switch result.WatchState {
 	case watchDone, watchBlocked:
