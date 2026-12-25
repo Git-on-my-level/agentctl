@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Git-on-my-level/agentctl/internal/output"
+	"github.com/Git-on-my-level/agentctl/internal/store"
 	"github.com/Git-on-my-level/agentctl/internal/testutil"
 )
 
@@ -187,5 +188,74 @@ func TestHelpIsFast(t *testing.T) {
 	runCLI(t, "help", "delegate")
 	if elapsed := time.Since(started); elapsed > 200*time.Millisecond {
 		t.Fatalf("help took %s", elapsed)
+	}
+}
+
+func TestHelpIgnoresMalformedBusyBudget(t *testing.T) {
+	for _, args := range [][]string{{"delegate", "--help"}, {"delegate", "-h"}, {"route", "resolve", "--help"}, {"help", "delegate"}, {"--help"}, {"portable"}, {"--journal-busy-budget", "bad", "delegate", "--help"}} {
+		var stdout, stderr bytes.Buffer
+		a := testApp(&stdout, &stderr)
+		a.inlineErrors = false
+		a.getenv = func(key string) string {
+			if key == journalBusyBudgetEnv {
+				return "bad"
+			}
+			return ""
+		}
+		if code := a.run(t.Context(), args); code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "Usage: ") {
+			t.Errorf("%v exit=%d stderr=%s", args, code, &stderr)
+		}
+	}
+}
+
+func TestAwaitErrorReportsItsAcknowledgement(t *testing.T) {
+	for _, command := range [][]string{{"await"}, {"await-any", "--execution"}} {
+		for _, state := range []struct {
+			name string
+			code output.Code
+			exit int
+			run  []string
+		}{
+			{"failed", output.CodeExecutionFailed, 11, []string{"--", "/bin/sh", "-c", "exit 3"}},
+			{"cancelled", output.CodeExecutionCancelled, 12, []string{"--timeout", "50ms", "--", "/bin/sleep", "2"}},
+		} {
+			for _, ackFails := range []bool{false, true} {
+				t.Run(command[0]+"/"+state.name+"/"+map[bool]string{false: "acknowledged", true: "refused"}[ackFails], func(t *testing.T) {
+					journal := filepath.Join(testutil.TempDir(t), "state", "journal.db")
+					runCLI(t, append([]string{"--journal", journal, "run", "--adapter", "generic-process"}, state.run...)...)
+					opened, err := store.Open(journal, store.Options{ReadOnly: true})
+					if err != nil {
+						t.Fatal(err)
+					}
+					executions, err := opened.ListExecutions(t.Context(), false)
+					opened.Close()
+					if err != nil || len(executions) != 1 {
+						t.Fatalf("executions=%d err=%v", len(executions), err)
+					}
+					id := executions[0].ID.String()
+					if ackFails {
+						// A live reader shares the journal with await's reads and
+						// keeps the acknowledgement's writer out.
+						if opened, err = store.Open(journal, store.Options{ReadOnly: true}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					code, stdout, stderr := runCLI(t, append(append([]string{"--journal", journal, "--journal-busy-budget", "100ms"}, command...), id)...)
+					var line output.CompactError
+					if err := json.Unmarshal([]byte(stderr), &line); code != state.exit || stdout != "" || err != nil || strings.Count(stderr, "\n") != 1 || len(stderr) > output.CompactErrorLimit {
+						t.Fatalf("exit=%d stdout=%q err=%v stderr=%s", code, stdout, err, stderr)
+					}
+					if line.Code != state.code || line.WriteSent == ackFails || strings.Contains(line.Message, "acknowledgement failed") != ackFails {
+						t.Fatalf("stderr=%s", stderr)
+					}
+					if ackFails {
+						opened.Close()
+					}
+					if _, listed, _ := runCLI(t, "--journal", journal, "recent", "--unreconciled"); strings.Contains(listed, id) != ackFails {
+						t.Fatalf("unreconciled=%s", listed)
+					}
+				})
+			}
+		}
 	}
 }

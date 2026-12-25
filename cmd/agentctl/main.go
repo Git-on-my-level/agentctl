@@ -167,17 +167,17 @@ func (a *app) run(ctx context.Context, args []string) int {
 		return a.help(renderer, commonArgs, nil)
 	}
 	// Discovery must keep working even with a malformed budget override.
+	if topic, ok := inlineHelpTopic(rest); ok {
+		return a.help(renderer, commonArgs, strings.Fields(topic))
+	}
 	switch rest[0] {
-	case "help", "--help", "-h", "version", "--version", "_install-self", "_update-installed", "_journal-compat":
+	case "help", "--help", "-h", "portable", "version", "--version", "_install-self", "_update-installed", "_journal-compat":
 	default:
 		budget, budgetErr := resolveJournalBusyBudget(rest[0], commonArgs.journalBusyBudgetFlag, commonArgs.journalBusyBudgetSet, a.getenv)
 		if budgetErr != nil {
 			return a.fail(renderer, output.NewError(output.CodeUsage, budgetErr.Error(), false))
 		}
 		commonArgs.journalBusyBudget = budget
-	}
-	if topic, ok := inlineHelpTopic(rest); ok {
-		return a.help(renderer, commonArgs, strings.Fields(topic))
 	}
 	var err *output.Error
 	switch rest[0] {
@@ -1512,15 +1512,20 @@ func boolCount(values ...bool) int {
 	return count
 }
 
+// deliverAwaitError acknowledges before writing, so the one error line reports
+// the acknowledgement and its write.
 func (a *app) deliverAwaitError(ctx context.Context, renderer output.Renderer, c common, execution model.Execution, id ids.ExecutionID, problem *output.Error) int {
-	exitCode := a.fail(renderer, problem)
-	if exitCode != problem.ExitCode {
-		return exitCode
+	return a.fail(renderer, withAcknowledgement(problem, a.acknowledgeRecoveredExecution(ctx, c, execution, id, store.AcknowledgementAwait)))
+}
+
+// withAcknowledgement folds a failed acknowledgement into the primary error,
+// whose code and exit status stay those of the execution.
+func withAcknowledgement(problem, acknowledgement *output.Error) *output.Error {
+	if acknowledgement == nil {
+		return problem
 	}
-	if acknowledgement := a.acknowledgeRecoveredExecution(ctx, c, execution, id, store.AcknowledgementAwait); acknowledgement != nil {
-		_, _ = fmt.Fprintln(a.stderr, "agentctl: terminal state delivered but acknowledgement failed:", acknowledgement)
-	}
-	return exitCode
+	problem.Message += "; acknowledgement failed: " + acknowledgement.Message
+	return problem.WithDetail("acknowledged", false).WithDetail("acknowledgement_error", acknowledgement.Error())
 }
 
 func (a *app) journalPath(c common) (string, error) {

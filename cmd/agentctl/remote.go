@@ -703,7 +703,7 @@ func (a *app) awaitRemote(ctx context.Context, renderer output.Renderer, c commo
 	execution, problem := a.waitRemoteTerminal(ctx, c, execution, forwarded, deadline)
 	if problem != nil {
 		if problem.Details["remote_terminal_collected"] == true {
-			_ = a.acknowledgeExecution(ctx, c, execution.ID, store.AcknowledgementAwait)
+			problem = withAcknowledgement(problem, a.acknowledgeExecution(ctx, c, execution.ID, store.AcknowledgementAwait))
 		}
 		return problem
 	}
@@ -724,8 +724,7 @@ func (a *app) awaitRemote(ctx context.Context, renderer output.Renderer, c commo
 			code = output.CodeExecutionCancelled
 		}
 		problem := outcomeError(code, "remote execution reached a terminal state", execution)
-		_ = a.acknowledgeExecution(ctx, c, execution.ID, store.AcknowledgementAwait)
-		return problem
+		return withAcknowledgement(problem, a.acknowledgeExecution(ctx, c, execution.ID, store.AcknowledgementAwait))
 	}
 	return a.acknowledgeExecution(ctx, c, execution.ID, store.AcknowledgementAwait)
 }

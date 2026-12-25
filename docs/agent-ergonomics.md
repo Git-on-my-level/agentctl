@@ -208,6 +208,12 @@ stdout, and exits nonzero ([`error-line`](../schemas/error-line.schema.json)):
 - `retryable` is true only for transient failures.
 - `write_sent` is true when this invocation may already have written the journal,
   local files, or an external system. Recover with the same request key.
+- `await` and `await-any` acknowledge a failed, cancelled, or orphaned execution
+  before writing the line. If that fails, `message` says so, the exit code stays
+  that of the execution, and the execution stays unreconciled.
+
+Best-effort Agent Nexus notes, when that integration is on, are plain text and
+come before the error line.
 
 `--explain` writes the full document to stderr instead, with every detail,
 candidate, and action ([`error`](../schemas/error.schema.json)). Paths such as
