@@ -1001,6 +1001,12 @@ so a pooled session stays on its account, and records the follow-up as a
 new execution in the same lineage with its own receipt. Steering is
 unavailable: no route to interrupt a running remote turn is verified.
 
+### Antigravity Cloud
+
+`antigravity-cloud` submits an Antigravity Remote Agent from this host with the
+unmodified `agy --remote-agent` TUI in a pseudo-terminal. Like `claude-cloud`,
+a completed execution is a submission receipt, never the remote job's outcome.
+
 ### Cursor Cloud
 
 `cursor-agent` has no flag that submits a cloud agent, so the native
