@@ -1038,6 +1038,9 @@ agy --remote-agent --model SLUG [--project NAME_OR_ID] --log-file TMP -i PROMPT
 The prompt, handoff footer included, is one argument of at most 100 KiB; a larger
 one is refused before planning (`delegate_cloud_prompt_too_large`).
 
+A `--timeout` that ends first reports the ordinary `timeout` error without this
+recovery text; check for a remote agent in that case too.
+
 A launch is never retried automatically. After a timeout or a missing receipt,
 check for a running remote agent before you use a new request key. The log is
 removed after a successful parse and kept on failure as
