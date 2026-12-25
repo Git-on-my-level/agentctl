@@ -677,7 +677,7 @@ func (a *app) awaitWatchRemote(ctx context.Context, renderer output.Renderer, c 
 	if err != nil {
 		return a.fail(renderer, output.Wrap(output.CodeExecutionCancelled, "remote watch cancelled", false, err).WithDetail("execution_id", id.String()))
 	}
-	actions := remoteWatchActions(execution, result, opts.cwd)
+	actions := remoteWatchActions(execution, result, opts.cwd, c.journalPath)
 	if result.WatchState == watchStallTimeout {
 		message := "the cloud session pushed nothing within --first-push-timeout"
 		if result.StallReason == "no_progress" {
@@ -766,7 +766,7 @@ func remoteWatchCheckout(cwd, repo string) (string, *output.Error) {
 	return path, nil
 }
 
-func remoteWatchActions(execution model.Execution, result remoteWatchResult, cwd string) []output.NextAction {
+func remoteWatchActions(execution model.Execution, result remoteWatchResult, cwd, journal string) []output.NextAction {
 	id := execution.ID.String()
 	follow := output.NextAction{Label: "Send the cloud session a follow-up turn", Argv: []string{"agentctl", "continue", id, "--request-key", "<key>", "--prompt-file", "<path>"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"choose a new request key for this turn"}}
 	rewatch := output.NextAction{Label: "Keep watching until the session reports done or blocked", Argv: []string{"agentctl", "await", id, "--watch-remote", "--until", "done"}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}
@@ -776,6 +776,11 @@ func remoteWatchActions(execution model.Execution, result remoteWatchResult, cwd
 	if execution.Adapter == "antigravity-cloud" {
 		// No follow-up or teleport route exists.
 		status := output.NextAction{Label: "Inspect the session receipt", Argv: []string{"agentctl", "status", id}, SideEffectClass: output.ReadOnly, Preconditions: []string{}}
+		if journal != "" {
+			scope := []string{"--journal", absoluteJournalPath(journal)}
+			status.Argv = append(status.Argv, scope...)
+			rewatch.Argv = append(rewatch.Argv, scope...)
+		}
 		switch result.WatchState {
 		case watchDone, watchBlocked:
 			return []output.NextAction{status}

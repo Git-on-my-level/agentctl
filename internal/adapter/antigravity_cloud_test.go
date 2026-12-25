@@ -36,10 +36,10 @@ func writeFakeAgy(t *testing.T, body string) string {
 
 func shortenAgyTimers(t *testing.T) {
 	t.Helper()
-	settle, grace, startup := antigravityCloudTrustSettleDelay, antigravityCloudLaunchGrace, antigravityCloudStartupTimeout
-	antigravityCloudTrustSettleDelay, antigravityCloudLaunchGrace, antigravityCloudStartupTimeout = 20*time.Millisecond, 50*time.Millisecond, 10*time.Second
+	settle, grace, startup := antigravityCloudTrustSettleDelay, antigravityCloudLaunchGrace, AntigravityCloudStartupTimeout
+	antigravityCloudTrustSettleDelay, antigravityCloudLaunchGrace, AntigravityCloudStartupTimeout = 20*time.Millisecond, 50*time.Millisecond, 10*time.Second
 	t.Cleanup(func() {
-		antigravityCloudTrustSettleDelay, antigravityCloudLaunchGrace, antigravityCloudStartupTimeout = settle, grace, startup
+		antigravityCloudTrustSettleDelay, antigravityCloudLaunchGrace, AntigravityCloudStartupTimeout = settle, grace, startup
 	})
 }
 
@@ -132,7 +132,6 @@ sleep 30`)
 func TestAntigravityCloudBlockingScreensFailFast(t *testing.T) {
 	for _, tc := range []struct{ name, screen, code, hint string }{
 		{"login", `Select login method:`, AntigravityCloudAuthRequired, "agy login"},
-		{"signed out", `You are not signed in.`, AntigravityCloudAuthRequired, "agy login"},
 		{"color scheme", `Choose your color scheme`, AntigravityCloudOnboardingRequired, "onboarding"},
 		{"terms", `Terms of Service & Data Use\r\n  Yes, I trust this folder`, AntigravityCloudOnboardingRequired, "onboarding"},
 	} {
@@ -186,7 +185,7 @@ func TestAntigravityCloudNoReceipt(t *testing.T) {
 		}
 	})
 	t.Run("startup timeout", func(t *testing.T) {
-		antigravityCloudStartupTimeout = 300 * time.Millisecond
+		AntigravityCloudStartupTimeout = 300 * time.Millisecond
 		result := launchAgy(t, writeFakeAgy(t, conversationOnly+"\nsleep 30"), "task")
 		if result.Success || result.State != StateFailed || result.Data["diagnostic_code"] != "antigravity_cloud_pty_timeout" {
 			t.Fatalf("result = %+v", result)
@@ -216,5 +215,30 @@ func TestAntigravityCloudArgv(t *testing.T) {
 	manifest := NewAntigravityCloud().Manifest()
 	if manifest.Placement != PlacementCloud {
 		t.Fatalf("placement = %v", manifest.Placement)
+	}
+}
+
+// A signed-in agy 1.6.4 prints "not signed in" while it restores OAuth.
+func TestAntigravityCloudToleratesSigningInBanner(t *testing.T) {
+	shortenAgyTimers(t)
+	bin := writeFakeAgy(t, `printf 'Welcome to the Antigravity CLI. You are currently not signed in.\r\n\342\243\267 Signing in...\r\n'
+sleep 0.4
+`+agyLaunchLines+`
+sleep 30`)
+	result := launchAgy(t, bin, "task")
+	if !result.Success || result.Data["uvm_id"] != agyVMFixture {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestAntigravityCloudDirectPromptBound(t *testing.T) {
+	argv := func(n int) []string {
+		return []string{"agy", "--remote-agent", "--model", "m", "-i", strings.Repeat("a", n)}
+	}
+	if err := ValidateInvocationPrompt("antigravity-cloud", argv(100<<10), PromptDeliveryArgv, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateInvocationPrompt("antigravity-cloud", argv(100<<10+1), PromptDeliveryArgv, nil); err == nil {
+		t.Fatal("accepted an oversized argument")
 	}
 }

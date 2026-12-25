@@ -752,6 +752,9 @@ func ValidateInvocationPrompt(adapterName string, argv []string, delivery string
 	if adapterName == "grok" {
 		return validateGrokPrompt(argv)
 	}
+	if adapterName == "antigravity-cloud" {
+		return validateAntigravityCloudPrompt(argv)
+	}
 	if adapterName == "antigravity" {
 		if err := validateAntigravityPrompt(argv, delivery, len(prompt)); err != nil {
 			return err

@@ -1035,6 +1035,9 @@ agy --remote-agent --model SLUG [--project NAME_OR_ID] --log-file TMP -i PROMPT
 | `antigravity_cloud_pty_timeout` | No microVM was reported within 90 seconds. |
 | `cloud_receipt_missing` | `agy` exited without reporting a microVM. |
 
+The prompt, handoff footer included, is one argument of at most 100 KiB; a larger
+one is refused before planning (`delegate_cloud_prompt_too_large`).
+
 A launch is never retried automatically. After a timeout or a missing receipt,
 check for a running remote agent before you use a new request key. The log is
 removed after a successful parse and kept on failure as

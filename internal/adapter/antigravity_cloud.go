@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
 )
 
 // Antigravity Remote Agents are submitted, not awaited. agentctl runs the
@@ -52,7 +54,7 @@ const (
 
 // Package variables so tests can shorten them.
 var (
-	antigravityCloudStartupTimeout   = 90 * time.Second
+	AntigravityCloudStartupTimeout   = 90 * time.Second
 	antigravityCloudTrustSettleDelay = 300 * time.Millisecond
 	// antigravityCloudLaunchGrace is how long the client stays connected after
 	// the log reports the cloud microVM.
@@ -163,6 +165,17 @@ func antigravityCloudArgv(argv []string) bool {
 	return seen["--remote-agent"] && seen["--model"]
 }
 
+// validateAntigravityCloudPrompt covers direct launches; delegate checks the
+// composed prompt before planning or admission.
+func validateAntigravityCloudPrompt(argv []string) error {
+	for _, arg := range argv {
+		if len(arg) > launchrecipe.MaxCloudArgvPromptBytes {
+			return &AdapterError{Code: ErrUsage, Message: "antigravity-cloud takes its prompt as a command-line argument, limited to 100 KiB", Details: map[string]any{"diagnostic_code": "cloud_prompt_too_large"}}
+		}
+	}
+	return nil
+}
+
 // antigravityCloudParser is never fed: the PTY driver produces the receipt.
 type antigravityCloudParser struct{}
 
@@ -241,11 +254,13 @@ func squashScreen(text string) string {
 	}, text)
 }
 
+// "not signed in" is deliberately absent: a signed-in agy 1.6.4 prints it for
+// a moment while it restores OAuth. The login menu renders only when signed out.
 var antigravityCloudBlockers = []struct {
 	code, message string
 	phrases       []string
 }{
-	{AntigravityCloudAuthRequired, AntigravityCloudAuthMessage, []string{"Select login method:", "not signed in"}},
+	{AntigravityCloudAuthRequired, AntigravityCloudAuthMessage, []string{"Select login method:"}},
 	{AntigravityCloudOnboardingRequired, AntigravityCloudOnboardingMessage, []string{"Choose your color scheme", "Terms of Service & Data Use"}},
 }
 
@@ -304,7 +319,7 @@ func driveAntigravityCloudTerminal(ctx context.Context, terminal io.ReadWriter, 
 		return parsedObservation{Kind: "result", Terminal: true, State: state, Error: message, Data: data}
 	}
 
-	startup := time.NewTimer(antigravityCloudStartupTimeout)
+	startup := time.NewTimer(AntigravityCloudStartupTimeout)
 	defer startup.Stop()
 	poll := time.NewTicker(antigravityCloudLogPoll)
 	defer poll.Stop()
@@ -365,7 +380,7 @@ func driveAntigravityCloudTerminal(ctx context.Context, terminal io.ReadWriter, 
 			if log.poll(); log.launched() {
 				return receipt()
 			}
-			return fail(StateFailed, "antigravity_cloud_pty_timeout", fmt.Sprintf("antigravity-cloud: agy launched no remote agent within %s; its log is kept in the temporary directory. Check for a running remote agent before retrying", antigravityCloudStartupTimeout))
+			return fail(StateFailed, "antigravity_cloud_pty_timeout", fmt.Sprintf("antigravity-cloud: agy launched no remote agent within %s; its log is kept in the temporary directory. Check for a running remote agent before retrying", AntigravityCloudStartupTimeout))
 		case <-ctx.Done():
 			// A launched microVM keeps running, so its receipt must survive.
 			if log.poll(); log.launched() {

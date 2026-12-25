@@ -2,6 +2,7 @@ package launchrecipe
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +31,24 @@ func TestAntigravityCloudRecipe(t *testing.T) {
 		in.Harness, in.Model = "antigravity-cloud", "gemini-4-neon-high"
 		if _, err := Build(in); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestAntigravityCloudPromptBound(t *testing.T) {
+	for _, tc := range []struct {
+		prefix string
+		size   int
+		ok     bool
+	}{
+		{"a", MaxCloudArgvPromptBytes, true},
+		{"a", MaxCloudArgvPromptBytes + 1, false},
+		{"-", MaxCloudArgvPromptBytes - 3, true},
+		{"-", MaxCloudArgvPromptBytes - 2, false},
+	} {
+		prompt := []byte(tc.prefix + strings.Repeat("a", tc.size-1))
+		if got := CloudArgvPromptProblem("antigravity-cloud", prompt) == nil; got != tc.ok {
+			t.Errorf("%q %d: accepted=%v", tc.prefix, tc.size, got)
 		}
 	}
 }

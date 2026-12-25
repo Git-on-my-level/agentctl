@@ -262,3 +262,24 @@ func buildAntigravityCloud(in Input, model, effort string) (Recipe, error) {
 	argv = append(argv, "-i")
 	return Recipe{Argv: argv, PromptDelivery: PromptDeliveryArgv}, nil
 }
+
+// MaxCloudArgvPromptBytes keeps an argv-delivered antigravity-cloud prompt
+// argument under Linux's 128 KiB single-argument limit (MAX_ARG_STRLEN).
+const MaxCloudArgvPromptBytes = 100 << 10
+
+// CloudArgvPromptProblem checks the argument antigravity-cloud will pass: the
+// composed prompt, handoff footer included, plus "-i=" when a leading '-'
+// binds it to the flag.
+func CloudArgvPromptProblem(harness string, prompt []byte) *Error {
+	if harness != "antigravity-cloud" {
+		return nil
+	}
+	size := len(prompt)
+	if size != 0 && prompt[0] == '-' {
+		size += len("-i=")
+	}
+	if size > MaxCloudArgvPromptBytes {
+		return fail("cloud_prompt_too_large", "antigravity-cloud takes its prompt, handoff footer included, as one command-line argument limited to 100 KiB")
+	}
+	return nil
+}

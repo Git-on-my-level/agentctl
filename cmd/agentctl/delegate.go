@@ -743,6 +743,10 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 				prompt.Digest = sha256Digest(prompt.Bytes)
 			}
 		}
+		// The prompt is one argv argument: refuse it before plan or admission.
+		if problem := launchrecipe.CloudArgvPromptProblem(selected.Harness, prompt.Bytes); problem != nil {
+			return recoverAdmission(delegateError(output.CodeUsage, "delegate_cloud_prompt_too_large", problem.Diagnostic).WithDetail("max_bytes", launchrecipe.MaxCloudArgvPromptBytes))
+		}
 		// The saved Codex Cloud environment owns its repository and ref, so only
 		// cursor-cloud reads the local checkout's target: its GitHub origin and
 		// the pushed branch the agent starts from.
@@ -1299,7 +1303,7 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 				// The first action watches the local receipt's journal.
 				actions[0].Argv = append(actions[0].Argv, "--journal", absoluteJournalPath(c.journalPath))
 			}
-			if execution.State == model.StateCompleted && execution.CloudReceipt != nil && (adapter.IsCodexCloudThreadID(execution.CloudReceipt.SessionID) || execution.Adapter == "cursor-cloud") {
+			if execution.State == model.StateCompleted && execution.CloudReceipt != nil && ((execution.Adapter == "codex-cloud" && adapter.IsCodexCloudThreadID(execution.CloudReceipt.SessionID)) || execution.Adapter == "cursor-cloud") {
 				actions = append([]output.NextAction{{Label: "Retrieve the cloud turn's final answer", Argv: []string{"agentctl", "result", execution.ID.String(), "--content"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}}}, actions...)
 			}
 			if !execution.State.Terminal() {

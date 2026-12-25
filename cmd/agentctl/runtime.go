@@ -2641,6 +2641,14 @@ const (
 // allowlistedFailureMessage returns constant diagnostic templates. Legacy
 // message_source=stderr never authorizes persisting or showing arbitrary text.
 func allowlistedFailureMessage(failure model.OutcomeFailure) string {
+	if failure.Source == "antigravity-cloud" {
+		switch failure.Code {
+		case "antigravity_cloud_pty_timeout":
+			return "agy reported no cloud microVM in time; check for a running remote agent before retrying with a new request key"
+		case "cloud_receipt_missing":
+			return "agy exited without a launch receipt; check for a running remote agent before retrying with a new request key"
+		}
+	}
 	if failure.Source == "zcode" && failure.Code == "provider_capacity" && failure.Category == "capacity" && zcodeUsageLimitFailure(failure) {
 		return zcodeCapacityFailureMessage(failure.Message)
 	}
@@ -2778,6 +2786,16 @@ func localCompletionDiagnostic(code string) bool {
 }
 
 func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, providerCategory string) (string, string, string, bool) {
+	// A remote agent may be running after these, so they keep their own code
+	// and recovery text, and are never retried automatically.
+	if harness == "antigravity-cloud" {
+		switch diagnosticCode {
+		case "antigravity_cloud_pty_timeout":
+			return diagnosticCode, "timeout", "", false
+		case "cloud_receipt_missing":
+			return diagnosticCode, "observation", "", false
+		}
+	}
 	switch diagnosticCode {
 	case nativeApprovalWaitDiagnostic:
 		return nativeApprovalWaitDiagnostic, "timeout", "permission", false

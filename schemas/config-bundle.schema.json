@@ -72,7 +72,7 @@
         "admission": {"$ref": "#/$defs/admission"},
         "adapters": {
           "type": "object",
-          "patternProperties": {"^[Cc][Oo][Dd][Ee][Xx]-[Cc][Ll][Oo][Uu][Dd]$": {"$ref": "#/$defs/cloud_adapter"}, "^[Cc][Ll][Aa][Uu][Dd][Ee]-[Cc][Ll][Oo][Uu][Dd]$": {"$ref": "#/$defs/cloud_adapter"}},
+          "patternProperties": {"^[Cc][Oo][Dd][Ee][Xx]-[Cc][Ll][Oo][Uu][Dd]$": {"$ref": "#/$defs/cloud_adapter"}, "^[Cc][Ll][Aa][Uu][Dd][Ee]-[Cc][Ll][Oo][Uu][Dd]$": {"$ref": "#/$defs/cloud_adapter"}, "^[Aa][Nn][Tt][Ii][Gg][Rr][Aa][Vv][Ii][Tt][Yy]-[Cc][Ll][Oo][Uu][Dd]$": {"$ref": "#/$defs/antigravity_cloud_adapter"}},
           "additionalProperties": { "$ref": "#/$defs/adapter" }
         },
         "multica": { "$ref": "#/$defs/multica" },
@@ -128,6 +128,15 @@
       "properties": {
         "executable": {"type": "string", "minLength": 1},
         "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$", "description": "Legacy single saved environment; the fallback after environments has no repository or default match."},
+        "environments": {"$ref": "#/$defs/cloud_environments"}
+      }
+    },
+    "antigravity_cloud_adapter": {
+      "type": "object", "additionalProperties": false,
+      "description": "Everything is optional: the executable defaults to agy, and without a Remote Project agy chooses one.",
+      "properties": {
+        "executable": {"type": "string", "minLength": 1},
+        "environment": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:~-]{0,255}$", "description": "Fallback Antigravity Remote Project name or ID."},
         "environments": {"$ref": "#/$defs/cloud_environments"}
       }
     },

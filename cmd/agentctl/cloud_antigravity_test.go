@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 )
 
@@ -67,8 +69,14 @@ func TestAntigravityCloudDelegateAndWatch(t *testing.T) {
 	if !strings.Contains(out, "antigravity_cloud_async_submission") {
 		t.Fatalf("no submission warning: %s", out)
 	}
+	if !strings.Contains(out, `"--watch-remote"`) || strings.Contains(out, `"--content"`) {
+		t.Fatalf("next actions must watch, not read an answer: %s", out)
+	}
 	f.push(t, "antigravity/agentctl-"+tag, "done: work", "Agentctl-Run: "+tag+"\nAgentctl-Status: done")
 	code, watch := f.watch(t, execution.ID.String())
+	if len(watch.NextActions) != 1 || !strings.HasSuffix(strings.Join(watch.NextActions[0].Argv, " "), "--journal "+f.journal) {
+		t.Fatalf("watch actions lost the journal: %+v", watch.NextActions)
+	}
 	if code != 0 || watch.Result.WatchState != watchDone || watch.Result.Branch != "antigravity/agentctl-"+tag {
 		t.Fatalf("watch: %d %+v", code, watch)
 	}
@@ -93,5 +101,41 @@ func TestAntigravityCloudDelegateNotSignedIn(t *testing.T) {
 	code, out := f.invoke("PRIVATE PROMPT", "--wait")
 	if code == 0 || !strings.Contains(out, "antigravity_cloud_auth_required") || !strings.Contains(out, "agy login") {
 		t.Fatalf("delegate: %d %s", code, out)
+	}
+}
+
+func TestAntigravityCloudDelegateKeepsRecoveryCodes(t *testing.T) {
+	for _, tc := range []struct{ name, script, code string }{
+		{"exit", "exit 1", "cloud_receipt_missing"},
+		// The launch bound ends this one before a microVM is reported.
+		{"timeout", "sleep 30", "antigravity_cloud_pty_timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := antigravityCloudFixture(t)
+			if err := os.WriteFile(filepath.Join(f.root, "agy"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "timeout" {
+				previous := adapter.AntigravityCloudStartupTimeout
+				adapter.AntigravityCloudStartupTimeout = time.Second
+				t.Cleanup(func() { adapter.AntigravityCloudStartupTimeout = previous })
+			}
+			code, out := f.invoke("PRIVATE PROMPT", "--wait")
+			if code == 0 || !strings.Contains(out, `"code":"`+tc.code+`"`) || !strings.Contains(out, "check for a running remote agent before retrying") {
+				t.Fatalf("delegate: %d %s", code, out)
+			}
+		})
+	}
+}
+
+func TestAntigravityCloudDelegateBoundsComposedPrompt(t *testing.T) {
+	f := antigravityCloudFixture(t)
+	// Fits alone, but not once the handoff footer is appended.
+	code, out := f.invoke(strings.Repeat("a", 100<<10-10), "--plan")
+	if code != 2 || !strings.Contains(out, "delegate_cloud_prompt_too_large") {
+		t.Fatalf("plan: %d %.400s", code, out)
+	}
+	if _, err := os.Stat(f.journal); !os.IsNotExist(err) {
+		t.Fatalf("admitted an oversized prompt: %v", err)
 	}
 }
