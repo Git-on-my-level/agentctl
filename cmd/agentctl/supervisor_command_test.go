@@ -287,6 +287,8 @@ func TestCallbackTransportWebhookClassifies4xxAndRedirectAsPermanent(t *testing.
 		permanent bool
 	}{
 		{"404 permanent", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }, true},
+		{"401 not dead-lettered", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }, false},
+		{"403 not dead-lettered", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }, false},
 		{"302 redirect permanent", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "http://127.0.0.1/elsewhere", http.StatusFound)
 		}, true},

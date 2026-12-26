@@ -206,14 +206,14 @@ func (l *antigravityCloudLog) poll() {
 		}
 		l.offset += int64(n)
 		lines := bytes.Split(append(l.partial, l.buf[:n]...), []byte("\n"))
+		for _, line := range lines[:len(lines)-1] {
+			l.match(string(line))
+		}
 		tail := lines[len(lines)-1]
 		if len(tail) > antigravityCloudLogChunk {
 			l.partial = nil
 		} else {
-			l.partial = append(l.partial[:0], tail...)
-		}
-		for _, line := range lines[:len(lines)-1] {
-			l.match(string(line))
+			l.partial = append([]byte(nil), tail...)
 		}
 	}
 }

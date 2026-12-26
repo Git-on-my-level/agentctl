@@ -603,14 +603,16 @@ func (t callbackTransport) Deliver(ctx context.Context, record agentruntime.Outb
 			// Classify non-2xx responses strictly by HTTP status; passing the
 			// synthetic acknowledgement error would mask 4xx dead-letter statuses
 			// as transient. 2xx responses with invalid ack bodies remain retryable.
+			// Keep 401/403 (RetryPaused) out of the permanent dead-letter path;
+			// only RetryDeadLetter (e.g. 404/410/other 4xx) is permanent.
 			classifyErr := err
 			if response.StatusCode < 200 || response.StatusCode > 299 {
 				classifyErr = nil
 			}
-			if callback.ClassifyDelivery(response.StatusCode, classifyErr) == callback.RetryTransient {
-				return &supervisor.RetryableDeliveryError{Err: err}
+			if callback.ClassifyDelivery(response.StatusCode, classifyErr) == callback.RetryDeadLetter {
+				return &supervisor.PermanentDeliveryError{Err: err}
 			}
-			return &supervisor.PermanentDeliveryError{Err: err}
+			return &supervisor.RetryableDeliveryError{Err: err}
 		}
 		return nil
 	default:

@@ -268,3 +268,40 @@ func TestAntigravityCloudDirectPromptBound(t *testing.T) {
 		t.Fatal("accepted an oversized argument")
 	}
 }
+
+func TestAntigravityCloudLogPollSplitLineWithTrailingPartial(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agy.log")
+	line := "Created conversation " + agyConversationFixture + " (backend=BACKEND_TYPE_REMOTE_AICODE)\n"
+	split := len("Created conversation ")
+	// Seed a partial line with generous spare capacity so the next poll's
+	// append reuses the backing array while carrying a non-empty tail.
+	if err := os.WriteFile(path, []byte(line[:split]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := &antigravityCloudLog{
+		path:    path,
+		partial: make([]byte, 0, 512),
+	}
+	l.poll()
+	if l.conversationID != "" {
+		t.Fatalf("matched incomplete line: %q", l.conversationID)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(line[split:] + "trailing-partial-that-must-not-clobber-line-0"); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	l.poll()
+	if l.conversationID != agyConversationFixture {
+		t.Fatalf("conversationID = %q, want %q", l.conversationID, agyConversationFixture)
+	}
+	if string(l.partial) != "trailing-partial-that-must-not-clobber-line-0" {
+		t.Fatalf("partial = %q", string(l.partial))
+	}
+}
