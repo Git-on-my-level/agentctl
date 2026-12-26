@@ -329,3 +329,44 @@ func TestReserveOverrideNewestFieldWinsAcrossPresetAndManualLimits(t *testing.T)
 		}
 	}
 }
+
+func TestResolveLocalExcludeAndExplicitOnlyCloudNoFallback(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	profile := testRoutingProfile(true)
+	profile.RoutingPolicy.StatePools["local_only"] = config.StatePoolPolicy{Priority: []string{"local"}}
+	exp := now.Add(time.Hour)
+
+	// Excluding thisHost skips the local tier rather than returning it.
+	ov := RouteOverride{ID: "ov-ex-local", Action: OverrideActionExclude, Target: "m1-mac-studio", ExpiresAt: &exp}
+	if res, err := Resolve(ResolveRequest{Work: "coding", State: "local_only", Mode: ResolveModeCLI}, profile, nil, []RouteOverride{ov}, nil, now); err == nil {
+		t.Fatalf("excluded local host was selected: %+v", res)
+	}
+
+	// Cloud pool with only explicit_only candidates must not become cloudFallback.
+	cloudOnly := testRoutingProfile(false)
+	cloudOnly.Capacity.Pools["cloud-explicit"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{{Harness: "codex-cloud", Model: "gpt-5.4", Account: "devin"}},
+	}
+	cloudOnly.RoutingPolicy.WorkTypes["coding"] = config.WorkTypePolicy{CloudPools: []string{"cloud-explicit"}}
+	cloudOnly.RoutingPolicy.StatePools["cloud_only"] = config.StatePoolPolicy{Priority: []string{"cloud"}}
+	if res, err := Resolve(ResolveRequest{Work: "coding", State: "cloud_only", Mode: ResolveModeCLI}, cloudOnly, nil, nil, nil, now); err == nil {
+		t.Fatalf("explicit_only cloud pool leaked into cloudFallback: %+v", res)
+	}
+
+	// rankLinkedHosts preserves caller order and strict weak order on excluded hosts with mixed nil/non-nil loads.
+	low, high := 0.1, 0.2
+	linked := []LinkedHost{
+		{Host: "multica-worker-1", LoadPerCPU: &high},
+		{Host: "omi-mac-mini", LoadPerCPU: nil},
+		{Host: "omi-control-01", LoadPerCPU: &low},
+	}
+	directives := buildOverrideDirectives([]RouteOverride{
+		{Action: OverrideActionExclude, Target: "multica-worker-1"},
+		{Action: OverrideActionExclude, Target: "omi-mac-mini"},
+		{Action: OverrideActionExclude, Target: "omi-control-01"},
+	})
+	ranked, err := rankLinkedHosts(linked, "m1-mac-studio", nil, profile, directives)
+	if err != nil || len(ranked) != 3 || ranked[0].Host != "multica-worker-1" || ranked[1].Host != "omi-mac-mini" || ranked[2].Host != "omi-control-01" {
+		t.Fatalf("excluded host ranking broke caller order: %+v err=%v", ranked, err)
+	}
+}

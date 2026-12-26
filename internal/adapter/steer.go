@@ -316,6 +316,9 @@ func steerBaseArgv(argv []string, promptDelivery string, promptArgs int) ([]stri
 }
 
 func argvHasFlag(argv []string, flags ...string) bool {
+	if len(argv) < 2 {
+		return false
+	}
 	for _, arg := range argv[1:] {
 		if arg == "--" {
 			return false

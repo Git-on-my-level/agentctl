@@ -169,9 +169,10 @@ func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.P
 	}
 	viable = filterPoolCandidatesByOverrides(viable, selector.Pool, activeOverrides)
 	for _, item := range viable {
+		harness := item.resolution.Resolved.Harness
 		cand := capacity.Candidate{
 			Account:   item.candidate.Account,
-			Provider:  capacity.EffectiveProvider(item.candidate.Harness, item.candidate.Account),
+			Provider:  capacity.EffectiveProvider(harness, item.candidate.Account),
 			Windows:   item.candidate.Windows,
 			Threshold: settings.Threshold(item.candidate),
 			Exempt:    item.candidate.CutoffExempt,
@@ -180,10 +181,13 @@ func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.P
 			cand.RoutingMode = profile.RoutingPolicy.AccountRoutingMode(item.candidate.Account)
 			cand.ReservePerDay = profile.RoutingPolicy.AccountReservePerDay(item.candidate.Account)
 		}
-		route.ApplyCapacityOverrides(&cand, selector.Pool, item.candidate.Harness, activeOverrides)
+		route.ApplyCapacityOverrides(&cand, selector.Pool, harness, activeOverrides)
 		input.Candidates = append(input.Candidates, cand)
 	}
 	choice := capacity.Select(input)
+	if choice.Reason == capacity.ReasonAllExplicitOnly || choice.Index < 0 || choice.Index >= len(viable) {
+		return poolSelection{}, delegateError(output.CodeCapabilityUnavailable, "delegate_pool_explicit_only", "all pool candidates are explicit_only; pass an explicit override or name the harness directly").WithDetail("pool", selector.Pool)
+	}
 	if policy != capacity.ModeSoonestReset && facts != nil && choice.Mode == capacity.ModeSoonestReset {
 		selection.warnings = append(selection.warnings, output.Warning{Code: "capacity_window_unusable",
 			Message: "a capacity window observation is unusable, so the pool used soonest_reset", Details: map[string]any{"pool": selector.Pool}})
@@ -434,10 +438,14 @@ func filterPoolCandidatesByOverrides(viable []viablePoolCandidate, poolName stri
 	}
 	kept := make([]viablePoolCandidate, 0, len(viable))
 	for _, item := range viable {
-		provider := capacity.EffectiveProvider(item.candidate.Harness, item.candidate.Account)
+		harness := item.resolution.Resolved.Harness
+		if harness == "" {
+			harness = item.candidate.Harness
+		}
+		provider := capacity.EffectiveProvider(harness, item.candidate.Account)
 		excluded := false
 		for _, ov := range overrides {
-			if ov.Action == route.OverrideActionExclude && overrideMatchesCandidate(ov, poolName, item.candidate.Harness, item.candidate.Account, provider) {
+			if strings.EqualFold(strings.TrimSpace(ov.Action), route.OverrideActionExclude) && overrideMatchesCandidate(ov, poolName, harness, item.candidate.Account, provider) {
 				excluded = true
 				break
 			}
@@ -451,9 +459,13 @@ func filterPoolCandidatesByOverrides(viable []viablePoolCandidate, poolName stri
 	}
 	var pinned []viablePoolCandidate
 	for _, item := range kept {
-		provider := capacity.EffectiveProvider(item.candidate.Harness, item.candidate.Account)
+		harness := item.resolution.Resolved.Harness
+		if harness == "" {
+			harness = item.candidate.Harness
+		}
+		provider := capacity.EffectiveProvider(harness, item.candidate.Account)
 		for _, ov := range overrides {
-			if ov.Action == route.OverrideActionPin && overrideMatchesCandidate(ov, poolName, item.candidate.Harness, item.candidate.Account, provider) {
+			if strings.EqualFold(strings.TrimSpace(ov.Action), route.OverrideActionPin) && overrideMatchesCandidate(ov, poolName, harness, item.candidate.Account, provider) {
 				pinned = append(pinned, item)
 				break
 			}

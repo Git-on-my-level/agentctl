@@ -397,3 +397,18 @@ func TestZCodeReadOnlyConstraintClassifiesBlockers(t *testing.T) {
 		t.Fatalf("inspect created or removed the profile: %v", statErr)
 	}
 }
+
+func TestCopyPrivateRejectsOversizedSource(t *testing.T) {
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "big.json")
+	dstPath := filepath.Join(dir, "dst.json")
+	if err := os.WriteFile(srcPath, make([]byte, (1<<20)+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyPrivate(srcPath, dstPath); err == nil {
+		t.Fatal("copyPrivate accepted >1 MiB file")
+	}
+	if _, err := os.Lstat(dstPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("destination file created for oversized source: %v", err)
+	}
+}

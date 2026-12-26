@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"sort"
-	"strings"
 
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"go.etcd.io/bbolt"
@@ -57,29 +56,12 @@ func (c Cleanup) walkExecutions(ctx context.Context, active bool, prefix string,
 					count++
 					size += len(key) + len(raw)
 					last = bytes.Clone(key)
-					if active || prefix != "" {
-						var header struct {
-							State  model.State `json:"state"`
-							Labels []string    `json:"labels"`
-						}
-						if err := json.Unmarshal(raw, &header); err != nil {
-							return corrupt(err)
-						}
-						if active && header.State.Terminal() {
-							continue
-						}
-						if prefix != "" {
-							matched := false
-							for _, label := range header.Labels {
-								if strings.HasPrefix(label, prefix) {
-									matched = true
-									break
-								}
-							}
-							if !matched {
-								continue
-							}
-						}
+					matched, err := executionMatchesRawFilter(raw, active, prefix)
+					if err != nil {
+						return err
+					}
+					if !matched {
+						continue
 					}
 					var value model.Execution
 					if err := decodeExecution(tx, raw, &value); err != nil {

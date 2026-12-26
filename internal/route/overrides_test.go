@@ -1,7 +1,9 @@
 package route
 
 import (
+	"math"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,5 +162,59 @@ func TestParseOverrideDurationDays(t *testing.T) {
 	}
 	if _, err := ParseOverrideDuration("-1h"); err == nil {
 		t.Fatal("expected error for negative duration")
+	}
+}
+
+func TestOverridesValidationOverflowAndConcurrentWrites(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	for _, bad := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+		v := bad
+		ov := RouteOverride{Action: OverrideActionPrefer, Target: "codex-1", UntilResetConsumedAccount: "codex-1", InitialResetCredits: &v}
+		if ov.Validate() == nil {
+			t.Errorf("accepted invalid InitialResetCredits %v", bad)
+		}
+	}
+	if _, err := ParseOverrideDuration("1e12d"); err == nil {
+		t.Fatal("accepted overflowing day duration")
+	}
+
+	path := filepath.Join(t.TempDir(), "overrides.json")
+	exp := now.Add(time.Hour)
+	if _, _, err := AddOverride(path, RouteOverride{ID: "ov-expired", Action: OverrideActionPrefer, Target: "codex-1", ExpiresAt: &exp}, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	removed, pruned, err := ClearOverrides(path, "nonexistent", false, nil, now.Add(2*time.Hour))
+	if err == nil || removed != 0 || pruned != 0 {
+		t.Fatalf("ClearOverrides missing id returned removed=%d pruned=%d err=%v, want 0, 0, err", removed, pruned, err)
+	}
+
+	// Concurrent AddOverride calls must be serialized via advisory flock.
+	concPath := filepath.Join(t.TempDir(), "concurrent.json")
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := range 8 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			future := now.Add(time.Hour)
+			_, _, err := AddOverride(concPath, RouteOverride{
+				ID:        "ov-" + string(rune('a'+idx)),
+				Action:    OverrideActionPrefer,
+				Target:    "codex-1",
+				ExpiresAt: &future,
+			}, nil, now)
+			if err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent AddOverride error: %v", err)
+	}
+	loaded, err := LoadOverrides(concPath)
+	if err != nil || len(loaded) != 8 {
+		t.Fatalf("concurrent AddOverride lost writes: len=%d err=%v", len(loaded), err)
 	}
 }

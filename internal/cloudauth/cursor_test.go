@@ -28,6 +28,7 @@ func TestCursorCloudProbe(t *testing.T) {
 		{`echo 'cursor-2: no API key' >&2; exit 78`, StatusAuthRequired, ReasonMissingAPIKey, ""},
 		{`echo '{"type":"auth.status","status":"unverified","reason":"probe_failed"}'; exit 1`, StatusUnverified, ReasonProbeFailed, ""},
 		{`echo 'error: unknown option'; exit 1`, StatusUnverified, ReasonProbeFailed, ""},
+		{`printf '{"type":"auth.status","status":"ok","key_kind":"user"}\n{"type":"notice","status":"ignored"}\n'`, StatusOK, "", "api_key_user"},
 	} {
 		check := Probe(context.Background(), CursorCloud, write("cursor-2", tc.body), time.Now())
 		if check.Status != tc.status || check.Reason != tc.reason || check.AuthMethod != tc.method {

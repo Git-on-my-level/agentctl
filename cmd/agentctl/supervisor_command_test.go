@@ -5,15 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Git-on-my-level/agentctl/internal/callback"
+	"github.com/Git-on-my-level/agentctl/internal/contracts"
+	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	agentruntime "github.com/Git-on-my-level/agentctl/internal/runtime"
 	"github.com/Git-on-my-level/agentctl/internal/store"
+	"github.com/Git-on-my-level/agentctl/internal/subscription"
 	"github.com/Git-on-my-level/agentctl/internal/supervisor"
 	"github.com/Git-on-my-level/agentctl/internal/testutil"
 	"github.com/Git-on-my-level/agentctl/internal/unixsocket"
@@ -235,5 +241,122 @@ func TestSupervisorJournalOperationsHonorCancellationWhileLocked(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("cancelled operation waited for journal lock")
 		}
+	}
+}
+
+func TestScopedJournalRecordsStatusContact(t *testing.T) {
+	path := filepath.Join(testutil.TempDir(t), "state", "journal.db")
+	journal, err := store.Open(path, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	created, _, err := journal.CreateExecution(context.Background(), model.Execution{
+		Authority: model.AuthorityNative, Adapter: "codex", Mode: model.ModeDirect, Acquisition: model.AcquisitionLaunched,
+		State: model.StateRunning, Liveness: model.LivenessAlive, SourceBindings: []model.SourceBinding{},
+		Capabilities: model.CapabilitySnapshot{NegotiatedAt: now, AdapterVersion: "0.1.0", Items: []model.CapabilityItem{}},
+		Supersedes:   []ids.ExecutionID{},
+		Observation:  model.Observation{Source: model.ObservationStatusAPI, Integrity: model.IntegrityVerified, ObservedAt: now},
+	}, contracts.MutationKey{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	contactAt := now.Add(30 * time.Second)
+	if err := (scopedJournal{path: path}).RecordStatusContact(context.Background(), created.ID, contactAt); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := store.Open(path, store.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	idx, err := ro.StatusContactIndex(context.Background())
+	if err != nil || !idx[created.ID].Equal(contactAt) {
+		t.Fatalf("StatusContactIndex = %v err=%v, want %v", idx, err, contactAt)
+	}
+}
+
+func TestCallbackTransportWebhookClassifies4xxAndRedirectAsPermanent(t *testing.T) {
+	t.Setenv("AGENTCTL_TEST_WEBHOOK_KEY", "test-signing-key-0123456789")
+	for _, tc := range []struct {
+		name      string
+		handler   http.HandlerFunc
+		permanent bool
+	}{
+		{"404 permanent", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }, true},
+		{"401 not dead-lettered", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }, false},
+		{"403 not dead-lettered", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }, false},
+		{"302 redirect permanent", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "http://127.0.0.1/elsewhere", http.StatusFound)
+		}, true},
+		{"503 retryable", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }, false},
+		{"200 bad ack retryable", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			defer srv.Close()
+			dir := testutil.TempDir(t)
+			path := filepath.Join(dir, "state", "journal.db")
+			j, err := store.Open(path, store.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			sub := subscription.Subscription{
+				State:     subscription.StateActive,
+				Filter:    subscription.EventFilter{Authority: "native"},
+				ExpiresAt: now.Add(time.Hour),
+				Destination: callback.Destination{
+					Kind:          callback.DestinationWebhook,
+					Path:          srv.URL,
+					AllowedHosts:  []string{"127.0.0.1"},
+					CredentialRef: "env:AGENTCTL_TEST_WEBHOOK_KEY",
+				},
+			}
+			stored, _, err := j.PutSubscription(context.Background(), sub)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
+			env := callback.Envelope{
+				SchemaVersion:  1,
+				DeliveryID:     "dlv_01j2a3b4c5d6e7f8g9h0j1k2m3",
+				SubscriptionID: stored.ID,
+				EventID:        "evt_01j2a3b4c5d6e7f8g9h0j1k2m3",
+				EventDedupeKey: "sha256:" + strings.Repeat("a", 64),
+				Attempt:        1,
+				Nonce:          "nonce-1234567890",
+				SentAt:         now,
+				ExpiresAt:      now.Add(5 * time.Minute),
+				Event:          json.RawMessage(`{"kind":"terminal"}`),
+			}
+			payload, err := env.CanonicalBody()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = (callbackTransport{journalPath: path, stateDir: filepath.Join(dir, "state")}).Deliver(context.Background(), agentruntime.OutboxRecord{
+				ID:             env.DeliveryID,
+				SubscriptionID: stored.ID,
+				Attempts:       1,
+				Payload:        payload,
+			})
+			var pe *supervisor.PermanentDeliveryError
+			var re *supervisor.RetryableDeliveryError
+			if tc.permanent {
+				if !errors.As(err, &pe) {
+					t.Fatalf("got %T (%v), want *supervisor.PermanentDeliveryError", err, err)
+				}
+			} else if !errors.As(err, &re) {
+				t.Fatalf("got %T (%v), want *supervisor.RetryableDeliveryError", err, err)
+			}
+		})
 	}
 }

@@ -3,8 +3,10 @@
 package adapter
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -140,5 +142,57 @@ func TestProviderReliabilityRetry(t *testing.T) {
 				t.Fatalf("result=%+v", r)
 			}
 		})
+	}
+}
+
+func TestLimitedWriterExactFitAndOverflow(t *testing.T) {
+	var buf bytes.Buffer
+	w := &limitedWriter{w: &buf, n: 5}
+	n, err := w.Write([]byte("hello"))
+	if n != 5 || err != nil || buf.String() != "hello" {
+		t.Fatalf("exact fit: n=%d err=%v buf=%q", n, err, buf.String())
+	}
+	if n, err := w.Write(nil); n != 0 || err != nil {
+		t.Fatalf("zero write at limit: n=%d err=%v", n, err)
+	}
+	if n, err := w.Write([]byte("!")); n != 0 || err != io.ErrShortWrite {
+		t.Fatalf("overflow at zero: n=%d err=%v", n, err)
+	}
+
+	buf.Reset()
+	w = &limitedWriter{w: &buf, n: 3}
+	if n, err := w.Write([]byte("abcdef")); n != 3 || err != io.ErrShortWrite || buf.String() != "abc" {
+		t.Fatalf("partial overflow: n=%d err=%v buf=%q", n, err, buf.String())
+	}
+}
+
+func TestRecordForConcurrentOpaqueIDUpdate(t *testing.T) {
+	a := newNativeAdapter(nativeConfig{Manifest: Manifest{Adapter: "codex"}})
+	rec := &processRecord{ref: SourceRef{Adapter: "codex", Kind: "codex_session", OpaqueID: "init"}}
+	a.mu.Lock()
+	a.byPID[12345] = rec
+	a.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 500 {
+			rec.mu.Lock()
+			rec.ref.OpaqueID = "discovered"
+			rec.mu.Unlock()
+			rec.mu.Lock()
+			rec.ref.OpaqueID = "init"
+			rec.mu.Unlock()
+		}
+	}()
+	for range 500 {
+		_ = a.recordFor(SourceRef{Adapter: "codex", OpaqueID: "discovered"})
+	}
+	<-done
+}
+
+func TestArgvHasFlagShortSlices(t *testing.T) {
+	if argvHasFlag(nil, "--cloud") || argvHasFlag([]string{"claude"}, "--cloud") {
+		t.Fatal("short argv must not match or panic")
 	}
 }

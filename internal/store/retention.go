@@ -125,12 +125,13 @@ const (
 )
 
 type cleanupEvent struct {
-	kind      model.EventKind
-	id        string
-	dedupeKey string
-	sequence  []byte
-	raw       []byte
-	dedupeRaw []byte
+	kind        model.EventKind
+	sourceState *string
+	id          string
+	dedupeKey   string
+	sequence    []byte
+	raw         []byte
+	dedupeRaw   []byte
 }
 
 type cleanupTarget struct {
@@ -261,6 +262,9 @@ func (snapshot *cleanupSnapshot) selectCleanup(before, now time.Time, options Cl
 			return corrupt(err)
 		}
 		if err := hydrateChildExitRecheck(snapshot.Bucket(bIdempotency).Get([]byte(childExitRecheckScope+"\x00"+value.ID.String())), &value); err != nil {
+			return corrupt(err)
+		}
+		if err := hydrateDelegationRecord(snapshot.Bucket(bIdempotency).Get([]byte(delegationBindingScope+"\x00"+value.ID.String())), &value); err != nil {
 			return corrupt(err)
 		}
 		if err := value.Validate(); err != nil {
@@ -486,7 +490,7 @@ func (snapshot *cleanupSnapshot) selectCleanup(before, now time.Time, options Cl
 		if !base[id] || snapshot.Bucket(bAcknowledgements).Get([]byte(id)) != nil {
 			continue
 		}
-		if epoch.IsZero() || value.TerminalAt.Before(epoch) {
+		if epoch.IsZero() || acknowledgementTrackedAt(value).Before(epoch) {
 			plan.PreTrackingUnreconciled++
 		} else if !options.IncludeUnreconciled {
 			protect(id, "result_unreconciled")

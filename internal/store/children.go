@@ -62,6 +62,7 @@ func children(r *cleanupReader, scope ChildrenScope, now time.Time, recheck *boo
 	prefix := childrenScopePrefix(scope)
 	var subscriptions []SubscriptionRecord
 	subscriptionsLoaded := false
+	subscriptionsTxID := 0
 	result := []ChildExecution{}
 	var membership *childrenMembership
 	var after []byte
@@ -170,13 +171,14 @@ func children(r *cleanupReader, scope ChildrenScope, now time.Time, recheck *boo
 					}
 					// Local terminal subscriptions cannot observe a forwarded remote event.
 					if !covered && !e.RemoteForwarded() {
-						if !subscriptionsLoaded {
+						if !subscriptionsLoaded || tx.ID() != subscriptionsTxID {
 							var err error
 							subscriptions, err = childrenSubscriptions(ctx, tx)
 							if err != nil {
 								return err
 							}
 							subscriptionsLoaded = true
+							subscriptionsTxID = tx.ID()
 						}
 
 						state := model.StateCompleted

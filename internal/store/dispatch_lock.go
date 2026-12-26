@@ -34,6 +34,10 @@ func LockDispatchActivation(ctx context.Context, journalPath string, id ids.Exec
 	if _, err := ids.ParseExecutionID(id.String()); err != nil {
 		return nil, err
 	}
+	journalPath, err := filepath.Abs(filepath.Clean(journalPath))
+	if err != nil {
+		return nil, err
+	}
 	dir := journalPath + ".dispatch"
 	if err := rejectSymlinks(dir); err != nil {
 		return nil, err
@@ -75,7 +79,7 @@ func LockDispatchActivation(ctx context.Context, journalPath string, id ids.Exec
 			}
 			return file, nil
 		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) && !errors.Is(err, unix.EINTR) {
 			file.Close()
 			return nil, err
 		}

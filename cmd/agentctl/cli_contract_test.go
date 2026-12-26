@@ -134,7 +134,7 @@ func TestExplainPrintsTheFullErrorDocumentOnStderr(t *testing.T) {
 
 func TestErrorReportsWhetherAWriteWasSent(t *testing.T) {
 	journal := filepath.Join(testutil.TempDir(t), "state", "journal.db")
-	failing := []string{"--journal", journal, "run", "--adapter", "generic-process", "--timeout", "50ms", "--", "/bin/sleep", "2"}
+	failing := []string{"--journal", journal, "run", "--adapter", "generic-process", "--timeout", "500ms", "--", "/bin/sleep", "5"}
 	for _, test := range []struct {
 		args []string
 		want bool
@@ -217,7 +217,7 @@ func TestAwaitErrorReportsItsAcknowledgement(t *testing.T) {
 			run  []string
 		}{
 			{"failed", output.CodeExecutionFailed, 11, []string{"--", "/bin/sh", "-c", "exit 3"}},
-			{"cancelled", output.CodeExecutionCancelled, 12, []string{"--timeout", "50ms", "--", "/bin/sleep", "2"}},
+			{"cancelled", output.CodeExecutionCancelled, 12, []string{"--timeout", "500ms", "--", "/bin/sleep", "5"}},
 		} {
 			for _, ackFails := range []bool{false, true} {
 				t.Run(command[0]+"/"+state.name+"/"+map[bool]string{false: "acknowledged", true: "refused"}[ackFails], func(t *testing.T) {

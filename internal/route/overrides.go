@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/Git-on-my-level/agentctl/internal/capacity"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -100,6 +101,9 @@ func (o RouteOverride) Validate() error {
 	}
 	if action == OverrideActionReserve && o.ReservePerDay == nil && o.Ceiling == nil {
 		return errors.New("reserve override requires --reserve-per-day or --ceiling")
+	}
+	if o.InitialResetCredits != nil && (math.IsNaN(*o.InitialResetCredits) || math.IsInf(*o.InitialResetCredits, 0) || *o.InitialResetCredits <= 0) {
+		return errors.New("override initial_reset_credits must be a positive finite number")
 	}
 	hasExpiry := o.ExpiresAt != nil && !o.ExpiresAt.IsZero()
 	hasUntilReset := strings.TrimSpace(o.UntilResetAccount) != "" && o.UntilResetAt != nil && !o.UntilResetAt.IsZero()
@@ -188,8 +192,7 @@ func AccountLongResetAt(facts *capacity.Facts, accountID string) (*time.Time, bo
 			if w.ResetsAt == nil {
 				continue
 			}
-			lower := strings.ToLower(strings.TrimSpace(w.Name))
-			if lower == "5h" || strings.HasSuffix(lower, "-5h") {
+			if capacity.IsShortWindow(w.Name) {
 				if shortReset == nil || w.ResetsAt.After(*shortReset) {
 					t := *w.ResetsAt
 					shortReset = &t
@@ -352,13 +355,16 @@ func AddOverride(path string, ov RouteOverride, facts *capacity.Facts, now time.
 	if dead, reason := IsOverrideExpired(ov, facts, now); dead {
 		return RouteOverride{}, 0, fmt.Errorf("override is already expired (%s)", reason)
 	}
-	existing, err := LoadOverrides(path)
-	if err != nil {
-		return RouteOverride{}, 0, err
-	}
-	existing = append(existing, ov)
-	pruned, err := SaveOverrides(path, existing, facts, now)
-	if err != nil {
+	var pruned int
+	if err := withOverridesLock(path, func() error {
+		existing, err := LoadOverrides(path)
+		if err != nil {
+			return err
+		}
+		existing = append(existing, ov)
+		pruned, err = SaveOverrides(path, existing, facts, now)
+		return err
+	}); err != nil {
 		return RouteOverride{}, 0, err
 	}
 	return ov, pruned, nil
@@ -367,38 +373,65 @@ func AddOverride(path string, ov RouteOverride, facts *capacity.Facts, now time.
 // ClearOverrides removes one override by ID (or all when clearAll is true),
 // lazily prunes expired overrides, and persists atomically.
 func ClearOverrides(path string, id string, clearAll bool, facts *capacity.Facts, now time.Time) (removed int, pruned int, err error) {
-	existing, err := LoadOverrides(path)
+	want := strings.TrimSpace(id)
+	if !clearAll && want == "" {
+		return 0, 0, errors.New("specify an override id or --all")
+	}
+	err = withOverridesLock(path, func() error {
+		existing, loadErr := LoadOverrides(path)
+		if loadErr != nil {
+			return loadErr
+		}
+		active, expired := ActiveOverrides(existing, facts, now)
+		pruned = len(expired)
+		if clearAll {
+			removed = len(active)
+			_, saveErr := SaveOverrides(path, nil, facts, now)
+			return saveErr
+		}
+		kept := make([]RouteOverride, 0, len(active))
+		for _, ov := range active {
+			if ov.ID == want {
+				removed++
+				continue
+			}
+			kept = append(kept, ov)
+		}
+		if removed == 0 {
+			pruned = 0
+			return fmt.Errorf("override %q not found", want)
+		}
+		_, saveErr := SaveOverrides(path, kept, facts, now)
+		return saveErr
+	})
 	if err != nil {
 		return 0, 0, err
 	}
-	active, expired := ActiveOverrides(existing, facts, now)
-	pruned = len(expired)
-	if clearAll {
-		removed = len(active)
-		if _, err := SaveOverrides(path, nil, facts, now); err != nil {
-			return 0, 0, err
-		}
-		return removed, pruned, nil
-	}
-	want := strings.TrimSpace(id)
-	if want == "" {
-		return 0, 0, errors.New("specify an override id or --all")
-	}
-	kept := make([]RouteOverride, 0, len(active))
-	for _, ov := range active {
-		if ov.ID == want {
-			removed++
-			continue
-		}
-		kept = append(kept, ov)
-	}
-	if removed == 0 {
-		return 0, pruned, fmt.Errorf("override %q not found", want)
-	}
-	if _, err := SaveOverrides(path, kept, facts, now); err != nil {
-		return 0, 0, err
-	}
 	return removed, pruned, nil
+}
+
+func withOverridesLock(path string, fn func() error) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create route overrides dir: %w", err)
+	}
+	lockPath := path + ".lock"
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open route overrides lock: %w", err)
+	}
+	defer f.Close()
+	for {
+		if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			return fmt.Errorf("lock route overrides: %w", err)
+		}
+		break
+	}
+	defer func() { _ = unix.Flock(int(f.Fd()), unix.LOCK_UN) }()
+	return fn()
 }
 
 // ParseOverrideDuration parses a positive duration, accepting a trailing "d"
@@ -411,7 +444,7 @@ func ParseOverrideDuration(raw string) (time.Duration, error) {
 	var d time.Duration
 	if strings.HasSuffix(s, "d") {
 		num, err := strconv.ParseFloat(strings.TrimSuffix(s, "d"), 64)
-		if err != nil || math.IsNaN(num) || math.IsInf(num, 0) {
+		if err != nil || math.IsNaN(num) || math.IsInf(num, 0) || num <= 0 || num > float64(math.MaxInt64)/float64(24*time.Hour) {
 			return 0, fmt.Errorf("invalid day duration %q", raw)
 		}
 		d = time.Duration(num * float64(24*time.Hour))

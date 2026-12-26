@@ -43,7 +43,10 @@ func decodeExecution(tx *bbolt.Tx, raw []byte, execution *model.Execution) error
 	if err := hydrateCallerBinding(tx, execution); err != nil {
 		return err
 	}
-	data := tx.Bucket(bIdempotency).Get([]byte(delegationBindingScope + "\x00" + execution.ID.String()))
+	return hydrateDelegationRecord(tx.Bucket(bIdempotency).Get([]byte(delegationBindingScope+"\x00"+execution.ID.String())), execution)
+}
+
+func hydrateDelegationRecord(data []byte, execution *model.Execution) error {
 	if data == nil {
 		return nil
 	} // Legacy non-delegated records have no snapshot.

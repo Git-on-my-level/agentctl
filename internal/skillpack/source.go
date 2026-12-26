@@ -170,14 +170,11 @@ func UpdateHubSourceWithGit(ctx context.Context, git config.SourceGit, home stri
 	defer lock.Close()
 	state, err := loadHubState(statePath)
 	if errors.Is(err, os.ErrNotExist) {
-		if err := initializeHubSource(ctx, git, checkoutPath, selection); err != nil {
-			return HubUpdate{}, err
-		}
-		commit, err := git.Run(ctx, checkoutPath, "rev-parse", "HEAD^{commit}")
+		commit, err := initializeHubSource(ctx, git, checkoutPath, selection)
 		if err != nil {
 			return HubUpdate{}, err
 		}
-		state = HubState{SchemaVersion: hubStateSchemaVersion, Selection: selection, CheckoutPath: checkoutPath, AppliedCommit: strings.TrimSpace(string(commit)), AppliedAt: now.UTC(), CheckedOn: now.UTC().Format("2006-01-02")}
+		state = HubState{SchemaVersion: hubStateSchemaVersion, Selection: selection, CheckoutPath: checkoutPath, AppliedCommit: commit, AppliedAt: now.UTC(), CheckedOn: now.UTC().Format("2006-01-02")}
 		if err := saveHubState(statePath, state, false); err != nil {
 			removeErr := os.RemoveAll(checkoutPath)
 			if removeErr != nil {
@@ -266,45 +263,48 @@ func HubUpdateDue(home string, now time.Time) bool {
 	return state.CheckedOn != now.UTC().Format("2006-01-02")
 }
 
-func initializeHubSource(ctx context.Context, git config.SourceGit, checkoutPath string, selection HubSelection) error {
+func initializeHubSource(ctx context.Context, git config.SourceGit, checkoutPath string, selection HubSelection) (string, error) {
 	if _, err := os.Lstat(checkoutPath); err == nil {
-		return fmt.Errorf("%w: Skill Hub checkout path already exists", ErrConflict)
+		return "", fmt.Errorf("%w: Skill Hub checkout path already exists", ErrConflict)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return "", err
 	}
 	parent := filepath.Dir(checkoutPath)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return err
+		return "", err
 	}
 	if err := validateNoSymlinkComponents(parent); err != nil {
-		return err
+		return "", err
 	}
 	stage, err := os.MkdirTemp(parent, ".skill-source-stage-")
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer os.RemoveAll(stage)
 	if _, err := git.Run(ctx, stage, "init", "--quiet"); err != nil {
-		return err
+		return "", err
 	}
 	if _, err := git.Run(ctx, stage, "remote", "add", "origin", selection.Remote); err != nil {
-		return err
+		return "", err
 	}
 	if _, err := git.Run(ctx, stage, "fetch", "--no-tags", "--prune", "origin", selection.Ref); err != nil {
-		return err
+		return "", err
 	}
 	output, err := git.Run(ctx, stage, "rev-parse", "FETCH_HEAD^{commit}")
 	if err != nil {
-		return err
+		return "", err
 	}
 	commit := strings.TrimSpace(string(output))
 	if _, err := git.Run(ctx, stage, "checkout", "--detach", "--force", commit); err != nil {
-		return err
+		return "", err
 	}
 	if _, _, _, _, err := load(Source{RepositoryRoot: stage, Remote: selection.Remote, Commit: commit, ManifestPath: selection.ManifestPath}); err != nil {
-		return fmt.Errorf("validate fetched Skill Hub: %w", err)
+		return "", fmt.Errorf("validate fetched Skill Hub: %w", err)
 	}
-	return os.Rename(stage, checkoutPath)
+	if err := os.Rename(stage, checkoutPath); err != nil {
+		return "", err
+	}
+	return commit, nil
 }
 
 func loadHubState(path string) (HubState, error) {

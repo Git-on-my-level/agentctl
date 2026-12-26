@@ -327,12 +327,15 @@ func (c *acpSession) serve(p *processRecord, stdout io.Reader) {
 	defer close(stop)
 	defer func() {
 		c.prompt = nil
+		c.mu.Lock()
 		_ = c.stdin.Close()
+		c.mu.Unlock()
 		// ACP has no shutdown RPC. EOF is the graceful shutdown; bound a server
 		// that keeps stderr/stdout open after EOF so the owner always reaps it.
+		reaped := p.reapedChan()
 		go func() {
 			select {
-			case <-p.done:
+			case <-reaped:
 			case <-time.After(2 * time.Second):
 				_ = killProcess(p.cmd)
 			}

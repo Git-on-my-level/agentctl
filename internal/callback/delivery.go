@@ -181,16 +181,7 @@ func PrepareOwnerOnlyFileDestination(path string) error {
 }
 
 func AppendOwnerOnlyFile(path string, event any) error {
-	if path == "" || filepath.Clean(path) != path {
-		return fmt.Errorf("invalid event file path")
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	if err := ensureNoSymlink(filepath.Dir(path)); err != nil {
-		return err
-	}
-	if err := ensureOwnerOnlyDir(filepath.Dir(path)); err != nil {
+	if err := PrepareOwnerOnlyFileDestination(path); err != nil {
 		return err
 	}
 	b, err := CanonicalJSON(event)

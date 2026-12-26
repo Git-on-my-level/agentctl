@@ -494,3 +494,40 @@ func TestExhaustedFallbackKeepsPeakPressure(t *testing.T) {
 		t.Fatalf("exhausted fallback: %+v", got)
 	}
 }
+
+func TestDecimalRatioAndDynamicCeilingOverflowSafe(t *testing.T) {
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if r := decimalRatio(bad); r == nil || r.Sign() != 0 {
+			t.Fatalf("decimalRatio(%v) = %v, want 0", bad, r)
+		}
+	}
+	s := DefaultScoringPolicy()
+	s.BankedResetUnlockDays = 1e6
+	exp := testNow.Add(48 * time.Hour)
+	ceiling, unlocked := DynamicCeiling(s, nil, 1.0, &exp, testNow)
+	if !unlocked || ceiling != 1.0 {
+		t.Fatalf("large BankedResetUnlockDays overflowed: ceiling=%v unlocked=%v", ceiling, unlocked)
+	}
+}
+
+func TestSelectCrossProviderPermutationInvariant(t *testing.T) {
+	t1 := testNow.Add(10 * time.Hour)
+	t2 := testNow.Add(11 * time.Hour)
+	t3 := testNow.Add(12 * time.Hour)
+	evals := []Evaluation{
+		{Provider: "p1", Account: "a1", Eligible: true, StrandedRate: 0.5, rankingReset: &t3, rankingPressure: decimalRatio(0.3)},
+		{Provider: "p2", Account: "a2", Eligible: true, StrandedRate: 0.5 - 6e-10, rankingReset: &t1, rankingPressure: decimalRatio(0.2)},
+		{Provider: "p3", Account: "a3", Eligible: true, StrandedRate: 0.5 - 1.2e-9, rankingReset: &t2, rankingPressure: decimalRatio(0.1)},
+	}
+	perms := [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}
+	want, ok := selectCrossProvider(evals, perms[0], 0)
+	if !ok {
+		t.Fatal("expected cross-provider selection")
+	}
+	for _, perm := range perms[1:] {
+		got, ok := selectCrossProvider(evals, perm, 0)
+		if !ok || got != want {
+			t.Fatalf("perm %v chose %d, want %d", perm, got, want)
+		}
+	}
+}

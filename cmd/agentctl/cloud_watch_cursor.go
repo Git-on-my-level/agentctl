@@ -47,6 +47,9 @@ type cursorSnapshotFunc func(ctx context.Context, argv []string, dir string) (cu
 // runCursorSnapshot runs the account launcher's snapshot helper. A non-nil
 // event is an API refusal the helper reported.
 func runCursorSnapshot(ctx context.Context, argv []string, dir string) (cursorSnapshot, *cursorcloud.Event, error) {
+	if len(argv) == 0 {
+		return cursorSnapshot{}, nil, fmt.Errorf("snapshot helper requires argv")
+	}
 	ctx, cancel := context.WithTimeout(ctx, cursorSnapshotTimeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, adapter.CursorCloudExecutable(argv[0]), argv[1:]...)

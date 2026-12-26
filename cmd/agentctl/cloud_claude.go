@@ -105,10 +105,14 @@ func claudeCloudActions(binding *model.DelegationBinding, receipt *model.CloudRe
 	if receipt != nil && receipt.SessionID != "" {
 		session = receipt.SessionID
 	}
-	exe := binding.NativePlan.Recipe()[0]
-	return []output.NextAction{
+	actions := []output.NextAction{
 		{Label: "Watch the cloud session's claude/... pushes for liveness and completion", Argv: []string{"agentctl", "await", executionID, "--watch-remote", "--until", "done"}, SideEffectClass: output.ReadOnly, Preconditions: []string{"read-only git ls-remote against the checkout's origin"}},
 		{Label: "Send a follow-up turn to the same cloud session", Argv: []string{"agentctl", "continue", executionID, "--request-key", "<key>", "--prompt-file", "<path>"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"choose a new request key for this turn"}},
-		{Label: "Teleport the cloud session's branch into the local checkout", Argv: []string{exe, "--teleport", session}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"clean local checkout of the session's repository", "interactive terminal"}},
 	}
+	if binding != nil && binding.NativePlan != nil {
+		if recipe := binding.NativePlan.Recipe(); len(recipe) > 0 {
+			actions = append(actions, output.NextAction{Label: "Teleport the cloud session's branch into the local checkout", Argv: []string{recipe[0], "--teleport", session}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"clean local checkout of the session's repository", "interactive terminal"}})
+		}
+	}
+	return actions
 }

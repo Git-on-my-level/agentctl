@@ -121,3 +121,22 @@ func TestServiceLogBaseKeepsReverseDNSLabelsReadable(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderSystemdUnitQuotesEnvironmentAssignmentWithSpaces(t *testing.T) {
+	service := testServicePlan()
+	service.Environment = map[string]string{
+		"PLAIN":  "value",
+		"SPACED": "hello world",
+	}
+	plan, err := BuildSystemdInstallPlan(service, "/home/example/.config/systemd/user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := string(plan.Contents)
+	if !strings.Contains(unit, "Environment=PLAIN=value\n") {
+		t.Fatalf("plain env altered: %s", unit)
+	}
+	if !strings.Contains(unit, `Environment="SPACED=hello world"`+"\n") {
+		t.Fatalf("spaced env not quoted as whole assignment: %s", unit)
+	}
+}

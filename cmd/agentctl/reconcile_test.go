@@ -1133,3 +1133,37 @@ func sameIDs(got []ids.ExecutionID, want ...ids.ExecutionID) bool {
 	}
 	return true
 }
+
+func TestParseReconcileDurationRejectsDayOverflow(t *testing.T) {
+	for _, raw := range []string{"213504d", "9999999d", "366d"} {
+		if d, err := parseReconcileDuration(raw); err == nil {
+			t.Errorf("parseReconcileDuration(%q) = %s, want error", raw, d)
+		}
+	}
+	if d, err := parseReconcileDuration("365d"); err != nil || d != 365*24*time.Hour {
+		t.Fatalf("365d = %s, err = %v", d, err)
+	}
+}
+
+func TestCommitNativeOrphanPreservesChildExitRecheck(t *testing.T) {
+	path := filepath.Join(testutil.TempDir(t), "state", "journal.db")
+	journal, err := store.Open(path, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	now := time.Now().UTC().Add(time.Minute)
+	row := mustCreateRunning(t, journal, "codex", "codex_thread", "4949", now.Add(-48*time.Hour), nil)
+	row.ChildExitRecheck = true
+	row, err = journal.UpdateExecution(context.Background(), row, row.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := commitOwnerLost(context.Background(), journal, row, processProof{Proof: "pid_absent", PID: 4949, Gone: true}, 48*time.Hour, now)
+	if err != nil {
+		t.Fatalf("commitOwnerLost failed when ChildExitRecheck=true: %v", err)
+	}
+	if updated.State != model.StateOrphaned || !updated.ChildExitRecheck {
+		t.Fatalf("updated = %+v", updated)
+	}
+}

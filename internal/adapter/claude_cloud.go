@@ -213,13 +213,19 @@ func driveClaudeCloudTerminal(ctx context.Context, terminal io.ReadWriter, argv 
 		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: message, Data: data}
 	}
 	chunks := make(chan []byte, 16)
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
 		defer close(chunks)
 		buffer := make([]byte, 32<<10)
 		for {
 			n, err := terminal.Read(buffer)
 			if n > 0 {
-				chunks <- append([]byte(nil), buffer[:n]...)
+				select {
+				case chunks <- append([]byte(nil), buffer[:n]...):
+				case <-done:
+					return
+				}
 			}
 			if err != nil {
 				return
@@ -505,7 +511,7 @@ func prepareClaudeCloudLaunch(_ string, argv, env []string) (func(), []string, e
 // CLAUDE_CONFIG_DIR to $HOME/.claude-<N> (overriding any inherited value);
 // bare claude uses $CLAUDE_CONFIG_DIR when set, else $HOME/.claude.
 func claudeSettingsPath(argv, env []string) string {
-	home := environmentValue(env, "HOME")
+	home := strings.TrimSpace(envValue(env, "HOME"))
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
@@ -514,23 +520,13 @@ func claudeSettingsPath(argv, env []string) string {
 			return filepath.Join(home, ".claude-"+match[1], "settings.json")
 		}
 	}
-	if dir := environmentValue(env, "CLAUDE_CONFIG_DIR"); dir != "" {
+	if dir := strings.TrimSpace(envValue(env, "CLAUDE_CONFIG_DIR")); dir != "" {
 		return filepath.Join(dir, "settings.json")
 	}
 	if home == "" || len(argv) == 0 {
 		return ""
 	}
 	return filepath.Join(home, ".claude", "settings.json")
-}
-
-func environmentValue(env []string, key string) string {
-	value := ""
-	for _, entry := range env {
-		if name, rest, ok := strings.Cut(entry, "="); ok && name == key {
-			value = rest
-		}
-	}
-	return strings.TrimSpace(value)
 }
 
 // maxSettingsBytes bounds the snapshot; a larger file is left unguarded.
@@ -557,9 +553,11 @@ func acquireSettingsGuard(path string) (func(), bool) {
 	}
 	settingsGuardsMu.Lock()
 	defer settingsGuardsMu.Unlock()
+	var once sync.Once
+	release := func() { once.Do(func() { releaseSettingsGuard(real) }) }
 	if active, ok := settingsGuards[real]; ok {
 		active.count++
-		return func() { releaseSettingsGuard(real) }, true
+		return release, true
 	}
 	info, err := os.Stat(real)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSettingsBytes {
@@ -572,23 +570,23 @@ func acquireSettingsGuard(path string) (func(), bool) {
 	guard := &settingsGuard{path: real, original: original, mode: info.Mode().Perm(), count: 1}
 	guard.defaultMode, guard.hasDefaultMode = extractDefaultPermissionMode(original)
 	settingsGuards[real] = guard
-	return func() { releaseSettingsGuard(real) }, true
+	return release, true
 }
 
 func releaseSettingsGuard(real string) {
 	settingsGuardsMu.Lock()
+	defer settingsGuardsMu.Unlock()
 	guard, ok := settingsGuards[real]
 	if !ok {
-		settingsGuardsMu.Unlock()
 		return
 	}
 	guard.count--
 	if guard.count > 0 {
-		settingsGuardsMu.Unlock()
 		return
 	}
 	delete(settingsGuards, real)
-	settingsGuardsMu.Unlock()
+	// Restore while holding settingsGuardsMu so a starting launch cannot
+	// snapshot the drifted settings.json before the previous launch repairs it.
 	guard.restore()
 }
 
@@ -625,7 +623,7 @@ func (g *settingsGuard) restore() {
 		return
 	}
 	curMode, curHas := extractDefaultPermissionMode(current)
-	if curHas == g.hasDefaultMode && fmt.Sprint(curMode) == fmt.Sprint(g.defaultMode) {
+	if curHas == g.hasDefaultMode && reflect.DeepEqual(curMode, g.defaultMode) {
 		// Unrelated settings were edited cleanly without drifting defaultMode.
 		return
 	}

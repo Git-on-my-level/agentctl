@@ -399,6 +399,9 @@ func readSkillTree(repositoryRoot, relative string) ([]fileAsset, string, error)
 		if rel == MarkerName {
 			return fmt.Errorf("source skill reserves %s for agentctl provenance", MarkerName)
 		}
+		if info.Size() > int64(maxSkillBytes-total) || len(assets) >= maxSkillFiles {
+			return errors.New("source skill exceeds file-count or byte limit")
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
@@ -550,6 +553,9 @@ func readInstalledTree(root string) ([]fileAsset, string, error) {
 		if rel == MarkerName {
 			return nil
 		}
+		if info.Size() > int64(maxSkillBytes-total) || len(assets) >= maxSkillFiles {
+			return errors.New("installed skill exceeds file-count or byte limit")
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
@@ -682,9 +688,15 @@ func acquireLock(home string) (*reconcileLock, error) {
 		_ = file.Close()
 		return nil, err
 	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	for {
+		err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
 		_ = file.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) {
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
 			return nil, fmt.Errorf("%w: another skills reconcile is active", ErrConflict)
 		}
 		return nil, err

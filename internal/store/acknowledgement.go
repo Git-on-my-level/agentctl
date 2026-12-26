@@ -49,13 +49,16 @@ func (idx AcknowledgementIndex) Unreconciled(execution model.Execution) bool {
 	if idx.Epoch.IsZero() {
 		return false
 	}
-	trackedAt := *execution.TerminalAt
+	return !acknowledgementTrackedAt(execution).Before(idx.Epoch)
+}
+
+func acknowledgementTrackedAt(execution model.Execution) time.Time {
 	if execution.RemoteForwarded() {
 		// terminal_at belongs to the remote clock. Local admission proves when
 		// this journal began tracking the forwarding row, independent of skew.
-		trackedAt = execution.CreatedAt
+		return execution.CreatedAt
 	}
-	return !trackedAt.Before(idx.Epoch)
+	return *execution.TerminalAt
 }
 
 func (j *Journal) AcknowledgementIndex(ctx context.Context) (AcknowledgementIndex, error) {

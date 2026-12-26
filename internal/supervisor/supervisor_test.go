@@ -707,3 +707,106 @@ func TestFailedReprobeBackoffDoesNotHideDegradedHealth(t *testing.T) {
 		t.Fatal("retry did not resume")
 	}
 }
+
+func TestDrainOutboxCycleCancelDoesNotDeadLetterAndTransportTimeoutRetries(t *testing.T) {
+	clock := &fakeClock{now: time.Unix(100, 0)}
+	outbox := &fakeOutbox{
+		entries: map[string]Delivery{
+			"d-cancel": {ID: "d-cancel", Attempts: 0},
+			"d-second": {ID: "d-second", Attempts: 0},
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	deliverer := &blockingDeliverer{onDeliver: func(c context.Context, d Delivery) error {
+		cancel()
+		return c.Err()
+	}}
+	s, err := New(testConfig(t, clock), Dependencies{Outbox: outbox, Deliverer: deliverer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := s.RunOnce(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunOnce err = %v, want context.Canceled", err)
+	}
+	if report.Delivery.DeadLettered != 0 || len(outbox.dead) != 0 {
+		t.Fatalf("cycle cancellation dead-lettered deliveries: report=%+v dead=%v", report.Delivery, outbox.dead)
+	}
+
+	// Transport-local DeadlineExceeded while cycle ctx is active must retry, not dead-letter.
+	outbox2 := &fakeOutbox{
+		entries: map[string]Delivery{"d-timeout": {ID: "d-timeout", Attempts: 0}},
+	}
+	s2, err := New(testConfig(t, clock), Dependencies{
+		Outbox:    outbox2,
+		Deliverer: &fakeDeliverer{errors: map[string][]error{"d-timeout": {context.DeadlineExceeded}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report2, err := s2.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report2.Delivery.Retried != 1 || report2.Delivery.DeadLettered != 0 {
+		t.Fatalf("transport deadline should retry while cycle active: %+v", report2.Delivery)
+	}
+}
+
+type blockingDeliverer struct {
+	onDeliver func(context.Context, Delivery) error
+}
+
+func (b *blockingDeliverer) Deliver(ctx context.Context, d Delivery) error {
+	return b.onDeliver(ctx, d)
+}
+
+func TestShutdownCancelsActivePeriodicCycle(t *testing.T) {
+	clock := &fakeClock{now: time.Unix(100, 0)}
+	cfg := testConfig(t, clock)
+	if err := os.Chmod(cfg.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg.CycleInterval = 15 * time.Millisecond
+	cfg.ShutdownTimeout = 2 * time.Second
+	entered := make(chan struct{}, 1)
+	var mu sync.Mutex
+	calls := 0
+	outbox := &fakeOutbox{entries: map[string]Delivery{"d-slow": {ID: "d-slow"}}}
+	deliverer := &blockingDeliverer{onDeliver: func(ctx context.Context, d Delivery) error {
+		mu.Lock()
+		calls++
+		c := calls
+		mu.Unlock()
+		if c == 1 {
+			return &RetryableDeliveryError{Err: errors.New("not yet")}
+		}
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	s, err := New(cfg, Dependencies{Outbox: outbox, Deliverer: deliverer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	clock.mu.Lock()
+	clock.now = clock.now.Add(10 * time.Minute)
+	clock.mu.Unlock()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		_ = s.Shutdown(context.Background())
+		t.Fatal("periodic cycle did not start")
+	}
+	shutCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := s.Shutdown(shutCtx); err != nil {
+		t.Fatalf("Shutdown did not cancel active periodic cycle: %v", err)
+	}
+}

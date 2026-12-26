@@ -52,6 +52,7 @@ type Supervisor struct {
 	done           chan struct{}
 	shutdownDone   chan struct{}
 	startupCancel  context.CancelFunc
+	cycleCancel    context.CancelFunc
 	wg             sync.WaitGroup
 }
 
@@ -235,17 +236,20 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		return err
 	}
 
+	cycleCtx, cycleCancel := context.WithCancel(context.Background())
 	s.mu.Lock()
 	if !s.running || s.stopping {
 		s.mu.Unlock()
+		cycleCancel()
 		return ErrNotRunning
 	}
 	s.wg.Add(2)
 	s.workersStarted = true
 	s.startupCancel = nil
+	s.cycleCancel = cycleCancel
 	s.mu.Unlock()
 	go s.acceptLoop()
-	go s.cycleLoop()
+	go s.cycleLoop(cycleCtx)
 	return nil
 }
 
@@ -265,14 +269,14 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	return s.Shutdown(shutdownCtx)
 }
 
-func (s *Supervisor) cycleLoop() {
+func (s *Supervisor) cycleLoop(ctx context.Context) {
 	defer s.wg.Done()
 	ticker := time.NewTicker(s.cfg.CycleInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ticker.C:
-			_, _ = s.RunOnce(context.Background())
+			_, _ = s.RunOnce(ctx)
 		case <-s.stop:
 			return
 		}
@@ -379,10 +383,14 @@ func (s *Supervisor) Shutdown(ctx context.Context) error {
 	shutdownDone := s.shutdownDone
 	workersStarted := s.workersStarted
 	startupCancel := s.startupCancel
+	cycleCancel := s.cycleCancel
 	s.mu.Unlock()
 
 	if startupCancel != nil {
 		startupCancel()
+	}
+	if cycleCancel != nil {
+		cycleCancel()
 	}
 	close(stop)
 	_ = ln.Close()
@@ -420,6 +428,7 @@ func (s *Supervisor) finishShutdown(done, shutdownDone chan struct{}) {
 	s.stopping = false
 	s.workersStarted = false
 	s.startupCancel = nil
+	s.cycleCancel = nil
 	s.mu.Unlock()
 	close(shutdownDone)
 }
@@ -452,6 +461,7 @@ func (s *Supervisor) abortStartup(err error) {
 	s.stopping = false
 	s.workersStarted = false
 	s.startupCancel = nil
+	s.cycleCancel = nil
 	s.mu.Unlock()
 	close(shutdownDone)
 }
@@ -684,6 +694,9 @@ func (s *Supervisor) drainOutboxWith(ctx context.Context, deps Dependencies) Del
 	report.Examined = len(entries)
 	now := s.cfg.Clock.Now()
 	for _, entry := range entries {
+		if ctx.Err() != nil {
+			break
+		}
 		if report.Attempted >= s.cfg.MaxDeliveriesPerCycle {
 			report.Skipped++
 			if entry.Attempts > 0 {
@@ -744,6 +757,13 @@ func (s *Supervisor) drainOutboxWith(ctx context.Context, deps Dependencies) Del
 		if !beganAttempt {
 			attempt = entry.Attempts + 1
 		}
+		// Cycle shutdown/cancellation must not dead-letter healthy deliveries;
+		// leave the entry pending for the next supervisor cycle.
+		if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			report.Failures = append(report.Failures, DeliveryFailure{DeliveryID: entry.ID, Attempt: attempt, Action: "deliver", Error: boundedError(err)})
+			s.recordError(err)
+			break
+		}
 		retryable := classifyDeliveryError(err)
 		if !retryable || entry.ExpiresAt.IsZero() && attempt >= s.cfg.MaxDeliveryAttempts {
 			reason := boundedError(err)
@@ -782,10 +802,10 @@ func classifyDeliveryError(err error) bool {
 	if errors.As(err, &re) {
 		return true
 	}
-	// Unknown errors are temporary by default: callback transports commonly
-	// wrap connection failures.  Context cancellation remains non-retryable
-	// for this cycle and will be retried by the next supervisor invocation.
-	return !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+	// Unknown errors (including per-delivery transport timeouts when the cycle
+	// itself is still active) are temporary by default; cycle cancellation is
+	// handled before classification in drainOutboxWith.
+	return !errors.Is(err, context.Canceled)
 }
 
 func backoff(base, max time.Duration, attempt int) time.Duration {

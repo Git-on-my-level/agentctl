@@ -459,8 +459,8 @@ func (h *Helper) launch(ctx context.Context, client *Client, repo Repo, model *M
 		// An accepted create with an unusable body (empty, say): read the
 		// agent by the ID this launch chose.
 		created, err = h.recoverCreated(ctx, client, agentID)
-	case errors.As(err, &failure) && failure.Ambiguous:
-		// Cursor may have accepted the create; adopt it if it exists.
+	case err != nil && (ambiguous || (errors.As(err, &failure) && failure.Ambiguous)):
+		// Cursor may have accepted an earlier or final create; adopt it if it exists.
 		if recovered, readErr := h.recoverCreated(ctx, client, agentID); readErr == nil {
 			created, err = recovered, nil
 		}

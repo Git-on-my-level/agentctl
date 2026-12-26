@@ -280,7 +280,9 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 				res.Reason = buildResolveReason(res)
 				return res, nil
 			}
-			cloudFallback = &scored
+			if scored.choice.Reason != capacity.ReasonAllExplicitOnly {
+				cloudFallback = &scored
+			}
 			continue
 		}
 
@@ -292,8 +294,11 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 			if localHost == "" {
 				localHost = "local"
 			}
-			if thisHost != "" && len(policy.HostCapabilities) > 0 && len(statePolicy.Requires) > 0 {
-				if caps, hasHost := policy.HostCapabilities[thisHost]; hasHost && !hostSatisfies(caps, "", statePolicy.Requires) {
+			if directives.isExcluded(localHost, "local") {
+				continue
+			}
+			if thisHost != "" && len(statePolicy.Requires) > 0 {
+				if caps, hasHost := capabilitiesOf(thisHost, profile); hasHost && !hostSatisfies(caps, "", statePolicy.Requires) {
 					continue
 				}
 			}
@@ -352,7 +357,7 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 		if directives.isExcluded(explicitHost) {
 			return ResolveResult{}, fmt.Errorf("requested host %q is excluded by an active override", explicitHost)
 		}
-		if caps, ok := policy.HostCapabilities[explicitHost]; ok && !hostSatisfies(caps, "", statePolicy.Requires) {
+		if caps, ok := capabilitiesOf(explicitHost, profile); ok && !hostSatisfies(caps, "", statePolicy.Requires) {
 			return ResolveResult{}, fmt.Errorf("host %q does not satisfy required capabilities %v for state %q", explicitHost, statePolicy.Requires, state)
 		}
 		res := baseResult
@@ -364,6 +369,9 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 		}
 		if profile.Capacity != nil && len(profile.Capacity.Pools) > 0 {
 			if scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now); err == nil {
+				if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
+					return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+				}
 				applyPoolScore(&res, scored, nil, false)
 			}
 		}

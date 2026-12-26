@@ -72,6 +72,9 @@ func RegisterWaiter(ctx context.Context, journalPath string, id ids.ExecutionID)
 		select {
 		case <-lockCtx.Done():
 			_ = waiter.Close()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			return nil, ErrBusy
 		case <-time.After(time.Millisecond):
 		}
@@ -134,7 +137,12 @@ func hasLiveWaiter(ctx context.Context, journalPath string, id ids.ExecutionID) 
 		if err != nil {
 			return false, err
 		}
-		err = unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB)
+		for {
+			err = unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB)
+			if !errors.Is(err, unix.EINTR) {
+				break
+			}
+		}
 		_ = file.Close()
 		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
 			live = true

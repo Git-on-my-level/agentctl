@@ -298,3 +298,31 @@ func TestCommandIdentityRejectsPathReplacement(t *testing.T) {
 		t.Fatalf("replacement identity error = %v", err)
 	}
 }
+
+func TestReplayGuardCheckEnvelopeEnforcesWindowAndAppendRejectsSymlinkParent(t *testing.T) {
+	e := testEnvelope(t)
+	e.ExpiresAt = e.SentAt.Add(24 * time.Hour)
+	body, err := e.CanonicalBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := NewReplayGuard(10 * time.Minute)
+	if _, err := guard.CheckEnvelope(e, body, e.SentAt); !errors.Is(err, ErrReplay) {
+		t.Fatalf("CheckEnvelope accepted far-future expiry: %v", err)
+	}
+
+	target := filepath.Join(testutil.TempDir(t), "real")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(testutil.TempDir(t), "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendOwnerOnlyFile(filepath.Join(link, "sub", "events.ndjson"), map[string]any{"ok": true}); err == nil {
+		t.Fatal("AppendOwnerOnlyFile accepted symlinked ancestor")
+	}
+	if _, statErr := os.Stat(filepath.Join(target, "sub")); !os.IsNotExist(statErr) {
+		t.Fatalf("AppendOwnerOnlyFile created subdirectory through symlink before rejecting: %v", statErr)
+	}
+}

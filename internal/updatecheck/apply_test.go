@@ -737,3 +737,36 @@ func TestApplyNeverExecutesArchiveInstallScript(t *testing.T) {
 		t.Fatalf("installed binary did not come from _install-self")
 	}
 }
+
+func TestManagedPrefixRejectsSymlinkManifestAndApplyLockErrorNotBusy(t *testing.T) {
+	prefix := testutil.TempDir(t)
+	executable := filepath.Join(prefix, "bin", "agentctl")
+	writeManagedInstall(t, prefix, executable, []byte("#!/bin/sh\nexit 0\n"))
+	manifest := filepath.Join(prefix, "share", "agentctl", "install-manifest")
+	outside := filepath.Join(testutil.TempDir(t), "manifest")
+	if err := os.Rename(manifest, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, manifest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := managedPrefix(executable); err == nil {
+		t.Fatal("managedPrefix accepted symlinked install-manifest")
+	}
+
+	// A permanent lock-directory error (symlink state dir) must not wrap errUpdateCheckBusy.
+	realDir := filepath.Join(testutil.TempDir(t), "real")
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(testutil.TempDir(t), "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Apply(context.Background(), ApplyOptions{
+		Check: Options{CurrentVersion: "v0.3.3", StatePath: filepath.Join(linkDir, "state.json")},
+	})
+	if err == nil || errors.Is(err, errUpdateCheckBusy) {
+		t.Fatalf("permanent lock error wrongly wrapped errUpdateCheckBusy: %v", err)
+	}
+}

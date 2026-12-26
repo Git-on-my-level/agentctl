@@ -294,3 +294,29 @@ func TestLinkedExecutionsPreservesDeliveredRunEvidence(t *testing.T) {
 		t.Fatalf("delivered link lost=%v err=%v", links, err)
 	}
 }
+
+func TestFlushContinuesAfterPerEntryDeadlineExceeded(t *testing.T) {
+	spool := testSpool(t)
+	first := testRegistration("exec-timeout", PhaseStart, 1)
+	second := testRegistration("exec-ok", PhaseStart, 2)
+	if _, err := spool.Enqueue(first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := spool.Enqueue(second); err != nil {
+		t.Fatal(err)
+	}
+	delivered := []string{}
+	result, err := spool.Flush(context.Background(), senderFunc(func(_ context.Context, r Registration) error {
+		if r.ExternalID == first.ExternalID {
+			return context.DeadlineExceeded
+		}
+		delivered = append(delivered, r.ExternalID)
+		return nil
+	}), 0)
+	if err != nil {
+		t.Fatalf("per-entry timeout aborted flush: %v", err)
+	}
+	if result.Retried != 1 || result.Delivered != 1 || len(delivered) != 1 || delivered[0] != second.ExternalID {
+		t.Fatalf("unexpected flush result=%+v delivered=%v", result, delivered)
+	}
+}

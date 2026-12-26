@@ -111,8 +111,11 @@ func rankLinkedHosts(linked []LinkedHost, thisHost string, requires []string, pr
 		if a, b := rank[out[i].Status], rank[out[j].Status]; a != b {
 			return a < b
 		}
-		if out[i].LoadPerCPU == nil || out[j].LoadPerCPU == nil {
+		if out[i].Status == LinkedHostUnknown || out[i].Status == LinkedHostExcluded {
 			return false
+		}
+		if out[i].LoadPerCPU == nil || out[j].LoadPerCPU == nil {
+			return out[i].LoadPerCPU != nil
 		}
 		return *out[i].LoadPerCPU < *out[j].LoadPerCPU
 	})

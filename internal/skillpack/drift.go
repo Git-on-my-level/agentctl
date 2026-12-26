@@ -129,6 +129,11 @@ func ProposeDrift(ctx context.Context, git config.SourceGit, options Options, na
 	if !apply {
 		return result, nil
 	}
+	lock, err := acquireLock(options.Home)
+	if err != nil {
+		return result, err
+	}
+	defer lock.Close()
 	if git == nil {
 		git = config.NativeSourceGit{}
 	}

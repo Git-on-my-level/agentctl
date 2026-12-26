@@ -73,6 +73,7 @@ func runWatchGit(ctx context.Context, dir string, limit int64, args ...string) (
 	command := exec.CommandContext(ctx, "git", args...)
 	command.Dir = dir
 	command.Env = watchGitEnv()
+	command.WaitDelay = 250 * time.Millisecond
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -415,6 +416,7 @@ func (w *remoteWatcher) poll(ctx context.Context) (*remoteWatchEvent, error) {
 		}
 		sort.Strings(changed)
 		var tagged []string
+		var firstTagged, onlyUntagged remoteCommit
 		untagged := 0
 		for _, ref := range changed {
 			if err := ctx.Err(); err != nil {
@@ -426,16 +428,21 @@ func (w *remoteWatcher) poll(ctx context.Context) (*remoteWatchEvent, error) {
 			}
 			switch {
 			case commit.Runs[w.tag]:
+				if len(tagged) == 0 {
+					firstTagged = commit
+				}
 				tagged = append(tagged, ref)
 			case len(commit.Runs) == 0:
+				onlyUntagged = commit
 				untagged++
 			}
 		}
+		var matchedCommit remoteCommit
 		switch {
 		case len(tagged) != 0:
-			w.matchedRef, w.correlation = tagged[0], correlationTrailer
+			w.matchedRef, w.correlation, matchedCommit = tagged[0], correlationTrailer, firstTagged
 		case w.inferable && len(changed) == 1 && untagged == 1:
-			w.matchedRef, w.correlation = changed[0], correlationInferredSingle
+			w.matchedRef, w.correlation, matchedCommit = changed[0], correlationInferredSingle, onlyUntagged
 		default:
 			return nil, nil
 		}
@@ -443,7 +450,7 @@ func (w *remoteWatcher) poll(ctx context.Context) (*remoteWatchEvent, error) {
 		if first {
 			w.initialSHA = w.matchedSHA
 		}
-		return w.event(watchFirstPush, w.commits[w.matchedSHA]), nil
+		return w.event(watchFirstPush, matchedCommit), nil
 	}
 	// If we previously correlated only by single-branch inference, keep checking
 	// other changed refs so a later push carrying the exact Agentctl-Run trailer
@@ -796,8 +803,9 @@ func remoteWatchActions(execution model.Execution, result remoteWatchResult, cwd
 			actions = append(actions, follow)
 		}
 		if execution.Delegation != nil && execution.Delegation.NativePlan != nil && result.SessionID != "" {
-			exe := execution.Delegation.NativePlan.Recipe()[0]
-			actions = append(actions, output.NextAction{Label: "Teleport the session's branch into the local checkout", Argv: []string{exe, "--teleport", result.SessionID}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"clean local checkout", "interactive terminal"}})
+			if recipe := execution.Delegation.NativePlan.Recipe(); len(recipe) > 0 {
+				actions = append(actions, output.NextAction{Label: "Teleport the session's branch into the local checkout", Argv: []string{recipe[0], "--teleport", result.SessionID}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"clean local checkout", "interactive terminal"}})
+			}
 		}
 		if result.WatchState == watchDone {
 			actions = append(actions, follow)

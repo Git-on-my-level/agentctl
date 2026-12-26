@@ -150,7 +150,13 @@ func (s *Spool) lock(name string, nonblocking bool) (func(), error) {
 	if nonblocking {
 		flags |= unix.LOCK_NB
 	}
-	if err := unix.Flock(int(f.Fd()), flags); err != nil {
+	for {
+		err = unix.Flock(int(f.Fd()), flags)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -590,11 +596,7 @@ func (s *Spool) Flush(ctx context.Context, sender Sender, maxAttempts int) (Flus
 		if sendErr == nil {
 			sendErr = sender.Send(ctx, safe)
 		}
-		interrupted := ctx.Err()
-		if interrupted == nil && (errors.Is(sendErr, context.Canceled) || errors.Is(sendErr, context.DeadlineExceeded)) {
-			interrupted = sendErr
-		}
-		if interrupted != nil {
+		if interrupted := ctx.Err(); interrupted != nil {
 			// The cleanup deadline governs the flush lock, not local retry
 			// bookkeeping. Release before a best-effort, nonblocking state write.
 			release()
@@ -668,10 +670,6 @@ func (s *Spool) finishAttempt(snapshot Entry, sendErr error, maxAttempts int, re
 // deadLetter moves an entry to dead/ with a reason.
 func (s *Spool) deadLetter(entry Entry, reason string) error {
 	entry.LastError = sanitizeReason(reason)
-	return s.deadLetterWithAttempts(entry, reason)
-}
-
-func (s *Spool) deadLetterWithAttempts(entry Entry, reason string) error {
 	key := entryKey(entry.ExecutionID, entry.Phase)
 	encoded, err := json.Marshal(entry)
 	if err != nil {
