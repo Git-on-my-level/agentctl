@@ -310,7 +310,7 @@ func transportMessage(err error) string {
 		return "request timed out"
 	}
 	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
 		// The URL holds no secret; the wrapped cause names the failure.
 		return urlErr.Err.Error()
 	}

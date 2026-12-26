@@ -505,3 +505,18 @@ func TestInstallRejectsSymlinkDestinationAndUnrelatedBackup(t *testing.T) {
 		t.Fatalf("backup changed: %q (%v)", got, err)
 	}
 }
+
+func TestHeadingSectionsGlobZeroLengthAndYAMLTabRejection(t *testing.T) {
+	sections := headingSections("intro\nline2\n## Second\nbody\n### Third\ntail\n")
+	if len(sections) != 3 || sections[0].StartLine != 1 || sections[0].EndLine != 2 || sections[1].StartLine != 3 || sections[2].StartLine != 5 {
+		t.Fatalf("wrong heading section line numbers: %+v", sections)
+	}
+	if !GlobMatch("foo*bar", "foobar") || !GlobMatch("*.md", ".md") || !GlobMatch("a*", "a") || GlobMatch("a*", "a/b") {
+		t.Fatal("globMatch * zero-length semantics broken")
+	}
+	for _, yaml := range []string{"\tkey: val\n", "root:\n  \tchild: 1\n"} {
+		if _, err := parseYAML(yaml); err == nil {
+			t.Errorf("parseYAML accepted tab indentation: %q", yaml)
+		}
+	}
+}

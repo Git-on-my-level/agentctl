@@ -344,12 +344,11 @@ func (a *app) awaitAny(ctx context.Context, renderer output.Renderer, c common, 
 			return a.fail(renderer, output.NewError(output.CodeTimeout, "await-any deadline elapsed", true).
 				WithDetail("selector", options.selector()).WithDetail("kinds", options.kindList()).WithDetail("watched", watched))
 		}
-		pause := awaitPollPause(poll, 0, false)
+		var remaining time.Duration
 		if !deadline.IsZero() {
-			if remaining := deadline.Sub(a.now()); remaining < pause {
-				pause = remaining
-			}
+			remaining = deadline.Sub(a.now())
 		}
+		pause := awaitPollPause(poll, remaining, !deadline.IsZero())
 		timer := time.NewTimer(pause)
 		select {
 		case <-ctx.Done():
@@ -507,7 +506,9 @@ func (a *app) awaitAnyScanJournal(ctx context.Context, c common, options awaitAn
 	for _, result := range results {
 		execution, receipt, problem := result.execution, result.receipt, result.problem
 		if problem != nil {
-			remoteScan.problems[execution.ID] = problem.WithActions(output.NextAction{Label: "Wait for this remote execution", Argv: []string{"agentctl", "await", execution.ID.String()}, Mutates: true, SideEffectClass: output.LocalOperationalWrite})
+			if !result.scanInterrupted {
+				remoteScan.problems[execution.ID] = problem.WithActions(output.NextAction{Label: "Wait for this remote execution", Argv: []string{"agentctl", "await", execution.ID.String()}, Mutates: true, SideEffectClass: output.LocalOperationalWrite})
+			}
 			continue
 		}
 		delete(remoteScan.problems, execution.ID)

@@ -77,8 +77,11 @@ func Apply(ctx context.Context, options ApplyOptions) (ApplyResult, error) {
 	}
 	// Serialize the entire transaction, including intent and installer execution.
 	release, acquired, lockErr := acquireLock(options.Check.StatePath+".apply-lock", time.Now().UTC())
-	if lockErr != nil || !acquired {
-		return result, recordApplyError(options.Check.StatePath, "state_lock_failed", errors.Join(errUpdateCheckBusy, lockErr))
+	if lockErr != nil {
+		return result, recordApplyError(options.Check.StatePath, "state_lock_failed", lockErr)
+	}
+	if !acquired {
+		return result, recordApplyError(options.Check.StatePath, "state_lock_failed", errUpdateCheckBusy)
 	}
 	defer release()
 	var pending *PendingApply
@@ -469,10 +472,10 @@ func extractArchive(content []byte, destination string) error {
 				return err
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			total += header.Size
-			if header.Size < 0 || total > maxExtractedBytes {
+			if header.Size < 0 || header.Size > maxExtractedBytes-total {
 				return errors.New("release archive expands beyond size limit")
 			}
+			total += header.Size
 			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 				return err
 			}
@@ -510,13 +513,16 @@ func managedPrefix(executable string) (string, error) {
 	}
 	prefix := filepath.Dir(filepath.Dir(absolute))
 	manifest := filepath.Join(prefix, "share", "agentctl", "install-manifest")
-	data, err := os.ReadFile(manifest)
-	if err != nil {
+	if err := rejectSymlinkComponents(manifest); err != nil {
 		return "", err
 	}
 	manifestInfo, err := os.Lstat(manifest)
-	if err != nil || !manifestInfo.Mode().IsRegular() || manifestInfo.Mode().Perm()&0o077 != 0 {
+	if err != nil || !manifestInfo.Mode().IsRegular() || manifestInfo.Mode().Perm()&0o077 != 0 || manifestInfo.Size() > 64<<10 {
 		return "", errors.New("install manifest is not an owner-only regular file")
+	}
+	data, err := os.ReadFile(manifest)
+	if err != nil {
+		return "", err
 	}
 	wantTarget, wantHash := "target="+absolute, ""
 	for _, line := range strings.Split(string(data), "\n") {

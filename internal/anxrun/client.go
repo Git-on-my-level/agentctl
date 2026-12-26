@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Git-on-my-level/agentctl/internal/route"
@@ -33,6 +35,7 @@ type CLISender struct {
 	cards       map[string]ConfirmedCard
 	cardsLoaded bool
 	cardsScope  string
+	catalogMu   sync.Mutex
 	catalogs    map[string]map[string]ConfirmedCard
 	options     CLIOptions
 	// run is injectable for tests; production uses runAnxProcess.
@@ -145,20 +148,30 @@ func classifyDeadReason(err error) string {
 // Send succeeds only after ANX acknowledges every required write. Partial
 // delivery is safe to replay; spool deletion is owned by Flush afterwards.
 func (s *CLISender) Send(ctx context.Context, registration Registration) error {
-	copy := *s
+	scoped := CLISender{
+		Resolve: s.Resolve,
+		options: s.options,
+		run:     s.run,
+	}
 	if registration.WorkspaceAlias != "" {
-		copy.options.WorkspaceAlias = registration.WorkspaceAlias
+		scoped.options.WorkspaceAlias = registration.WorkspaceAlias
 	}
-	copy.options.As = CanonicalProvider(safeHarness(registration.Adapter))
-	scope := copy.options.WorkspaceAlias + "\x00" + copy.options.As
-	if s.catalogs == nil {
-		s.catalogs = map[string]map[string]ConfirmedCard{}
+	scoped.options.As = CanonicalProvider(safeHarness(registration.Adapter))
+	scope := scoped.options.WorkspaceAlias + "\x00" + scoped.options.As
+	s.catalogMu.Lock()
+	if s.catalogs != nil {
+		scoped.cards, scoped.cardsLoaded = s.catalogs[scope]
 	}
-	copy.cards, copy.cardsLoaded = s.catalogs[scope]
-	copy.cardsScope = copy.options.WorkspaceAlias
-	err := copy.send(ctx, registration)
-	if copy.cardsLoaded {
-		s.catalogs[scope] = copy.cards
+	s.catalogMu.Unlock()
+	scoped.cardsScope = scoped.options.WorkspaceAlias
+	err := scoped.send(ctx, registration)
+	if scoped.cardsLoaded {
+		s.catalogMu.Lock()
+		if s.catalogs == nil {
+			s.catalogs = map[string]map[string]ConfirmedCard{}
+		}
+		s.catalogs[scope] = scoped.cards
+		s.catalogMu.Unlock()
 	}
 	return err
 }
@@ -481,7 +494,7 @@ func runAnxProcessAt(ctx context.Context, argv []string, stdin []byte, cwd strin
 	}
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	cmd.Stderr = &bytes.Buffer{}
+	cmd.Stderr = io.Discard
 	err := cmd.Run()
 	if ctx.Err() != nil {
 		return stdout.Bytes(), ctx.Err()

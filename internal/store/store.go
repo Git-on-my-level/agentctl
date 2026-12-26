@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -397,6 +398,10 @@ func (j *Journal) GetExecutionByMutation(ctx context.Context, mutation contracts
 		if err := decodeExecution(tx, raw, &result); err != nil {
 			return corrupt(err)
 		}
+		if refusedAdmission(result) {
+			result = model.Execution{}
+			return nil
+		}
 		found = true
 		return nil
 	})
@@ -496,29 +501,12 @@ func (j *Journal) listExecutions(ctx context.Context, nonTerminalOnly bool, pref
 			// caller bindings for thousands of retained terminal executions.
 			// A terminal event index alone is insufficient: legacy append-only
 			// events do not necessarily update the execution projection.
-			if nonTerminalOnly || prefix != "" {
-				var header struct {
-					State  model.State `json:"state"`
-					Labels []string    `json:"labels"`
-				}
-				if err := json.Unmarshal(raw, &header); err != nil {
-					return corrupt(err)
-				}
-				if nonTerminalOnly && header.State.Terminal() {
-					return nil
-				}
-				if prefix != "" {
-					matched := false
-					for _, label := range header.Labels {
-						if strings.HasPrefix(label, prefix) {
-							matched = true
-							break
-						}
-					}
-					if !matched {
-						return nil
-					}
-				}
+			matched, err := executionMatchesRawFilter(raw, nonTerminalOnly, prefix)
+			if err != nil {
+				return err
+			}
+			if !matched {
+				return nil
 			}
 			var value model.Execution
 			if err := decodeExecution(tx, raw, &value); err != nil {
@@ -618,7 +606,7 @@ func (j *Journal) appendEventTx(tx *bbolt.Tx, event model.Event, canonicalProjec
 	if err := decodeExecution(tx, execRaw, &execution); err != nil {
 		return model.Event{}, false, corrupt(err)
 	}
-	if execution.State.Terminal() && terminalRejectsEvent(event.Kind) {
+	if execution.State.Terminal() && terminalRejectsEvent(event.Kind, event.SourceState) {
 		return model.Event{}, false, ErrTerminalConflict
 	}
 	if event.ID.IsZero() {
@@ -952,7 +940,7 @@ func (j *Journal) ListEvents(ctx context.Context, executionID ids.ExecutionID, q
 			return ErrNotFound
 		}
 		nested := tx.Bucket(bEventsByExecution).Bucket([]byte(executionID.String()))
-		if nested == nil {
+		if nested == nil || query.AfterSequence == math.MaxUint64 {
 			return nil
 		}
 		var seek [8]byte
@@ -1208,12 +1196,43 @@ func rejectSymlinks(path string) error {
 
 var _ contracts.Journal = (*Journal)(nil)
 
+// executionMatchesRawFilter decodes only the small state/labels header before
+// hydrating immutable delegation and caller bindings.
+func executionMatchesRawFilter(raw []byte, nonTerminalOnly bool, prefix string) (bool, error) {
+	if !nonTerminalOnly && prefix == "" {
+		return true, nil
+	}
+	var header struct {
+		State  model.State `json:"state"`
+		Labels []string    `json:"labels"`
+	}
+	if err := json.Unmarshal(raw, &header); err != nil {
+		return false, corrupt(err)
+	}
+	if nonTerminalOnly && header.State.Terminal() {
+		return false, nil
+	}
+	if prefix != "" {
+		for _, label := range header.Labels {
+			if strings.HasPrefix(label, prefix) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
 // terminalRejectsEvent is shared by ingestion and partial retention. Cleanup
 // can forget only events that a terminal execution cannot accept again.
-func terminalRejectsEvent(kind model.EventKind) bool {
+// A terminal_conflict health event is accepted on a terminal execution so the
+// runtime can durably record contradictory terminal evidence.
+func terminalRejectsEvent(kind model.EventKind, sourceState *string) bool {
 	switch kind {
-	case model.EventStarted, model.EventProgress, model.EventAttention, model.EventHealth:
+	case model.EventStarted, model.EventProgress, model.EventAttention:
 		return true
+	case model.EventHealth:
+		return sourceState == nil || *sourceState != "terminal_conflict"
 	default:
 		return false
 	}

@@ -27,12 +27,14 @@ type Journal interface {
 	ListEvents(context.Context, ids.ExecutionID, contracts.EventQuery) ([]model.Event, error)
 }
 
-type statusContactWriter interface {
+// StatusContactWriter records sidecar status-contact heartbeats for journals
+// that track observational contact without rewriting execution envelopes.
+type StatusContactWriter interface {
 	RecordStatusContact(context.Context, ids.ExecutionID, time.Time) error
 }
 
 func recordStatusContact(ctx context.Context, journal Journal, id ids.ExecutionID, at time.Time) error {
-	writer, ok := journal.(statusContactWriter)
+	writer, ok := journal.(StatusContactWriter)
 	if !ok || at.IsZero() {
 		return nil
 	}
@@ -76,36 +78,6 @@ type LaunchOptions struct {
 	Probe        adapter.ProbeRequest
 	Mutation     contracts.MutationKey
 	TaskContract *model.TaskContract
-}
-
-type AttachOptions struct {
-	Adapter      AdapterSpec
-	Request      adapter.AttachRequest
-	Probe        adapter.ProbeRequest
-	Mutation     contracts.MutationKey
-	TaskContract *model.TaskContract
-}
-
-// Probe returns the immutable normalized capability snapshot used by an
-// execution revision. It never falls back from Multica to a native profile.
-func (e *Engine) Probe(ctx context.Context, spec AdapterSpec, request adapter.ProbeRequest) (model.CapabilitySnapshot, error) {
-	value, err := e.registry.Resolve(spec)
-	if err != nil {
-		return model.CapabilitySnapshot{}, err
-	}
-	request = completeProbeRequest(spec, request)
-	result, err := value.Probe(ctx, request)
-	if err != nil {
-		return model.CapabilitySnapshot{}, wrapError("probe", value.Name(), err)
-	}
-	snapshot := normalizeCapabilities(result)
-	if snapshot.NegotiatedAt.IsZero() {
-		snapshot.NegotiatedAt = e.now()
-	}
-	if snapshot.AdapterVersion == "" {
-		snapshot.AdapterVersion = value.Manifest().AdapterVersion
-	}
-	return snapshot, nil
 }
 
 func (e *Engine) Launch(ctx context.Context, options LaunchOptions) (model.Execution, error) {
@@ -152,50 +124,6 @@ func (e *Engine) Launch(ctx context.Context, options LaunchOptions) (model.Execu
 		updated, err = e.applyResult(ctx, updated, *launched.Result)
 	}
 	return updated, err
-}
-
-func (e *Engine) Attach(ctx context.Context, options AttachOptions) (model.Execution, error) {
-	if options.Adapter.Executable == "" {
-		options.Adapter.Executable = options.Probe.Executable
-	}
-	value, err := e.registry.Resolve(options.Adapter)
-	if err != nil {
-		return model.Execution{}, err
-	}
-	capabilities, err := e.probeResolved(ctx, value, options.Adapter, options.Probe)
-	if err != nil {
-		return model.Execution{}, err
-	}
-	if err := requireCapability(capabilities, adapter.CapabilityAttach); err != nil {
-		return model.Execution{}, err
-	}
-	attached, err := value.Attach(ctx, options.Request)
-	if err != nil {
-		return model.Execution{}, wrapError("attach", value.Name(), err)
-	}
-	execution, reused, err := e.createStarting(ctx, value.Name(), options.Adapter, model.AcquisitionAttached, capabilities, "", options.TaskContract, options.Mutation)
-	if err != nil {
-		return model.Execution{}, wrapError("create_execution", value.Name(), err)
-	}
-	if reused {
-		return execution, nil
-	}
-	return e.applySession(ctx, execution, attached.Session, options.Adapter)
-}
-
-func (e *Engine) Snapshot(ctx context.Context, executionID ids.ExecutionID, poll adapter.PollOptions) (model.Execution, error) {
-	execution, value, spec, ref, err := e.resolveExecution(ctx, executionID)
-	if err != nil {
-		return model.Execution{}, err
-	}
-	if err := requireCapability(execution.Capabilities, adapter.CapabilitySnapshot); err != nil {
-		return model.Execution{}, err
-	}
-	snapshot, err := value.Snapshot(ctx, adapter.SnapshotRequest{Ref: ref, Poll: poll})
-	if err != nil {
-		return model.Execution{}, wrapError("snapshot", value.Name(), err)
-	}
-	return e.applySession(ctx, execution, snapshot.Session, spec)
 }
 
 func (e *Engine) Events(ctx context.Context, executionID ids.ExecutionID, cursor string, poll adapter.PollOptions) ([]model.Event, error) {
@@ -279,6 +207,7 @@ func (e *Engine) ingestEvents(ctx context.Context, executionID ids.ExecutionID, 
 func (e *Engine) applyAdmittedEvent(ctx context.Context, id ids.ExecutionID, event adapter.Event, observedAt time.Time, reused bool) (model.Execution, error) {
 	meaningful := event.SourceState != "cancel_requested" &&
 		(event.Kind == string(model.EventProgress) || event.Kind == string(model.EventAttention) || event.Kind == string(model.EventTerminal))
+	var lastErr error
 	for range 3 {
 		current, err := e.journal.GetExecution(ctx, id)
 		if err != nil {
@@ -324,11 +253,16 @@ func (e *Engine) applyAdmittedEvent(ctx context.Context, id ids.ExecutionID, eve
 				next.Liveness = model.LivenessExited
 			}
 		}
-		if updated, err := e.journal.UpdateExecution(ctx, next, current.Revision); err == nil {
+		updated, updateErr := e.journal.UpdateExecution(ctx, next, current.Revision)
+		if updateErr == nil {
 			return updated, nil
 		}
+		if !isCASConflictError(updateErr) {
+			return model.Execution{}, wrapError("apply_event", current.Adapter, updateErr)
+		}
+		lastErr = updateErr
 	}
-	return model.Execution{}, &Error{Code: CodeConflict, Operation: "apply_event", Message: "execution changed while applying admitted event; page cursor was not advanced"}
+	return model.Execution{}, &Error{Code: CodeConflict, Operation: "apply_event", Message: "execution changed while applying admitted event; page cursor was not advanced", Cause: lastErr}
 }
 
 func constrainMulticaEventAuthority(event adapter.Event, ref adapter.SourceRef) adapter.Event {
@@ -433,46 +367,6 @@ func (e *Engine) Result(ctx context.Context, executionID ids.ExecutionID, poll a
 		return model.Execution{}, wrapError("result", value.Name(), err)
 	}
 	return e.applyResult(ctx, execution, result)
-}
-
-// Cancel records a cancel request but does not infer cancellation from command
-// acceptance. A fresh snapshot is applied only when the adapter can provide it.
-func (e *Engine) Cancel(ctx context.Context, executionID ids.ExecutionID, signal string, grace time.Duration) (model.Execution, error) {
-	execution, value, spec, ref, err := e.resolveExecution(ctx, executionID)
-	if err != nil {
-		return model.Execution{}, err
-	}
-	capabilities, err := e.probeResolved(ctx, value, spec, adapter.ProbeRequest{Fresh: true})
-	if err != nil {
-		return model.Execution{}, err
-	}
-	if err := requireCapability(capabilities, adapter.CapabilityCancel); err != nil {
-		return model.Execution{}, err
-	}
-	execution.Capabilities = capabilities
-	execution.UpdatedAt = e.now()
-	execution, err = e.updateCAS(ctx, execution)
-	if err != nil {
-		return model.Execution{}, err
-	}
-	if err := value.Cancel(ctx, adapter.CancelRequest{Ref: ref, Signal: signal, Grace: grace}); err != nil {
-		return model.Execution{}, wrapError("cancel", value.Name(), err)
-	}
-	requested := adapter.Event{Kind: string(model.EventProgress), SourceState: "cancel_requested", State: adapter.State(execution.State), ObservedAt: e.now(), Ordering: string(model.OrderingObservation), DedupeKey: adapter.Fingerprint(ref.Binding().Fingerprint, "cancel_requested", signal), Payload: map[string]any{"cancel_requested": true, "signal": bounded(signal, 32)}}
-	normalized, projection, err := normalizeEvent(execution, requested, e.now())
-	if err != nil {
-		return model.Execution{}, err
-	}
-	if _, _, err := e.journal.AppendEvent(ctx, normalized, projection); err != nil {
-		return model.Execution{}, &Error{Code: CodeConflict, Operation: "cancel", Adapter: value.Name(), Message: "cancel succeeded but its journal event failed", Cause: err}
-	}
-	if capabilityUsable(execution.Capabilities, adapter.CapabilitySnapshot) {
-		snapshot, snapshotErr := value.Snapshot(ctx, adapter.SnapshotRequest{Ref: ref, Poll: adapter.PollOptions{Attempts: 1, Fresh: true}})
-		if snapshotErr == nil {
-			return e.applySession(ctx, execution, snapshot.Session, spec)
-		}
-	}
-	return e.journal.GetExecution(ctx, executionID)
 }
 
 func (e *Engine) probeResolved(ctx context.Context, value adapter.Adapter, spec AdapterSpec, request adapter.ProbeRequest) (model.CapabilitySnapshot, error) {
@@ -669,6 +563,7 @@ func (e *Engine) updateCAS(ctx context.Context, desired model.Execution) (model.
 }
 
 func (e *Engine) updateCASFromRevision(ctx context.Context, desired model.Execution, sourceRevision uint64) (model.Execution, error) {
+	var lastErr error
 	for range 3 {
 		current, err := e.journal.GetExecution(ctx, desired.ID)
 		if err != nil {
@@ -688,7 +583,11 @@ func (e *Engine) updateCASFromRevision(ctx context.Context, desired model.Execut
 		desired.Workspace = current.Workspace
 		desired.ParentExecutionID = current.ParentExecutionID
 		desired.CallerIdentity = current.CallerIdentity
+		desired.Caller = current.Caller
 		desired.AutoContinuationOf = current.AutoContinuationOf
+		desired.RetryOf = current.RetryOf
+		desired.OpenCodeRecovery = current.OpenCodeRecovery
+		desired.RecoveryChain = current.RecoveryChain
 		desired.ChildExitRecheck = current.ChildExitRecheck
 		desired.ChildExitGuard = current.ChildExitGuard
 		desired.UncollectedChildren = current.UncollectedChildren
@@ -697,6 +596,13 @@ func (e *Engine) updateCASFromRevision(ctx context.Context, desired model.Execut
 		desired.SupersededBy = current.SupersededBy
 		desired.Promotion = current.Promotion
 		desired.TaskContract = current.TaskContract
+		desired.CloudReceipt = current.CloudReceipt
+		desired.TokenUsage = current.TokenUsage
+		desired.RateLimit = current.RateLimit
+		desired.StartedAt = current.StartedAt
+		desired.OwnerLaunch = current.OwnerLaunch
+		desired.Admission = current.Admission
+		desired.DeadlineAt = current.DeadlineAt
 		desired.LastOperationFailure = current.LastOperationFailure
 		if current.ProgressAt != nil {
 			advanceProgress(&desired, *current.ProgressAt)
@@ -714,8 +620,19 @@ func (e *Engine) updateCASFromRevision(ctx context.Context, desired model.Execut
 		if updateErr == nil {
 			return updated, nil
 		}
+		if !isCASConflictError(updateErr) {
+			return model.Execution{}, wrapError("update_execution", desired.Adapter, updateErr)
+		}
+		lastErr = updateErr
 	}
-	return model.Execution{}, &Error{Code: CodeConflict, Operation: "update_execution", Adapter: desired.Adapter, Message: "execution changed during repeated journal updates"}
+	return model.Execution{}, &Error{Code: CodeConflict, Operation: "update_execution", Adapter: desired.Adapter, Message: "execution changed during repeated journal updates", Cause: lastErr}
+}
+
+func isCASConflictError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "conflict")
 }
 
 func (e *Engine) resolveExecution(ctx context.Context, executionID ids.ExecutionID) (model.Execution, adapter.Adapter, AdapterSpec, adapter.SourceRef, error) {

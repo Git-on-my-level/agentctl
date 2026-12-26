@@ -313,7 +313,13 @@ type drainBudget struct {
 // Use the shortest round-trip decimal for each input ratio. Exact decimal
 // arithmetic keeps inclusive limits and equal pressures stable across sums.
 func decimalRatio(value float64) *big.Rat {
-	ratio, _ := new(big.Rat).SetString(strconv.FormatFloat(value, 'g', -1, 64))
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return new(big.Rat)
+	}
+	ratio, ok := new(big.Rat).SetString(strconv.FormatFloat(value, 'g', -1, 64))
+	if !ok {
+		return new(big.Rat)
+	}
 	return ratio
 }
 
@@ -364,7 +370,8 @@ func EffectiveProvider(provider, account string) string {
 	}
 }
 
-func isShortWindow(name string) bool {
+// IsShortWindow reports whether a capacity window name is a short 5-hour window.
+func IsShortWindow(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	return lower == "5h" || strings.HasSuffix(lower, "-5h")
 }
@@ -397,8 +404,7 @@ func (c Candidate) DynamicCeiling(scoring ScoringPolicy, resetsAt *time.Time, cr
 		base = scoring.BaseCeilingShort
 	}
 	if creditsAvailable > 0 && creditsExpiresAt != nil && creditsExpiresAt.After(now) && scoring.BankedResetUnlockDays > 0 {
-		unlockWindow := time.Duration(scoring.BankedResetUnlockDays * float64(24*time.Hour))
-		if creditsExpiresAt.Sub(now) <= unlockWindow {
+		if creditsExpiresAt.Sub(now).Hours() <= scoring.BankedResetUnlockDays*24 {
 			return 1.0, true
 		}
 	}
@@ -511,7 +517,7 @@ func evaluateScored(candidate Candidate, input Input, budget *drainBudget, scori
 				pressure:      pressure,
 				exactPressure: budget.pressure(ratio, recent),
 			}
-			if isShortWindow(window.Name) {
+			if IsShortWindow(window.Name) {
 				shortWins = append(shortWins, ew)
 			} else {
 				nonShort = append(nonShort, ew)
@@ -789,13 +795,30 @@ func selectCrossProvider(evaluations []Evaluation, indexes []int, coResetHours f
 	for _, p := range providers {
 		champions = append(champions, soonestReset(evaluations, byProvider[p], coResetHours))
 	}
+	// Anchor each tier to its maximum stranded rate so epsilon tie-breaking
+	// defines a strict weak order invariant to candidate permutation.
+	bestRateByTier := map[int]float64{}
+	for _, idx := range champions {
+		e := evaluations[idx]
+		t := tier(e)
+		if cur, ok := bestRateByTier[t]; !ok || e.StrandedRate > cur {
+			bestRateByTier[t] = e.StrandedRate
+		}
+	}
 	const rateEps = 1e-9
 	sort.SliceStable(champions, func(i, j int) bool {
 		a, b := evaluations[champions[i]], evaluations[champions[j]]
-		if ta, tb := tier(a), tier(b); ta != tb {
+		ta, tb := tier(a), tier(b)
+		if ta != tb {
 			return ta < tb
 		}
-		if math.Abs(a.StrandedRate-b.StrandedRate) > rateEps {
+		anchor := bestRateByTier[ta]
+		aTop := anchor-a.StrandedRate <= rateEps
+		bTop := anchor-b.StrandedRate <= rateEps
+		if aTop != bTop {
+			return aTop
+		}
+		if !aTop && a.StrandedRate != b.StrandedRate {
 			return a.StrandedRate > b.StrandedRate
 		}
 		if a.rankingReset != nil && b.rankingReset != nil && !a.rankingReset.Equal(*b.rankingReset) {
@@ -845,7 +868,7 @@ func soonestReset(evaluations []Evaluation, indexes []int, coResetHours float64)
 		if a.rankingReset != nil && b.rankingReset != nil && !a.rankingReset.Equal(*b.rankingReset) {
 			return a.rankingReset.Before(*b.rankingReset)
 		}
-		if a.rankingPressure != nil {
+		if a.rankingPressure != nil && b.rankingPressure != nil {
 			return a.rankingPressure.Cmp(b.rankingPressure) < 0
 		}
 		return a.pressure < b.pressure

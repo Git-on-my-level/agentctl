@@ -293,6 +293,7 @@ func runMulticaIssueMutation(ctx context.Context, argv []string, stdin []byte) (
 		return nil, errors.New("Multica argv is empty")
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.WaitDelay = time.Second
 	cmd.Env = adapter.WithoutCallerDeclaration(os.Environ())
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stdout, stderr boundedBuffer

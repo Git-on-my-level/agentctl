@@ -398,3 +398,81 @@ func TestClaudeCloudRefusesOtherArgv(t *testing.T) {
 		}
 	}
 }
+
+type streamingTerminalStub struct {
+	bannerOnce bool
+	reads      chan struct{}
+	closed     chan struct{}
+}
+
+func (s *streamingTerminalStub) Read(p []byte) (int, error) {
+	if !s.bannerOnce {
+		s.bannerOnce = true
+		msg := "Created cloud session:\nView: https://claude.ai/code/" + claudeCloudSessionFixture + "\n"
+		return copy(p, msg), nil
+	}
+	select {
+	case s.reads <- struct{}{}:
+		return copy(p, "more terminal output\n"), nil
+	case <-s.closed:
+		return 0, io.EOF
+	}
+}
+
+func (s *streamingTerminalStub) Write(p []byte) (int, error) { return len(p), nil }
+
+func TestDriveClaudeCloudTerminalExitsReaderOnEarlyReturn(t *testing.T) {
+	stub := &streamingTerminalStub{reads: make(chan struct{}), closed: make(chan struct{})}
+	defer close(stub.closed)
+	obs := driveClaudeCloudTerminal(context.Background(), stub, []string{"claude", "--cloud", "task"})
+	if !obs.Success || obs.Data["session_id"] != claudeCloudSessionFixture {
+		t.Fatalf("obs = %+v", obs)
+	}
+	// After driveClaudeCloudTerminal returns, its reader goroutine must exit via
+	// done rather than blocking forever on the buffered chunks channel.
+	// Send >16 chunks so any leaked goroutine blocked on chunks<- would stall.
+	for range 32 {
+		select {
+		case <-stub.reads:
+		case <-time.After(200 * time.Millisecond):
+			return
+		}
+	}
+	t.Fatal("reader goroutine continued pumping chunks after driveClaudeCloudTerminal returned")
+}
+
+func TestClaudeCloudSettingsGuardIdempotentReleaseAndSerializedRestore(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	orig := `{"permissions":{"defaultMode":"plan"},"theme":"dark"}` + "\n"
+	if err := os.WriteFile(path, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rel1, ok1 := acquireSettingsGuard(path)
+	rel2, ok2 := acquireSettingsGuard(path)
+	if !ok1 || !ok2 {
+		t.Fatalf("acquireSettingsGuard failed: %v %v", ok1, ok2)
+	}
+	drifted := `{"permissions":{"defaultMode":"bypassPermissions"},"theme":"light"}` + "\n"
+	if err := os.WriteFile(path, []byte(drifted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Double-releasing the first guard must not decrement the second holder's refcount.
+	rel1()
+	rel1()
+	gotMid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotMid) != drifted {
+		t.Fatalf("double release restored early while second launch held guard: %s", gotMid)
+	}
+	rel2()
+	gotAfter, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gotAfter), `"defaultMode": "plan"`) || !strings.Contains(string(gotAfter), `"theme": "light"`) {
+		t.Fatalf("restore did not repair defaultMode while preserving theme: %s", gotAfter)
+	}
+}

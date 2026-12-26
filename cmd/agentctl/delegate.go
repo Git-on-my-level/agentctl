@@ -186,10 +186,17 @@ func readDelegateRequestBody(opts delegateOptions, repairArgv []string) (delegat
 }
 
 func injectDelegateWorkFlags(body []byte, work, state string) ([]byte, *output.Error) {
+	if len(body) > delegation.MaxRequestBytes {
+		return body, nil
+	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var doc map[string]any
 	if err := dec.Decode(&doc); err != nil {
+		return body, nil
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return body, nil
 	}
 	sel, ok := doc["selector"].(map[string]any)
@@ -197,14 +204,26 @@ func injectDelegateWorkFlags(body []byte, work, state string) ([]byte, *output.E
 		return body, nil
 	}
 	if work != "" {
-		if existing, has := sel["work"].(string); has && strings.TrimSpace(existing) != "" && !strings.EqualFold(strings.TrimSpace(existing), strings.TrimSpace(work)) {
-			return body, delegateError(output.CodeUsage, "delegate_work_flag_conflict", "--work conflicts with selector.work in the delegation request")
+		if raw, exists := sel["work"]; exists && raw != nil {
+			existing, ok := raw.(string)
+			if !ok {
+				return body, nil
+			}
+			if strings.TrimSpace(existing) != "" && !strings.EqualFold(strings.TrimSpace(existing), strings.TrimSpace(work)) {
+				return body, delegateError(output.CodeUsage, "delegate_work_flag_conflict", "--work conflicts with selector.work in the delegation request")
+			}
 		}
 		sel["work"] = work
 	}
 	if state != "" {
-		if existing, has := sel["state"].(string); has && strings.TrimSpace(existing) != "" && !strings.EqualFold(strings.TrimSpace(existing), strings.TrimSpace(state)) {
-			return body, delegateError(output.CodeUsage, "delegate_state_flag_conflict", "--state conflicts with selector.state in the delegation request")
+		if raw, exists := sel["state"]; exists && raw != nil {
+			existing, ok := raw.(string)
+			if !ok {
+				return body, nil
+			}
+			if strings.TrimSpace(existing) != "" && !strings.EqualFold(strings.TrimSpace(existing), strings.TrimSpace(state)) {
+				return body, delegateError(output.CodeUsage, "delegate_state_flag_conflict", "--state conflicts with selector.state in the delegation request")
+			}
 		}
 		sel["state"] = state
 	}
@@ -775,7 +794,7 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		return recoverAdmission(problem)
 	}
 	if selected.Harness == "devin-cloud" {
-		if !strings.EqualFold(strings.TrimSpace(request.Selector.Harness), "devin-cloud") {
+		if !strings.EqualFold(strings.TrimSpace(request.Selector.Harness), "devin-cloud") && strings.TrimSpace(request.Selector.Pool) == "" && strings.TrimSpace(request.Selector.Work) == "" {
 			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_cloud_harness_required", "devin-cloud runs on the pushed remote, not the local tree: name harness devin-cloud explicitly to delegate there").WithDetail("resolved_harness", selected.Harness))
 		}
 		repository, ok := devinCloudRepository(ctx, cwd)

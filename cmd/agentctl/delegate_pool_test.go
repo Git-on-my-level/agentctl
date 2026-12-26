@@ -538,3 +538,16 @@ func TestPoolModelConflictNamesOnlyConfiguredModels(t *testing.T) {
 	}
 	assertDelegateNoExecutionSideEffects(t, f.delegateFixture)
 }
+
+func TestInjectDelegateWorkFlagsPreservesMalformedJSON(t *testing.T) {
+	trailing := []byte(`{"schema_version":1,"request_key":"k","selector":{"harness":"codex"}} {"extra":1}`)
+	got, problem := injectDelegateWorkFlags(trailing, "coding", "")
+	if problem != nil || string(got) != string(trailing) {
+		t.Fatalf("trailing tokens were silently dropped: got=%q problem=%v", got, problem)
+	}
+	nonString := []byte(`{"schema_version":1,"request_key":"k","selector":{"work":123}}`)
+	got, problem = injectDelegateWorkFlags(nonString, "coding", "")
+	if problem != nil || string(got) != string(nonString) {
+		t.Fatalf("non-string selector.work was overwritten: got=%q problem=%v", got, problem)
+	}
+}

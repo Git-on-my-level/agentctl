@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -304,5 +306,60 @@ func TestParseModelAndBaseURL(t *testing.T) {
 		if allowedBaseURL(raw) != ok {
 			t.Errorf("%s allowed=%v", raw, !ok)
 		}
+	}
+}
+
+func TestHelperRecoversCreatedAgentAfterAmbiguousThenNonAmbiguousFailure(t *testing.T) {
+	api := testutil.NewCursorAPI(t, testKey)
+	api.DropCreateResponse = true
+	var postCount int
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/agents" {
+			postCount++
+			if postCount == 2 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"code":"usage_limit_exceeded","message":"limit reached"}`))
+				return
+			}
+		}
+		target := api.Server.URL + r.URL.RequestURI()
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, target, r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		req.Header = r.Header.Clone()
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vals := range resp.Header {
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer proxy.Close()
+
+	var stdout, stderr bytes.Buffer
+	env := map[string]string{KeyEnv: testKey, BaseURLEnv: proxy.URL, PollEnv: "10ms"}
+	h := &Helper{
+		Getenv: func(k string) string { return env[k] },
+		Stdin:  strings.NewReader("task"),
+		Stdout: &stdout,
+		Stderr: &stderr,
+		Sleep:  func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+	}
+	code := h.Run(context.Background(), launchArgs)
+	if code != 0 {
+		t.Fatalf("expected recovery after ambiguous attempt + 429 retry, got code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	if ids := api.AgentIDs(); len(ids) != 1 || !strings.Contains(stdout.String(), ids[0]) {
+		t.Fatalf("expected single recovered agent, ids=%v stdout=%s", ids, stdout.String())
 	}
 }

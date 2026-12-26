@@ -248,7 +248,8 @@ func parseYAML(src string) (any, error) {
 			continue
 		}
 		indent := len(line) - len(strings.TrimLeft(line, " "))
-		if strings.Contains(line[:indent], "\t") {
+		leading := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+		if strings.Contains(leading, "\t") {
 			return nil, fmt.Errorf("line %d: tabs are not supported", n+1)
 		}
 		content := strings.TrimSpace(line)

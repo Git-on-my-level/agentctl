@@ -70,7 +70,8 @@ func (j *Journal) PutSubscription(ctx context.Context, value subscription.Subscr
 			if err := json.Unmarshal(raw, &existing); err != nil {
 				return corrupt(err)
 			}
-			if err := existing.Subscription.Validate(now); err != nil {
+			// Validate structural integrity without treating natural expiry as corruption.
+			if err := existing.Subscription.Validate(time.Time{}); err != nil {
 				return corrupt(err)
 			}
 			if subscriptionEqual(existing.Subscription, value) {
@@ -236,15 +237,19 @@ func ensureJournalBucket(tx *bbolt.Tx, name []byte) (*bbolt.Bucket, error) {
 }
 
 func validateStoredSubscriptionIdentity(value subscription.Subscription) error {
+	return validateSubscriptionIdentity(value, ErrCorrupt)
+}
+
+func validateSubscriptionIdentity(value subscription.Subscription, wrapErr error) error {
 	if _, err := ids.ParseSubscriptionID(value.ID); err != nil {
-		return fmt.Errorf("%w: invalid subscription ID: %v", ErrCorrupt, err)
+		return fmt.Errorf("%w: invalid subscription ID: %v", wrapErr, err)
 	}
 	if _, err := ids.ParseHostID(value.Origin); err != nil {
-		return fmt.Errorf("%w: invalid origin host: %v", ErrCorrupt, err)
+		return fmt.Errorf("%w: invalid origin host: %v", wrapErr, err)
 	}
 	for _, executionID := range value.Filter.ExecutionIDs {
 		if _, err := ids.ParseExecutionID(strings.TrimSpace(executionID)); err != nil {
-			return fmt.Errorf("%w: invalid filter execution ID: %v", ErrCorrupt, err)
+			return fmt.Errorf("%w: invalid filter execution ID: %v", wrapErr, err)
 		}
 	}
 	for _, id := range []struct {
@@ -258,23 +263,23 @@ func validateStoredSubscriptionIdentity(value subscription.Subscription) error {
 	} {
 		if id.value != "" {
 			if _, err := id.parse(strings.TrimSpace(id.value)); err != nil {
-				return fmt.Errorf("%w: invalid %s: %v", ErrCorrupt, id.name, err)
+				return fmt.Errorf("%w: invalid %s: %v", wrapErr, id.name, err)
 			}
 		}
 	}
 	if value.Cursor.ID != "" {
 		if _, err := ids.ParseCursorID(value.Cursor.ID); err != nil {
-			return fmt.Errorf("%w: invalid cursor ID: %v", ErrCorrupt, err)
+			return fmt.Errorf("%w: invalid cursor ID: %v", wrapErr, err)
 		}
 	}
 	if value.Cursor.Origin != "" {
 		if _, err := ids.ParseHostID(value.Cursor.Origin); err != nil {
-			return fmt.Errorf("%w: invalid cursor origin: %v", ErrCorrupt, err)
+			return fmt.Errorf("%w: invalid cursor origin: %v", wrapErr, err)
 		}
 	}
 	if value.Cursor.EventID != "" {
 		if _, err := ids.ParseEventID(value.Cursor.EventID); err != nil {
-			return fmt.Errorf("%w: invalid cursor event ID: %v", ErrCorrupt, err)
+			return fmt.Errorf("%w: invalid cursor event ID: %v", wrapErr, err)
 		}
 	}
 	return nil
@@ -307,50 +312,11 @@ func normalizeStoredSubscription(value subscription.Subscription, now time.Time,
 		}
 		value.Origin = string(metadata.Get(keyHost))
 	}
-	if _, err := ids.ParseSubscriptionID(value.ID); err != nil {
-		return subscription.Subscription{}, fmt.Errorf("%w: invalid subscription ID: %v", ErrSubscriptionConflict, err)
+	if err := validateSubscriptionIdentity(value, ErrSubscriptionConflict); err != nil {
+		return subscription.Subscription{}, err
 	}
-	origin, err := ids.ParseHostID(value.Origin)
-	if err != nil {
-		return subscription.Subscription{}, fmt.Errorf("%w: invalid origin host: %v", ErrSubscriptionConflict, err)
-	}
-	if metadata != nil && metadata.Get(keyHost) != nil && string(origin) != string(metadata.Get(keyHost)) {
+	if metadata != nil && metadata.Get(keyHost) != nil && value.Origin != string(metadata.Get(keyHost)) {
 		return subscription.Subscription{}, fmt.Errorf("%w: origin host does not match journal", ErrSubscriptionConflict)
-	}
-	for _, executionID := range value.Filter.ExecutionIDs {
-		if _, err := ids.ParseExecutionID(strings.TrimSpace(executionID)); err != nil {
-			return subscription.Subscription{}, fmt.Errorf("%w: invalid filter execution ID: %v", ErrSubscriptionConflict, err)
-		}
-	}
-	for _, id := range []struct {
-		name  string
-		value string
-		parse func(string) (ids.ID, error)
-	}{
-		{"coordinator execution ID", value.CoordinatorExecutionID, func(v string) (ids.ID, error) { return ids.ParseAs(ids.TypeExecution, v) }},
-		{"replacement ID", value.Replaces, func(v string) (ids.ID, error) { return ids.ParseAs(ids.TypeSubscription, v) }},
-		{"replaced-by ID", value.ReplacedBy, func(v string) (ids.ID, error) { return ids.ParseAs(ids.TypeSubscription, v) }},
-	} {
-		if id.value != "" {
-			if _, err := id.parse(strings.TrimSpace(id.value)); err != nil {
-				return subscription.Subscription{}, fmt.Errorf("%w: invalid %s: %v", ErrSubscriptionConflict, id.name, err)
-			}
-		}
-	}
-	if value.Cursor.ID != "" {
-		if _, err := ids.ParseCursorID(value.Cursor.ID); err != nil {
-			return subscription.Subscription{}, fmt.Errorf("%w: invalid cursor ID: %v", ErrSubscriptionConflict, err)
-		}
-	}
-	if value.Cursor.Origin != "" {
-		if _, err := ids.ParseHostID(value.Cursor.Origin); err != nil {
-			return subscription.Subscription{}, fmt.Errorf("%w: invalid cursor origin: %v", ErrSubscriptionConflict, err)
-		}
-	}
-	if value.Cursor.EventID != "" {
-		if _, err := ids.ParseEventID(value.Cursor.EventID); err != nil {
-			return subscription.Subscription{}, fmt.Errorf("%w: invalid cursor event ID: %v", ErrSubscriptionConflict, err)
-		}
 	}
 	filter, err := value.Filter.Normalize()
 	if err != nil {

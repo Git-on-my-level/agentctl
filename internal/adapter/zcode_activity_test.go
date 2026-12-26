@@ -231,3 +231,19 @@ func TestZCodeLaunchBindsEachRunToItsOwnLogDir(t *testing.T) {
 		dirs[dir] = true
 	}
 }
+
+func TestZCodeLogActivityCloseDeletesDirEntry(t *testing.T) {
+	act, env, err := newZCodeActivity(nil)
+	if err != nil || act == nil || len(env) != 1 {
+		t.Fatalf("newZCodeActivity = %v, %v, %v", act, env, err)
+	}
+	_, dir, _ := strings.Cut(env[0], "=")
+	clean := filepath.Clean(dir)
+	if _, ok := zcodeActivityDirs.Load(clean); !ok {
+		t.Fatalf("expected active dir %q in zcodeActivityDirs", clean)
+	}
+	act.Close(0)
+	if _, ok := zcodeActivityDirs.Load(clean); ok {
+		t.Fatalf("closed dir %q leaked in zcodeActivityDirs", clean)
+	}
+}

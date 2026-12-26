@@ -368,6 +368,9 @@ func copyPrivate(from, to string) error {
 	if err != nil {
 		return err
 	}
+	if len(data) > 1<<20 {
+		return errors.New("provider config exceeds size limit")
+	}
 	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 		return err
 	}
@@ -422,11 +425,6 @@ func hasEnvEntry(env []string, entry string) bool {
 }
 
 func envValue(env []string, key string) string {
-	value := ""
-	for _, entry := range env {
-		if k, v, ok := strings.Cut(entry, "="); ok && k == key {
-			value = v
-		}
-	}
+	value, _ := environmentLookup(env, key)
 	return value
 }

@@ -511,6 +511,9 @@ func (g *ReplayGuard) CheckEnvelope(e Envelope, body []byte, now time.Time) (Rep
 	if err := e.Validate(now); err != nil {
 		return ReplayResult{}, err
 	}
+	if e.ExpiresAt.After(now.Add(g.Window)) {
+		return ReplayResult{}, ErrReplay
+	}
 	g.entries[e.Nonce] = replayEntry{delivery: e.DeliveryID, bodyDigest: digest, expires: e.ExpiresAt}
 	return ReplayResult{}, nil
 }

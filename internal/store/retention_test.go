@@ -605,3 +605,52 @@ func TestCleanupHandlesEvictedDiagnosticWithoutDroppingRecordOnBusyCache(t *test
 		t.Fatal("missing diagnostic blocked cleanup", err)
 	}
 }
+
+func TestPlanCleanupProtectsRemoteForwardedRowUsingCreatedAtEpoch(t *testing.T) {
+	ctx := context.Background()
+	j, _, _ := openTestJournal(t)
+	idx, err := j.AcknowledgementIndex(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Remote clock skew: TerminalAt precedes local acknowledgement epoch,
+	// while local CreatedAt is at/after epoch.
+	remoteTerm := idx.Epoch.Add(-2 * time.Hour)
+	localCreated := idx.Epoch.Add(time.Minute)
+	remoteID := ids.ExecutionID(durableTestID(ids.TypeExecution, 980))
+	remoteHostID := ids.HostID(durableTestID(ids.TypeHost, 981))
+	exec := sampleExecution(localCreated)
+	exec.CreatedAt = localCreated
+	exec.UpdatedAt = localCreated
+	exec.State = model.StateCompleted
+	exec.Liveness = model.LivenessExited
+	exec.TerminalAt = &remoteTerm
+	exec.Delegation = &model.DelegationBinding{
+		RequestSHA256:       hash('d'),
+		ConfigurationSHA256: hash('e'),
+		Requested:           []byte(`{"harness":"codex","model":"gpt-5"}`),
+		Resolved: model.DelegationTarget{
+			Harness:   "codex",
+			Model:     "gpt-5",
+			Host:      "worker-1",
+			Authority: model.AuthorityNative,
+		},
+		RemotePlan: &model.DelegationRemotePlan{
+			Host:           "worker-1",
+			SSHDestination: "worker-1.example",
+			ExecutionID:    remoteID,
+			OriginHostID:   remoteHostID,
+		},
+	}
+	created, _, err := j.CreateExecution(ctx, exec, contracts.MutationKey{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := j.PlanCleanup(ctx, localCreated.Add(time.Hour), CleanupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.PreTrackingUnreconciled != 0 || plan.ProtectedUnreconciled != 1 || len(plan.Eligible) != 0 {
+		t.Fatalf("remote-forwarded unreconciled row not protected by local CreatedAt epoch: %+v (id=%s)", plan, created.ID)
+	}
+}

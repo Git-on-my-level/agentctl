@@ -61,5 +61,11 @@ func (s scopedJournal) AppendEvent(ctx context.Context, e model.Event, raw []byt
 	err = s.with(ctx, false, func(j *store.Journal) error { v, reused, err = j.AppendEvent(ctx, e, raw); return err })
 	return
 }
+func (s scopedJournal) RecordStatusContact(ctx context.Context, id ids.ExecutionID, at time.Time) error {
+	return s.with(ctx, false, func(j *store.Journal) error { return j.RecordStatusContact(ctx, id, at) })
+}
 
-var _ agentruntime.Journal = scopedJournal{}
+var (
+	_ agentruntime.Journal             = scopedJournal{}
+	_ agentruntime.StatusContactWriter = scopedJournal{}
+)

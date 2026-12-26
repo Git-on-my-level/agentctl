@@ -178,7 +178,11 @@ func (a *app) cancelThroughOwner(ctx context.Context, renderer output.Renderer, 
 			}
 		}
 		if ctx.Err() != nil || a.now().After(deadline) {
-			if pending != "" && os.Remove(pending) == nil {
+			if pending == "" {
+				return true, withID(output.NewError(output.CodeTimeout, "the cancellation request could not be delivered before the deadline", true).
+					WithDetail("diagnostic_code", "cancel_unclaimed").WithActions(orphanIfGoneAction(id)))
+			}
+			if os.Remove(pending) == nil {
 				return true, withID(output.NewError(output.CodeTimeout, "the owner did not take the cancellation request in time; it was withdrawn", true).
 					WithDetail("diagnostic_code", "cancel_unclaimed").WithActions(orphanIfGoneAction(id)))
 			}

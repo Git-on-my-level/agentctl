@@ -533,16 +533,30 @@ func (a *app) admissionCommand(ctx context.Context, renderer output.Renderer, c 
 			defer cancel()
 		}
 		var decision admission.Decision
+		var lastDecision admission.Decision
+		haveLast := false
 		for {
 			decision, err = queue.Try(waitCtx, wait > 0)
+			if err == nil {
+				lastDecision = decision
+				haveLast = true
+			}
 			if ctx.Err() != nil && !decision.Granted {
 				return stateProblem(ctx.Err())
 			}
+			if err != nil && !errors.Is(err, admission.ErrLockBusy) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+				return stateProblem(err)
+			}
 			if waitCtx.Err() != nil && !decision.Granted {
+				if haveLast {
+					decision = lastDecision
+				}
+				decision.Bucket = name
+				decision.Priority = priority
 				decision.Reason = "wait_timeout"
 				break
 			}
-			if err != nil && (wait == 0 || !errors.Is(err, admission.ErrLockBusy)) {
+			if err != nil && wait == 0 {
 				return stateProblem(err)
 			}
 			if decision.Granted || wait == 0 {

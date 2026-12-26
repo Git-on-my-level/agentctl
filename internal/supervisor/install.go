@@ -221,9 +221,7 @@ func RenderSystemdUnit(plan SystemdPlan) []byte {
 	}
 	for _, key := range slices.Sorted(maps.Keys(plan.Environment)) {
 		b.WriteString("Environment=")
-		b.WriteString(key)
-		b.WriteByte('=')
-		b.WriteString(escapeSystemdValue(plan.Environment[key]))
+		b.WriteString(escapeSystemdArg(key + "=" + plan.Environment[key]))
 		b.WriteByte('\n')
 	}
 	b.WriteString("\n[Install]\n")
@@ -301,13 +299,7 @@ func (d launchdDict) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 		return err
 	}
 	if len(d.Environment) > 0 {
-		if err := e.EncodeToken(xml.StartElement{Name: xml.Name{Local: "key"}}); err != nil {
-			return err
-		}
-		if err := e.EncodeToken(xml.CharData("EnvironmentVariables")); err != nil {
-			return err
-		}
-		if err := e.EncodeToken(xml.EndElement{Name: xml.Name{Local: "key"}}); err != nil {
+		if err := plistKey(e, "EnvironmentVariables"); err != nil {
 			return err
 		}
 		if err := e.EncodeToken(xml.StartElement{Name: xml.Name{Local: "dict"}}); err != nil {
@@ -346,14 +338,18 @@ func (d launchdDict) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 	return e.EncodeToken(xml.EndElement{Name: start.Name})
 }
 
-func plistKeyString(e *xml.Encoder, key, value string) error {
+func plistKey(e *xml.Encoder, key string) error {
 	if err := e.EncodeToken(xml.StartElement{Name: xml.Name{Local: "key"}}); err != nil {
 		return err
 	}
 	if err := e.EncodeToken(xml.CharData(key)); err != nil {
 		return err
 	}
-	if err := e.EncodeToken(xml.EndElement{Name: xml.Name{Local: "key"}}); err != nil {
+	return e.EncodeToken(xml.EndElement{Name: xml.Name{Local: "key"}})
+}
+
+func plistKeyString(e *xml.Encoder, key, value string) error {
+	if err := plistKey(e, key); err != nil {
 		return err
 	}
 	if err := e.EncodeToken(xml.StartElement{Name: xml.Name{Local: "string"}}); err != nil {
@@ -366,13 +362,7 @@ func plistKeyString(e *xml.Encoder, key, value string) error {
 }
 
 func plistKeyArray(e *xml.Encoder, key string, values []string) error {
-	if err := e.EncodeToken(xml.StartElement{Name: xml.Name{Local: "key"}}); err != nil {
-		return err
-	}
-	if err := e.EncodeToken(xml.CharData(key)); err != nil {
-		return err
-	}
-	if err := e.EncodeToken(xml.EndElement{Name: xml.Name{Local: "key"}}); err != nil {
+	if err := plistKey(e, key); err != nil {
 		return err
 	}
 	if err := e.EncodeToken(xml.StartElement{Name: xml.Name{Local: "array"}}); err != nil {
@@ -414,13 +404,7 @@ func systemdAppend(path string) string {
 }
 
 func plistKeyInteger(e *xml.Encoder, key string, value int) error {
-	if err := e.EncodeToken(xml.StartElement{Name: xml.Name{Local: "key"}}); err != nil {
-		return err
-	}
-	if err := e.EncodeToken(xml.CharData(key)); err != nil {
-		return err
-	}
-	if err := e.EncodeToken(xml.EndElement{Name: xml.Name{Local: "key"}}); err != nil {
+	if err := plistKey(e, key); err != nil {
 		return err
 	}
 	if err := e.EncodeToken(xml.StartElement{Name: xml.Name{Local: "integer"}}); err != nil {
@@ -433,13 +417,7 @@ func plistKeyInteger(e *xml.Encoder, key string, value int) error {
 }
 
 func plistKeyBool(e *xml.Encoder, key string) error {
-	if err := e.EncodeToken(xml.StartElement{Name: xml.Name{Local: "key"}}); err != nil {
-		return err
-	}
-	if err := e.EncodeToken(xml.CharData(key)); err != nil {
-		return err
-	}
-	if err := e.EncodeToken(xml.EndElement{Name: xml.Name{Local: "key"}}); err != nil {
+	if err := plistKey(e, key); err != nil {
 		return err
 	}
 	if err := e.EncodeToken(xml.StartElement{Name: xml.Name{Local: "true"}}); err != nil {

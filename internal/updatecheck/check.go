@@ -378,23 +378,36 @@ func acquireLock(path string, now time.Time) (func(), bool, error) {
 	if err := ensurePrivateRoot(root); err != nil {
 		return func() {}, false, err
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err == nil {
-		_, _ = fmt.Fprintln(file, os.Getpid())
-		_ = file.Close()
-		return func() { _ = os.Remove(path) }, true, nil
+	for range 4 {
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			_, _ = fmt.Fprintln(file, os.Getpid())
+			owned, statErr := file.Stat()
+			_ = file.Close()
+			return func() {
+				if statErr == nil {
+					if current, err := os.Lstat(path); err == nil && !os.SameFile(owned, current) {
+						return
+					}
+				}
+				_ = os.Remove(path)
+			}, true, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return func() {}, false, err
+		}
+		info, statErr := os.Lstat(path)
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr != nil || !info.Mode().IsRegular() || now.Sub(info.ModTime()) <= staleLockAge {
+			return func() {}, false, nil
+		}
+		if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return func() {}, false, removeErr
+		}
 	}
-	if !errors.Is(err, os.ErrExist) {
-		return func() {}, false, err
-	}
-	info, statErr := os.Lstat(path)
-	if statErr != nil || !info.Mode().IsRegular() || now.Sub(info.ModTime()) <= staleLockAge {
-		return func() {}, false, nil
-	}
-	if removeErr := os.Remove(path); removeErr != nil {
-		return func() {}, false, removeErr
-	}
-	return acquireLock(path, now)
+	return func() {}, false, nil
 }
 
 func ensurePrivateRoot(path string) error {

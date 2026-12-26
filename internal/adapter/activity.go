@@ -195,6 +195,7 @@ func (z *zcodeLogActivity) read(path string) {
 // Close removes the private log directory after a clean exit and keeps it for
 // diagnosis after a failure.
 func (z *zcodeLogActivity) Close(exitCode int) {
+	zcodeActivityDirs.Delete(filepath.Clean(z.dir))
 	if exitCode == 0 {
 		_ = os.RemoveAll(z.dir)
 	}

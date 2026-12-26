@@ -231,6 +231,8 @@ func TestAntigravityCloudArgv(t *testing.T) {
 		{"agy", "--remote-agent", "--model", "m", "--print", "-i", "p"},
 		{"agy", "--remote-agent", "--model", "m", "-p", "p"},
 		{"agy", "--remote-agent", "--remote-agent", "--model", "m", "-i", "p"},
+		{"agy", "--remote-agent", "--model", "m1", "--model", "m2", "-i", "p"},
+		{"agy", "--remote-agent", "--model", "m", "-i", "p1", "-i", "p2"},
 	} {
 		if antigravityCloudArgv(argv) {
 			t.Errorf("accepted %q", argv)

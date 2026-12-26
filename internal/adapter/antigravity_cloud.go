@@ -143,7 +143,8 @@ func antigravityCloudArgv(argv []string) bool {
 	}
 	seen := map[string]bool{}
 	for i := 1; i < at; i++ {
-		switch argv[i] {
+		name := argv[i]
+		switch name {
 		case "--remote-agent":
 		case "--model", "--project":
 			if i+1 >= at || argv[i+1] == "" {
@@ -152,10 +153,6 @@ func antigravityCloudArgv(argv []string) bool {
 			i++
 		default:
 			return false
-		}
-		name := argv[i]
-		if name != "--remote-agent" {
-			name = argv[i-1]
 		}
 		if seen[name] {
 			return false
@@ -187,6 +184,7 @@ type antigravityCloudLog struct {
 	path    string
 	prompt  string
 	offset  int64
+	buf     []byte
 	partial []byte
 
 	projectName, projectID, conversationID, vmID string
@@ -198,17 +196,21 @@ func (l *antigravityCloudLog) poll() {
 		return
 	}
 	defer file.Close()
+	if l.buf == nil {
+		l.buf = make([]byte, antigravityCloudLogChunk)
+	}
 	for {
-		chunk := make([]byte, antigravityCloudLogChunk)
-		n, _ := file.ReadAt(chunk, l.offset)
+		n, _ := file.ReadAt(l.buf, l.offset)
 		if n == 0 {
 			return
 		}
 		l.offset += int64(n)
-		lines := bytes.Split(append(l.partial, chunk[:n]...), []byte("\n"))
-		l.partial = lines[len(lines)-1]
-		if len(l.partial) > antigravityCloudLogChunk {
+		lines := bytes.Split(append(l.partial, l.buf[:n]...), []byte("\n"))
+		tail := lines[len(lines)-1]
+		if len(tail) > antigravityCloudLogChunk {
 			l.partial = nil
+		} else {
+			l.partial = append(l.partial[:0], tail...)
 		}
 		for _, line := range lines[:len(lines)-1] {
 			l.match(string(line))

@@ -583,8 +583,12 @@ func (t callbackTransport) Deliver(ctx context.Context, record agentruntime.Outb
 		if err != nil {
 			return &supervisor.PermanentDeliveryError{Err: err}
 		}
+		defer client.CloseIdleConnections()
 		response, err := client.Do(req)
 		if err != nil {
+			if callback.ClassifyDelivery(0, err) == callback.RetryDeadLetter {
+				return &supervisor.PermanentDeliveryError{Err: err}
+			}
 			return &supervisor.RetryableDeliveryError{Err: err}
 		}
 		defer response.Body.Close()
@@ -596,7 +600,14 @@ func (t callbackTransport) Deliver(ctx context.Context, record agentruntime.Outb
 			return &supervisor.PermanentDeliveryError{Err: errors.New("webhook acknowledgement exceeds limit")}
 		}
 		if _, err := callback.IsAcknowledged(response.StatusCode, body, envelope, time.Now().UTC()); err != nil {
-			if callback.ClassifyDelivery(response.StatusCode, err) == callback.RetryTransient {
+			// Classify non-2xx responses strictly by HTTP status; passing the
+			// synthetic acknowledgement error would mask 4xx dead-letter statuses
+			// as transient. 2xx responses with invalid ack bodies remain retryable.
+			classifyErr := err
+			if response.StatusCode < 200 || response.StatusCode > 299 {
+				classifyErr = nil
+			}
+			if callback.ClassifyDelivery(response.StatusCode, classifyErr) == callback.RetryTransient {
 				return &supervisor.RetryableDeliveryError{Err: err}
 			}
 			return &supervisor.PermanentDeliveryError{Err: err}

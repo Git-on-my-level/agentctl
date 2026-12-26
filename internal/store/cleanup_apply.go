@@ -232,31 +232,42 @@ func (r *cleanupReader) remove(options CleanupOptions, targets []*cleanupTarget,
 
 func (r *cleanupReader) commitItems(options CleanupOptions, items []cleanupItem) error {
 	return r.with(false, func(j *Journal) error {
-		return j.update(func(tx *bbolt.Tx) error {
+		finals := false
+		for _, item := range items {
+			if item.final {
+				finals = true
+				break
+			}
+		}
+		var outputs *diagnostic.Outputs
+		if finals {
+			// Serialize cache inspection/removal across this short commit only,
+			// preserving journal -> outputs lock order and deleting files only
+			// after bbolt commits durably.
+			var err error
+			outputs, err = diagnostic.OpenOutputs(filepath.Dir(j.path), true)
+			if err != nil {
+				return err
+			}
+			defer outputs.Close()
+		}
+		if err := j.update(func(tx *bbolt.Tx) error {
 			if err := r.ctx.Err(); err != nil {
 				return err
 			}
 			targets := make([]*cleanupTarget, 0, len(items))
-			finals := false
 			for _, item := range items {
 				if err := checkCleanupItemTx(tx, item); err != nil {
 					return err
 				}
 				targets = append(targets, item.target)
-				finals = finals || item.final
 			}
 			// The targets' own records are unchanged; now prove nothing else
 			// acquired a reference to them, in this same transaction.
 			if err := revalidateCleanupTx(tx, targets, r.now, options); err != nil {
 				return err
 			}
-			if finals {
-				// Serialize cache removal only for this short commit, never for the scan.
-				outputs, err := diagnostic.OpenOutputs(filepath.Dir(j.path), true)
-				if err != nil {
-					return err
-				}
-				defer outputs.Close()
+			if outputs != nil {
 				for _, item := range items {
 					if !item.final {
 						continue
@@ -270,13 +281,6 @@ func (r *cleanupReader) commitItems(options CleanupOptions, items []cleanupItem)
 						return fmt.Errorf("%w: diagnostic file changed; review a new cleanup plan", ErrConflict)
 					}
 				}
-				for _, item := range items {
-					if item.final && item.target.DiagnosticFile != nil {
-						if err := outputs.Remove(*item.target.DiagnosticFile); err != nil {
-							return err
-						}
-					}
-				}
 			}
 			for _, item := range items {
 				if err := deleteCleanupItemTx(tx, item); err != nil {
@@ -284,7 +288,19 @@ func (r *cleanupReader) commitItems(options CleanupOptions, items []cleanupItem)
 				}
 			}
 			return nil
-		})
+		}); err != nil {
+			return err
+		}
+		if outputs != nil {
+			for _, item := range items {
+				if item.final && item.target.DiagnosticFile != nil {
+					if err := outputs.Remove(*item.target.DiagnosticFile); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
 	})
 }
 

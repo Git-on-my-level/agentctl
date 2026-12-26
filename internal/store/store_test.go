@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,6 +133,9 @@ func TestRefusedAdmissionReleasesIdempotencyKey(t *testing.T) {
 	created.SourceState = &source
 	if _, err := journal.UpdateExecution(ctx, created, created.Revision); err != nil {
 		t.Fatal(err)
+	}
+	if got, found, err := journal.GetExecutionByMutation(ctx, mutation); err != nil || found || !got.ID.IsZero() {
+		t.Fatalf("refused reservation must not be returned by GetExecutionByMutation: got=%#v found=%v err=%v", got, found, err)
 	}
 	replaced, reused, err := journal.CreateExecution(ctx, sampleExecution(now.Add(2*time.Second)), mutation)
 	if err != nil || reused || replaced.ID == created.ID {
@@ -352,5 +356,53 @@ func TestLatestEventOfKindReadsNewestFirst(t *testing.T) {
 	got, found, err := journal.LatestEventOfKind(ctx, execution.ID, model.EventAttention)
 	if err != nil || !found || got.ID != want.ID || got.Sequence != 3 {
 		t.Fatalf("latest attention=%+v found=%v err=%v want sequence 3 %s", got, found, err, want.ID)
+	}
+}
+
+func TestListEventsAfterMaxUint64ReturnsEmpty(t *testing.T) {
+	ctx := context.Background()
+	journal, _, now := openTestJournal(t)
+	created, _, err := journal.CreateExecution(ctx, sampleExecution(now), contracts.MutationKey{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, proj := semanticEvent(t, created.Adapter, map[string]any{"event": "started"})
+	ev := model.Event{ExecutionID: created.ID, Authority: created.Authority, Adapter: created.Adapter, Ordering: model.OrderingObservation, Kind: model.EventStarted, ObservedAt: now, DedupeKey: key, DedupeVersion: 1, Payload: map[string]any{"accepted": true}}
+	if _, _, err := journal.AppendEvent(ctx, ev, proj); err != nil {
+		t.Fatal(err)
+	}
+	events, err := journal.ListEvents(ctx, created.ID, contracts.EventQuery{AfterSequence: math.MaxUint64})
+	if err != nil || len(events) != 0 {
+		t.Fatalf("AfterSequence=MaxUint64 wrapped around: events=%#v err=%v", events, err)
+	}
+}
+
+func TestTerminalExecutionAcceptsTerminalConflictHealthEventOnly(t *testing.T) {
+	ctx := context.Background()
+	journal, _, now := openTestJournal(t)
+	created, _, err := journal.CreateExecution(ctx, sampleExecution(now), contracts.MutationKey{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	term := now.Add(time.Second)
+	created.State = model.StateCompleted
+	created.Liveness = model.LivenessExited
+	created.TerminalAt = &term
+	created.UpdatedAt = term
+	created.Observation.ObservedAt = term
+	if _, err := journal.UpdateExecution(ctx, created, created.Revision); err != nil {
+		t.Fatal(err)
+	}
+	conflictSrc := "terminal_conflict"
+	k1, p1 := semanticEvent(t, created.Adapter, map[string]any{"event": "terminal_conflict"})
+	evConflict := model.Event{ExecutionID: created.ID, Authority: created.Authority, Adapter: created.Adapter, Ordering: model.OrderingObservation, Kind: model.EventHealth, SourceState: &conflictSrc, ObservedAt: term, DedupeKey: k1, DedupeVersion: 1, Payload: map[string]any{"reason": "terminal_conflict"}}
+	if _, _, err := journal.AppendEvent(ctx, evConflict, p1); err != nil {
+		t.Fatalf("terminal execution rejected terminal_conflict health event: %v", err)
+	}
+	otherSrc := "probe_failed"
+	k2, p2 := semanticEvent(t, created.Adapter, map[string]any{"event": "probe_failed"})
+	evOther := model.Event{ExecutionID: created.ID, Authority: created.Authority, Adapter: created.Adapter, Ordering: model.OrderingObservation, Kind: model.EventHealth, SourceState: &otherSrc, ObservedAt: term, DedupeKey: k2, DedupeVersion: 1, Payload: map[string]any{"reason": "probe_failed"}}
+	if _, _, err := journal.AppendEvent(ctx, evOther, p2); !errors.Is(err, ErrTerminalConflict) {
+		t.Fatalf("non-conflict health event error = %v, want ErrTerminalConflict", err)
 	}
 }

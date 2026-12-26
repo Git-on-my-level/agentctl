@@ -36,6 +36,7 @@ func (c Compiler) Compile(ctx context.Context, inputs []SourceInput, opts Compil
 	if git == nil {
 		git = NativeGit{}
 	}
+	inputs = append([]SourceInput(nil), inputs...)
 	sort.SliceStable(inputs, func(i, j int) bool { return inputs[i].Registration.ID < inputs[j].Registration.ID })
 	seen := map[string]bool{}
 	records := []Record{}
@@ -57,7 +58,8 @@ func (c Compiler) Compile(ctx context.Context, inputs []SourceInput, opts Compil
 			return Bundle{}, fmt.Errorf("source %s: %w", reg.ID, err)
 		}
 		commit, tree := in.Commit, in.TreeDigest
-		if commit == "" || tree == "" {
+		resolvedRevision := commit == "" || tree == ""
+		if resolvedRevision {
 			var err error
 			commit, tree, err = ResolveRevision(ctx, git, in.CheckoutDir)
 			if err != nil {
@@ -74,6 +76,15 @@ func (c Compiler) Compile(ctx context.Context, inputs []SourceInput, opts Compil
 		}
 		if statusBefore != statusAfter {
 			return Bundle{}, fmt.Errorf("source %s working tree changed during ingestion", reg.ID)
+		}
+		if resolvedRevision {
+			commitAfter, treeAfter, err := ResolveRevision(ctx, git, in.CheckoutDir)
+			if err != nil {
+				return Bundle{}, fmt.Errorf("source %s revision: %w", reg.ID, err)
+			}
+			if commitAfter != commit || treeAfter != tree {
+				return Bundle{}, fmt.Errorf("source %s HEAD changed during ingestion", reg.ID)
+			}
 		}
 		records = append(records, rs...)
 		bySource[reg.ID] = rs
@@ -102,6 +113,7 @@ func (c Compiler) Compile(ctx context.Context, inputs []SourceInput, opts Compil
 				continue
 			}
 			clone := original
+			clone.ID = deterministicKnowledgeID("overlay|" + reg.ID + "|" + original.ID)
 			clone.SourceRepoID = reg.ID
 			clone.SourceSlug = reg.Slug
 			clone.Mode = reg.Mode
@@ -286,6 +298,7 @@ func VerifyBundle(dir string) (Manifest, error) {
 	if m.WordListDigest != "" && m.WordListDigest != ids.WordListDigest() {
 		return Manifest{}, errors.New("bundle word list is incompatible")
 	}
+	assetMap := make(map[string][]byte, len(m.Assets))
 	for name, want := range m.Assets {
 		if strings.Contains(name, "..") || filepath.IsAbs(name) {
 			return Manifest{}, fmt.Errorf("invalid asset name %s", name)
@@ -297,6 +310,7 @@ func VerifyBundle(dir string) (Manifest, error) {
 		if got := digestBytes(b); got != want {
 			return Manifest{}, fmt.Errorf("asset %s digest mismatch", name)
 		}
+		assetMap[name] = b
 	}
 	var lock SourcesLock
 	if err := readJSONFile(filepath.Join(dir, "sources.lock.json"), &lock); err != nil {
@@ -308,11 +322,6 @@ func VerifyBundle(dir string) (Manifest, error) {
 	}
 	if !sameJSON(m.Sources, lock.Sources) {
 		return Manifest{}, errors.New("manifest and sources lock differ")
-	}
-	assetMap := map[string][]byte{}
-	for name := range m.Assets {
-		b, _ := secureReadFile(filepath.Join(dir, filepath.FromSlash(name)))
-		assetMap[name] = b
 	}
 	actual := bundleRevision(Bundle{Manifest: m, SourcesLock: lock, Index: idx, Assets: assetMap})
 	if actual != m.BundleRevision {

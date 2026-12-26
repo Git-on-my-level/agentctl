@@ -433,10 +433,6 @@ func (j *Journal) Ack(ctx context.Context, id string) error {
 	return j.AckDelivery(ctx, id, DeliveryReceipt{})
 }
 
-func (j *Journal) MarkAcknowledged(ctx context.Context, id string) error {
-	return j.Ack(ctx, id)
-}
-
 func (j *Journal) GetDeliveryReceipt(ctx context.Context, id string) (DeliveryReceipt, error) {
 	if err := ctx.Err(); err != nil {
 		return DeliveryReceipt{}, err
@@ -579,15 +575,6 @@ func (j *Journal) BeginDeliveryAttempt(ctx context.Context, id string) (Delivery
 	return result, err
 }
 
-// BeginAttempt is the short name used by supervisor/runtime bridge adapters.
-func (j *Journal) BeginAttempt(ctx context.Context, id string) (DeliveryRecord, error) {
-	return j.BeginDeliveryAttempt(ctx, id)
-}
-
-func (j *Journal) ScheduleRetry(ctx context.Context, id string, next time.Time, reason string) error {
-	return j.Retry(ctx, id, next, reason)
-}
-
 func (j *Journal) PauseDelivery(ctx context.Context, id, reason string) error {
 	if j.readOnly {
 		return ErrReadOnly
@@ -627,23 +614,15 @@ func (j *Journal) DeadLetterDelivery(ctx context.Context, id, reason string) err
 		return err
 	}
 	return j.update(func(tx *bbolt.Tx) error {
+		item, _, err := loadDelivery(tx, id)
+		if err != nil {
+			return err
+		}
 		outbox, err := ensureJournalBucket(tx, bOutbox)
 		if err != nil {
 			return err
 		}
 		dead, err := ensureJournalBucket(tx, bOutboxDead)
-		if err != nil {
-			return err
-		}
-		id = strings.TrimSpace(id)
-		if _, err := ids.ParseDeliveryID(id); err != nil {
-			return fmt.Errorf("%w: invalid delivery ID: %v", ErrDeliveryConflict, err)
-		}
-		raw := outbox.Get([]byte(id))
-		if raw == nil {
-			return ErrDeliveryNotFound
-		}
-		item, err := decodeDelivery(raw)
 		if err != nil {
 			return err
 		}
@@ -672,10 +651,6 @@ func (j *Journal) DeadLetterDelivery(ctx context.Context, id, reason string) err
 
 func (j *Journal) DeadLetter(ctx context.Context, id, reason string) error {
 	return j.DeadLetterDelivery(ctx, id, reason)
-}
-
-func (j *Journal) MarkDeadLetter(ctx context.Context, id, reason string) error {
-	return j.DeadLetter(ctx, id, reason)
 }
 
 func validateDeliveryRequest(request DeliveryRequest) error {

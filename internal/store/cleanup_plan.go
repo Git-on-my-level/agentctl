@@ -289,7 +289,7 @@ func (r *cleanupReader) target(execution model.Execution, executionRaw []byte, m
 				if dedupe.EventID != string(eventID) {
 					return fmt.Errorf("%w: event dedupe target mismatch", ErrCorrupt)
 				}
-				page = append(page, cleanupEvent{id: string(eventID), dedupeKey: stored.Event.DedupeKey, sequence: bytes.Clone(key), raw: bytes.Clone(raw), dedupeRaw: bytes.Clone(dedupeRaw), kind: stored.Event.Kind})
+				page = append(page, cleanupEvent{id: string(eventID), dedupeKey: stored.Event.DedupeKey, sequence: bytes.Clone(key), raw: bytes.Clone(raw), dedupeRaw: bytes.Clone(dedupeRaw), kind: stored.Event.Kind, sourceState: stored.Event.SourceState})
 				last = bytes.Clone(key)
 				size += len(raw) + len(dedupeRaw)
 			}
@@ -303,7 +303,7 @@ func (r *cleanupReader) target(execution model.Execution, executionRaw []byte, m
 			// appendEventTx already refuses these four kinds on a terminal.
 			// Every other kind can still be replayed, so its event and dedupe
 			// record must stay until the execution is removed atomically.
-			if event.id == target.lastEventID || !terminalRejectsEvent(event.kind) {
+			if event.id == target.lastEventID || !terminalRejectsEvent(event.kind, event.sourceState) {
 				retained = append(retained, event)
 				retainedBytes += len(event.raw) + len(event.dedupeRaw)
 				if len(retained) > cleanupEventBatch || (len(retained) > 1 && retainedBytes > cleanupPageBytes) {

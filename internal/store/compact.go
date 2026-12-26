@@ -517,10 +517,17 @@ func verifyCompacted(ctx context.Context, src *bbolt.DB, image string, txid uint
 			if uint64(dtx.ID()) != txid {
 				return fmt.Errorf("txid %d, want %d", dtx.ID(), txid)
 			}
+			// Drain dtx.Check() to completion before returning: bbolt runs
+			// check in a goroutine sending onto an unbuffered channel, so
+			// early return leaks the goroutine and races with dst.Close.
+			var checkErr error
 			for err := range dtx.Check() {
-				if err != nil {
-					return fmt.Errorf("bbolt check: %w", err)
+				if err != nil && checkErr == nil {
+					checkErr = err
 				}
+			}
+			if checkErr != nil {
+				return fmt.Errorf("bbolt check: %w", checkErr)
 			}
 			var names [][]byte
 			if err := stx.ForEach(func(name []byte, _ *bbolt.Bucket) error {

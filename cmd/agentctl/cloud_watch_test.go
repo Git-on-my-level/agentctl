@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/Git-on-my-level/agentctl/internal/model"
 )
 
 func TestRemoteWatchClampsPollToDeadline(t *testing.T) {
@@ -126,5 +128,53 @@ func TestInspectRemoteCommitFetchesNoFiles(t *testing.T) {
 	commit, err := inspectRemoteCommit(t.Context(), checkout, "refs/heads/claude/fix", sha)
 	if err != nil || commit.SHA != sha || commit.Status != "done" || !commit.Runs["abc12345"] {
 		t.Fatalf("commit %+v, err %v", commit, err)
+	}
+}
+
+func TestRemoteWatchPollPreservesMatchedCommitAcrossCacheEviction(t *testing.T) {
+	commits := make(map[string]remoteCommit, 4*maxWatchRefs+1)
+	for i := range 4*maxWatchRefs + 1 {
+		commits[string(rune(0x1000+i))] = remoteCommit{SHA: "pad"}
+	}
+	w := remoteWatcher{
+		tag:       "run12345",
+		inferable: true,
+		baseline:  map[string]string{},
+		commits:   commits,
+		list: func(context.Context, string) (map[string]string, error) {
+			return map[string]string{
+				"refs/heads/claude/a": "sha-a",
+				"refs/heads/claude/b": "sha-b",
+			}, nil
+		},
+		inspect: func(_ context.Context, _, _, sha string) (remoteCommit, error) {
+			if sha == "sha-a" {
+				return remoteCommit{SHA: "sha-a", Subject: "Done work", Run: "run12345", Status: "done", Runs: map[string]bool{"run12345": true}}, nil
+			}
+			// Second inspection hits len(w.commits) > 4*maxWatchRefs and clears w.commits.
+			return remoteCommit{SHA: "sha-b", Subject: "Other branch", Runs: map[string]bool{}}, nil
+		},
+	}
+	ev, err := w.poll(t.Context())
+	if err != nil || ev == nil {
+		t.Fatalf("ev=%+v err=%v", ev, err)
+	}
+	if ev.WatchState != watchDone || ev.CommitSubject != "Done work" || ev.AgentctlStatus != "done" {
+		t.Fatalf("ev lost matched commit fields after cache eviction: %+v", ev)
+	}
+}
+
+func TestCloudActionsIgnoreEmptyNativePlanRecipe(t *testing.T) {
+	emptyPlan := &model.DelegationNativePlan{}
+	binding := &model.DelegationBinding{NativePlan: emptyPlan}
+	exec := model.Execution{
+		Adapter:    "claude-cloud",
+		Delegation: binding,
+	}
+	if got := claudeCloudActions(binding, &model.CloudReceipt{SessionID: "session_abc"}, "exec_1"); len(got) != 2 {
+		t.Fatalf("claudeCloudActions = %+v", got)
+	}
+	if got := remoteWatchActions(exec, remoteWatchResult{WatchState: watchDone, SessionID: "session_abc"}, "", ""); len(got) != 1 {
+		t.Fatalf("remoteWatchActions = %+v", got)
 	}
 }

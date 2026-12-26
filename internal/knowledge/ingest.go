@@ -366,7 +366,7 @@ func headingSections(s string) []textSection {
 				n++
 			}
 			if n < len(trim) && trim[n] == ' ' {
-				markers = append(markers, marker{i, n + 1, strings.TrimSpace(trim[n:])})
+				markers = append(markers, marker{i, i + 1, strings.TrimSpace(trim[n:])})
 			}
 		}
 	}
@@ -480,15 +480,13 @@ func globMatch(pattern, name string) bool {
 					}
 					return false
 				}
-				if j >= len(name) || name[j] == '/' {
-					return false
+				if rec(i+1, j) {
+					return true
 				}
-				k := j
-				for k < len(name) && name[k] != '/' {
+				for k := j; k < len(name) && name[k] != '/'; k++ {
 					if rec(i+1, k+1) {
 						return true
 					}
-					k++
 				}
 				return false
 			}

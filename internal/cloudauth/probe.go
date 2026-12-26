@@ -148,15 +148,18 @@ func CursorCloudInvocation(executable string) (string, []string) {
 // classifyCursor reads the helper's one auth.status line. Only fixed words
 // are read; the key and its owner are never printed by the helper.
 func classifyCursor(check Check, stdout []byte, exitCode int) Check {
-	var status struct {
+	type cursorAuthStatus struct {
 		Type    string `json:"type"`
 		Status  string `json:"status"`
 		Reason  string `json:"reason"`
 		KeyKind string `json:"key_kind"`
 	}
+	var status cursorAuthStatus
 	decoded := false
 	for line := range bytes.SplitSeq(bytes.TrimSpace(stdout), []byte("\n")) {
-		if json.Unmarshal(bytes.TrimSpace(line), &status) == nil && status.Type == "auth.status" {
+		var candidate cursorAuthStatus
+		if json.Unmarshal(bytes.TrimSpace(line), &candidate) == nil && candidate.Type == "auth.status" {
+			status = candidate
 			decoded = true
 		}
 	}

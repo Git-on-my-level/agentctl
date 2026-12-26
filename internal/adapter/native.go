@@ -101,6 +101,7 @@ type processRecord struct {
 	startedAt              time.Time
 	updatedAt              time.Time
 	done                   chan struct{}
+	reaped                 chan struct{}
 	waitErr                error
 	exitCode               *int
 	observations           []parsedObservation
@@ -807,6 +808,13 @@ func metadataObservationKey(obs parsedObservation) (string, bool) {
 	return key, true
 }
 
+func (p *processRecord) reapedChan() <-chan struct{} {
+	if p.reaped != nil {
+		return p.reaped
+	}
+	return p.done
+}
+
 func (p *processRecord) finish(err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1439,12 +1447,19 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		})
 	}
 	var live *liveSession
+	var preStartClosers []io.Closer
+	defer func() {
+		for _, c := range preStartClosers {
+			_ = c.Close()
+		}
+	}()
 	if acp != nil {
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
 			return LaunchResult{}, dependencyError("cannot open ACP stdin", err)
 		}
 		acp.stdin = stdin
+		preStartClosers = append(preStartClosers, stdin)
 	} else if req.PromptDelivery == PromptDeliveryStream {
 		route := steerRoutes[a.Name()]
 		var protocol liveProtocol
@@ -1462,6 +1477,7 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 			return LaunchResult{}, dependencyError("cannot open native stdin", err)
 		}
 		live = &liveSession{protocol: protocol, stdin: stdin}
+		preStartClosers = append(preStartClosers, stdin)
 	} else if req.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(req.Stdin)
 	}
@@ -1528,10 +1544,12 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		if err != nil {
 			return LaunchResult{}, dependencyError("cannot capture native stdout", err)
 		}
+		preStartClosers = append(preStartClosers, stdout)
 		stderr, err = cmd.StderrPipe()
 		if err != nil {
 			return LaunchResult{}, dependencyError("cannot capture native stderr", err)
 		}
+		preStartClosers = append(preStartClosers, stderr)
 	}
 	release := func() {}
 	if a.config.PrepareLaunch != nil {
@@ -1609,6 +1627,7 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		}
 		return LaunchResult{}, dependencyError("native process failed to start", err)
 	}
+	preStartClosers = nil
 	startedAt := time.Now().UTC()
 	if req.OnStarted != nil {
 		if err := req.OnStarted(cmd.Process.Pid); err != nil {
@@ -1633,7 +1652,7 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		mode, _ := parseAntigravityInvocation(argv)
 		parser = &antigravityParser{sessionID: mode.conversation}
 	}
-	record := &processRecord{cmd: cmd, parser: parser, ref: ref, binding: ref.Binding(), startedAt: startedAt, updatedAt: startedAt, done: make(chan struct{}), maxOutput: a.config.OutputLimit, resultPath: req.ResultPath, outputDir: req.OutputDir, wholeStdout: a.config.WholeStdout, live: live, codexHome: codexHome, codexRolloutRequired: codexRolloutRequired, codexRolloutCheckpoint: rolloutCheckpoint, launchIdentity: captureProcessLaunch(cmd.Process.Pid, startedAt)}
+	record := &processRecord{cmd: cmd, parser: parser, ref: ref, binding: ref.Binding(), startedAt: startedAt, updatedAt: startedAt, done: make(chan struct{}), reaped: make(chan struct{}), maxOutput: a.config.OutputLimit, resultPath: req.ResultPath, outputDir: req.OutputDir, wholeStdout: a.config.WholeStdout, live: live, codexHome: codexHome, codexRolloutRequired: codexRolloutRequired, codexRolloutCheckpoint: rolloutCheckpoint, launchIdentity: captureProcessLaunch(cmd.Process.Pid, startedAt)}
 	if req.ExecutionContext != nil {
 		record.executionID = req.ExecutionContext.ExecutionID
 	}
@@ -1693,8 +1712,11 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 			a.cancelRecord(record, "kill", 0)
 			live.close()
 			record.pipes.Wait()
-			_ = cmd.Wait()
+			waitErr := cmd.Wait()
+			close(record.reaped)
 			release()
+			record.finish(waitErr)
+			started = false
 			return LaunchResult{}, err
 		}
 	}
@@ -1704,6 +1726,7 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		// is still being drained, producing a false malformed/no-page result.
 		record.pipes.Wait()
 		err := cmd.Wait()
+		close(record.reaped)
 		release()
 		if runCtx.Err() != nil {
 			record.mu.Lock()
@@ -1740,15 +1763,10 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 	timer := time.NewTimer(window)
 	select {
 	case <-record.done:
-		if !timer.Stop() {
-			<-timer.C
-		}
 	case <-timer.C:
 	case <-runCtx.Done():
-		if !timer.Stop() {
-			<-timer.C
-		}
 	}
+	timer.Stop()
 	if !req.StartOnly {
 		// A normal daemonless launch owns the child until it exits. This keeps
 		// stdout/stderr pipes attached and guarantees Wait reaps the process
@@ -1865,11 +1883,12 @@ func (a *NativeAdapter) driveTerminal(ctx context.Context, record *processRecord
 	record.mu.Unlock()
 	terminal.Close()
 	record.pipes.Done()
+	reaped := record.reapedChan()
 	go func() {
 		grace := time.NewTimer(claudeCloudHangupGrace)
 		defer grace.Stop()
 		select {
-		case <-record.done:
+		case <-reaped:
 			return
 		case <-grace.C:
 		}
@@ -1877,7 +1896,7 @@ func (a *NativeAdapter) driveTerminal(ctx context.Context, record *processRecord
 		kill := time.NewTimer(5 * time.Second)
 		defer kill.Stop()
 		select {
-		case <-record.done:
+		case <-reaped:
 		case <-kill.C:
 			_ = killProcess(cmd)
 		}
@@ -1911,7 +1930,10 @@ func (a *NativeAdapter) recordFor(ref SourceRef) *processRecord {
 	}
 	if ref.OpaqueID != "" {
 		for _, record := range a.byPID {
-			if record.ref.OpaqueID == ref.OpaqueID {
+			record.mu.Lock()
+			opaqueID := record.ref.OpaqueID
+			record.mu.Unlock()
+			if opaqueID == ref.OpaqueID {
 				return record
 			}
 		}
@@ -2028,6 +2050,12 @@ func (a *NativeAdapter) cancelRecord(record *processRecord, signal string, grace
 		_ = killProcess(cmd)
 		return
 	}
+	reaped := record.reapedChan()
+	select {
+	case <-reaped:
+		return
+	default:
+	}
 	if cmd != nil && cmd.Process != nil {
 		if signal == "kill" || grace <= 0 {
 			_ = killProcess(cmd)
@@ -2037,7 +2065,7 @@ func (a *NativeAdapter) cancelRecord(record *processRecord, signal string, grace
 		timer := time.NewTimer(grace)
 		defer timer.Stop()
 		select {
-		case <-record.done:
+		case <-reaped:
 			return
 		case <-timer.C:
 			_ = killProcess(cmd)
@@ -2351,17 +2379,25 @@ type limitedWriter struct {
 
 func (w *limitedWriter) Write(p []byte) (int, error) {
 	if w.n <= 0 {
-		return len(p), nil
+		if len(p) == 0 {
+			return 0, nil
+		}
+		return 0, io.ErrShortWrite
 	}
-	if len(p) > w.n {
-		p = p[:w.n]
+	truncated := len(p) > w.n
+	chunk := p
+	if truncated {
+		chunk = p[:w.n]
 	}
-	n, err := w.w.Write(p)
+	n, err := w.w.Write(chunk)
 	w.n -= n
-	if w.n <= 0 {
-		return len(p), io.ErrShortWrite
+	if err != nil {
+		return n, err
 	}
-	return n, err
+	if truncated {
+		return n, io.ErrShortWrite
+	}
+	return n, nil
 }
 
 func firstLine(s string) string {

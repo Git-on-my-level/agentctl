@@ -542,3 +542,21 @@ func TestFanoutSkipsSubscriptionsFromAnotherRelease(t *testing.T) {
 		t.Fatalf("unparsable record must stay corruption, got %v", err)
 	}
 }
+
+func TestPutSubscriptionOnExpiredExistingDoesNotReportCorrupt(t *testing.T) {
+	ctx := context.Background()
+	j, _, now := openTestJournal(t)
+	subID := durableTestID(ids.TypeSubscription, 950)
+	first := durableTestSubscription(subID)
+	first.ExpiresAt = now.Add(time.Minute)
+	if _, _, err := j.PutSubscription(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	j.clock = func() time.Time { return now.Add(2 * time.Minute) }
+	second := durableTestSubscription(subID)
+	second.ExpiresAt = now.Add(10 * time.Minute)
+	_, _, err := j.PutSubscription(ctx, second)
+	if !errors.Is(err, ErrSubscriptionConflict) || errors.Is(err, ErrCorrupt) {
+		t.Fatalf("PutSubscription against expired subscription err = %v, want ErrSubscriptionConflict (not ErrCorrupt)", err)
+	}
+}

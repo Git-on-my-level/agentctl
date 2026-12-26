@@ -319,7 +319,7 @@ func parseReconcile(args []string) (reconcileOptions, *output.Error) {
 func parseReconcileDuration(value string) (time.Duration, error) {
 	if days, ok := strings.CutSuffix(value, "d"); ok && !strings.Contains(days, "d") {
 		count, err := strconv.Atoi(days)
-		if err != nil || count < 0 {
+		if err != nil || count < 0 || count > int(maximumReconcileCollectAfter/(24*time.Hour)) {
 			return 0, fmt.Errorf("invalid days")
 		}
 		return time.Duration(count) * 24 * time.Hour, nil
@@ -655,8 +655,9 @@ func commitNativeOrphan(ctx context.Context, journal *store.Journal, execution m
 	outcome := model.Outcome{
 		SchemaVersion: model.SchemaVersion, ExecutionID: execution.ID, Revision: 1, State: model.StateOrphaned,
 		Availability: model.OutcomeStored, RecordedAt: now, Source: execution.Adapter,
-		ResultRef: fmt.Sprintf("agentctl://%s/%s", execution.OriginHostID, execution.ID),
-		Failure:   &model.OutcomeFailure{Code: reason, Kind: "observation", Source: execution.Adapter, Message: message},
+		ChildExitRecheck: execution.ChildExitRecheck,
+		ResultRef:        fmt.Sprintf("agentctl://%s/%s", execution.OriginHostID, execution.ID),
+		Failure:          &model.OutcomeFailure{Code: reason, Kind: "observation", Source: execution.Adapter, Message: message},
 	}
 	payload["diagnostic_code"], payload["reason"] = reason, reason
 	event, canonical, err := syntheticEvent(execution, model.EventTerminal, execution.State, payload, "reconcile", now)
@@ -668,32 +669,13 @@ func commitNativeOrphan(ctx context.Context, journal *store.Journal, execution m
 }
 
 func commitOwnerUnprovenLegacy(ctx context.Context, journal *store.Journal, execution model.Execution, pid int, age time.Duration, now time.Time) (model.Execution, error) {
-	sourceState := reconcileOwnerUnprovenLegacy
-	execution.State = model.StateOrphaned
-	execution.Liveness = model.LivenessUnreachable
-	execution.SourceState = &sourceState
-	execution.TerminalAt = &now
-	execution.UpdatedAt = now
-	execution.Observation = model.Observation{Source: model.ObservationReconciled, Integrity: model.IntegrityDegraded, ObservedAt: now}
-	outcome := model.Outcome{
-		SchemaVersion: model.SchemaVersion, ExecutionID: execution.ID, Revision: 1, State: model.StateOrphaned,
-		Availability: model.OutcomeStored, RecordedAt: now, Source: execution.Adapter,
-		ResultRef: fmt.Sprintf("agentctl://%s/%s", execution.OriginHostID, execution.ID),
-		Failure:   &model.OutcomeFailure{Code: reconcileOwnerUnprovenLegacy, Kind: "observation", Source: execution.Adapter, Message: "runner heartbeat is absent and no launch owner was recorded; outcome unknown"},
-	}
 	payload := map[string]any{
-		"diagnostic_code": reconcileOwnerUnprovenLegacy, "reason": reconcileOwnerUnprovenLegacy, "proof": reconcileHeartbeatAbsent,
-		"observation_age_seconds": int(age.Seconds()),
+		"proof": reconcileHeartbeatAbsent, "observation_age_seconds": int(age.Seconds()),
 	}
 	if pid > 0 {
 		payload["pid"] = pid
 	}
-	event, canonical, err := syntheticEvent(execution, model.EventTerminal, execution.State, payload, "reconcile", now)
-	if err != nil {
-		return model.Execution{}, err
-	}
-	updated, _, _, _, err := journal.CommitTerminalOutcome(ctx, execution, execution.Revision, outcome, event, canonical)
-	return updated, err
+	return commitNativeOrphan(ctx, journal, execution, reconcileOwnerUnprovenLegacy, "runner heartbeat is absent and no launch owner was recorded; outcome unknown", payload, now)
 }
 
 func legacyStaleAfter(opts reconcileOptions) time.Duration {
