@@ -16,6 +16,10 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/testutil"
 )
 
+func (a *app) bootstrapUpdate(renderer output.Renderer, home string, selected []string, targetOverride string, dryRun bool) *output.Error {
+	return a.bootstrapUpdateOpts(renderer, home, selected, bootstrapUpdateOptions{TargetOverride: targetOverride, DryRun: dryRun})
+}
+
 func TestBootstrapStatusDetectsDuplicateAndReconciledHarnesses(t *testing.T) {
 	originalVersion := version
 	version = "v0.1.4"

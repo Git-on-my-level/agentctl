@@ -76,8 +76,6 @@ type parsedObservation struct {
 
 type parsedPage struct {
 	Observations []parsedObservation
-	NextCursor   string
-	Scanned      int
 }
 
 func safeFailureDiagnostic(value string) string {
@@ -102,7 +100,6 @@ type processRecord struct {
 	updatedAt              time.Time
 	done                   chan struct{}
 	reaped                 chan struct{}
-	waitErr                error
 	exitCode               *int
 	observations           []parsedObservation
 	events                 []Event
@@ -135,7 +132,6 @@ type processRecord struct {
 	executionID            string
 	outputPrefix           []byte
 	outputTruncated        bool
-	page                   *parsedPage
 	wholeStdout            bool
 	stderrAuthRequired     bool
 	// terminal marks a PTY launch whose driver owns the outcome.
@@ -276,9 +272,6 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 		p.mu.Unlock()
 	}
 	if obs.Page != nil {
-		p.mu.Lock()
-		p.page = obs.Page
-		p.mu.Unlock()
 		for _, child := range obs.Page.Observations {
 			p.ingestObservation(child)
 		}
@@ -818,7 +811,6 @@ func (p *processRecord) reapedChan() <-chan struct{} {
 func (p *processRecord) finish(err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.waitErr = err
 	if p.cloudSubmission != nil {
 		p.result = p.cloudSubmission
 		p.cloudSubmission = nil
@@ -2134,7 +2126,7 @@ func (a *NativeAdapter) Events(ctx context.Context, req EventsRequest) ([]Event,
 		}
 		return nil, nil
 	}
-	if a.config.PollStatus {
+	if a.config.PollStatus && a.config.StatusArgs != nil {
 		// Polling only reconstructs observation order; it does not advertise a
 		// durable stream or cross-restart history.
 		snap, err := a.snapshotByCommand(ctx, req.Ref, req.Poll)

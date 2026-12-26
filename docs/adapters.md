@@ -1032,6 +1032,7 @@ agy --remote-agent --model SLUG [--project NAME_OR_ID] --log-file TMP -i PROMPT
 | --- | --- |
 | `antigravity_cloud_auth_required` | Not signed in: run `agy login` on this host. |
 | `antigravity_cloud_onboarding_required` | Complete `agy`'s interactive first-run onboarding on this host. |
+| `antigravity_cloud_quota_exhausted` | Remote agent daily environment allowance is exhausted (`resource_exhausted`); wait for the quota reset before retrying with a new request key. |
 | `antigravity_cloud_pty_timeout` | No microVM was reported within 90 seconds. |
 | `cloud_receipt_missing` | `agy` exited without reporting a microVM. |
 

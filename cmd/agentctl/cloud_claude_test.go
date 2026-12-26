@@ -217,7 +217,7 @@ func (f claudeCloudFixture) plan(t *testing.T) claudePlan {
 func TestClaudeCloudDelegatePlanShowsHandoffContract(t *testing.T) {
 	f := newClaudeCloudFixture(t, false)
 	plan := f.plan(t)
-	tag := claudeCloudRunTag("test", "test-work-1")
+	tag := cloudRunTag("claude-cloud", "test", "test-work-1")
 	want := []string{filepath.Join(f.root, "claude-cloud"), "--settings", `{"remote":{"defaultEnvironmentId":"` + claudeEnvWidgets + `"}}`, "--model", "claude-opus-5-5", "--cloud"}
 	if !reflect.DeepEqual(plan.Result.Native.Argv, want) || plan.Result.Native.PromptDelivery != "argv" {
 		t.Fatalf("argv = %v %s", plan.Result.Native.Argv, plan.Result.Native.PromptDelivery)
@@ -291,7 +291,7 @@ func TestClaudeCloudDelegateLaunchAndContinue(t *testing.T) {
 	if code != 0 || !strings.Contains(out, `"session_id":"`+claudeSession+`"`) || !strings.Contains(out, `"collection":"async_cloud_session"`) || strings.Contains(out, "PRIVATE PROMPT") {
 		t.Fatalf("delegate %d %s", code, out)
 	}
-	tag := claudeCloudRunTag("test", "test-work-1")
+	tag := cloudRunTag("claude-cloud", "test", "test-work-1")
 	prompt, _ := os.ReadFile(filepath.Join(f.root, "prompt-adapter"))
 	if string(prompt) != "PRIVATE PROMPT"+claudeCloudHandoffFooter(tag) {
 		t.Fatalf("prompt = %q", prompt)
@@ -504,7 +504,7 @@ func TestClaudeCloudWatchRemote(t *testing.T) {
 		t.Fatalf("delegate %d %s", code, out)
 	}
 	id := resultID(t, out)
-	tag := claudeCloudRunTag("test", "test-work-1")
+	tag := cloudRunTag("claude-cloud", "test", "test-work-1")
 	before := f.checkoutState(t)
 
 	// Another session's push carries another run tag; the earlier branch is
@@ -632,7 +632,7 @@ func TestClaudeCloudWatchRemoteBlockedAndInferred(t *testing.T) {
 		t.Fatalf("inferred: %d %+v", code, doc.Result)
 	}
 	// A second new branch makes inference ambiguous; the trailer decides.
-	tag := claudeCloudRunTag("test", "test-work-1")
+	tag := cloudRunTag("claude-cloud", "test", "test-work-1")
 	f.push(t, "claude/tagged", "stuck", "Agentctl-Run: "+tag+"\nAgentctl-Status: blocked")
 	code, doc = f.watch(t, id, "--first-push-timeout", "5s")
 	if code != 0 || doc.Result.WatchState != "blocked" || doc.Result.Branch != "claude/tagged" || doc.Result.Correlation != "agentctl_run_trailer" {
@@ -663,7 +663,7 @@ func TestParseAgentctlTrailers(t *testing.T) {
 	if commit.Subject != "Fix it" || commit.Run != "abcd1234" || commit.Status != "done" {
 		t.Fatalf("trailers = %+v", commit)
 	}
-	if got := claudeCloudRunTag("p", " key "); got != claudeCloudRunTag("p", "key") || got == claudeCloudRunTag("q", "key") {
+	if got := cloudRunTag("claude-cloud", "p", " key "); got != cloudRunTag("claude-cloud", "p", "key") || got == cloudRunTag("claude-cloud", "q", "key") {
 		t.Fatalf("run tag %q", got)
 	}
 }

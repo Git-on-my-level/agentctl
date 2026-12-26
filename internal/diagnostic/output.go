@@ -65,7 +65,13 @@ func OpenOutputs(dir string, lock bool) (*Outputs, error) {
 			o.Close()
 			return nil, errors.New("unsafe diagnostic lock")
 		}
-		if err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		for {
+			err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+			if !errors.Is(err, unix.EINTR) {
+				break
+			}
+		}
+		if err != nil {
 			o.Close()
 			return nil, fmt.Errorf("diagnostic cache busy: %w", err)
 		}

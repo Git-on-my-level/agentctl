@@ -12,14 +12,9 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/supervisor"
 )
 
-// Policy reloads each maintenance pass; the kill switch needs no restart. No read-only command invokes this hook.
-func (a *app) maintainJournal(ctx context.Context, c common, path string) error {
-	_, err := a.maintainJournalCursor(ctx, c, path, nil)
-	return err
-}
-
 // maintainJournalCursor reports more=true when a pass stopped at its commit
 // budget with frozen candidates left, so the supervisor resumes sooner.
+// Policy reloads each maintenance pass; the kill switch needs no restart. No read-only command invokes this hook.
 func (a *app) maintainJournalCursor(ctx context.Context, c common, path string, cursor *store.MaintenanceCursor) (more bool, err error) {
 	defer func() {
 		if err != nil && a.stderr != nil {

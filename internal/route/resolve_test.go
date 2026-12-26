@@ -495,3 +495,176 @@ func TestApplyCapacityOverridesAndResolveHonorHarnessAliasesWithPrecedence(t *te
 		t.Fatalf("Resolve exclude cursor-agent = %+v err=%v", res, err)
 	}
 }
+
+func TestScorePoolSetAliasPinPreservesMatchingPool(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	exp := now.Add(2 * time.Hour)
+	p := testRoutingProfile(false)
+	p.RoutingPolicy.Accounts["cursor-1"] = config.AccountPolicy{RoutingMode: capacity.RoutingModeExplicitOnly}
+	p.Capacity.Pools["pool-canonical"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "cursor", Model: "cursor-grok-4.6-high", Account: "cursor-1"},
+		},
+	}
+	p.Capacity.Pools["pool-alias"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "cursor-agent", Model: "cursor-grok-4.6-high", Account: "cursor-1"},
+		},
+	}
+	p.RoutingPolicy.WorkTypes["shared_work"] = config.WorkTypePolicy{
+		Pools:      []string{"pool-canonical", "pool-alias"},
+		TaskLength: "long",
+	}
+	p.RoutingPolicy.WorkTypes["canonical_only_work"] = config.WorkTypePolicy{
+		Pools:      []string{"pool-canonical"},
+		TaskLength: "long",
+	}
+
+	pin := []RouteOverride{{ID: "ov-pin-alias", Action: OverrideActionPin, Target: "cursor-agent", ExpiresAt: &exp}}
+	// Both pools listed: pool-alias matched the alias pin, so it must win over pool-canonical.
+	res, err := Resolve(ResolveRequest{Work: "shared_work", State: "local_dirty", Mode: ResolveModeCLI}, p, nil, pin, nil, now)
+	if err != nil || res.Pool != "pool-alias" || res.Account != "cursor-1" {
+		t.Fatalf("shared_work pin cursor-agent = %+v err=%v, want pool-alias/cursor-1", res, err)
+	}
+
+	// Out-of-pool alias pin via appendOverriddenEntries must also replace pool-canonical with pool-alias.
+	res, err = Resolve(ResolveRequest{Work: "canonical_only_work", State: "local_dirty", Mode: ResolveModeCLI}, p, nil, pin, nil, now)
+	if err != nil || res.Pool != "pool-alias" || res.Account != "cursor-1" {
+		t.Fatalf("canonical_only_work out-of-pool pin cursor-agent = %+v err=%v, want pool-alias/cursor-1", res, err)
+	}
+}
+
+func TestResolveT3FallbackDoesNotRestoreExcludedAliasInstance(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	exp := now.Add(2 * time.Hour)
+	p := testRoutingProfile(false)
+	p.Capacity.Pools["cursor_only"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "cursor-agent", Model: "cursor-grok-4.6-high", Account: "cursor-1"},
+		},
+	}
+	p.RoutingPolicy.WorkTypes["cursor_work"] = config.WorkTypePolicy{
+		Pools:      []string{"cursor_only"},
+		TaskLength: "long",
+	}
+	excl := []RouteOverride{{ID: "ov-excl-alias", Action: OverrideActionExclude, Target: "cursor-agent", ExpiresAt: &exp}}
+
+	// Single excluded instance: T3 fallback must fail closed rather than resurrecting cursor.
+	if res, err := Resolve(ResolveRequest{Work: "cursor_work", State: "code_only", Mode: ResolveModeT3, Instances: []string{"cursor"}}, p, nil, excl, nil, now); err == nil {
+		t.Fatalf("excluded cursor instance was resurrected by T3 synthesis: %+v", res)
+	}
+
+	// Mixed excluded + unconfigured instances: skip excluded cursor, synthesize unconfigured codex.
+	res, err := Resolve(ResolveRequest{Work: "cursor_work", State: "code_only", Mode: ResolveModeT3, Instances: []string{"cursor", "codex"}}, p, nil, excl, nil, now)
+	if err != nil || res.Account != "codex" || res.T3ProviderInstanceID != "codex" {
+		t.Fatalf("mixed T3 synthesis = %+v err=%v, want codex", res, err)
+	}
+
+	// Alias exclusion defined only in another pool (outside the work type's pools)
+	// must still prevent T3 synthesis from resurrecting cursor.
+	p.RoutingPolicy.WorkTypes["codex_only_work"] = config.WorkTypePolicy{
+		Pools:      []string{"fast_cli"},
+		TaskLength: "long",
+	}
+	if res, err := Resolve(ResolveRequest{Work: "codex_only_work", State: "code_only", Mode: ResolveModeT3, Instances: []string{"cursor"}}, p, nil, excl, nil, now); err == nil {
+		t.Fatalf("cross-pool excluded cursor instance was resurrected by T3 synthesis: %+v", res)
+	}
+	agyExcl := []RouteOverride{{ID: "ov-excl-agy", Action: OverrideActionExclude, Target: "antigravity-cloud", ExpiresAt: &exp}}
+	if res, err := Resolve(ResolveRequest{Work: "codex_only_work", State: "code_only", Mode: ResolveModeT3, Instances: []string{"antigravity"}}, p, nil, agyExcl, nil, now); err == nil {
+		t.Fatalf("excluded antigravity-cloud alias was resurrected by T3 synthesis: %+v", res)
+	}
+}
+
+func TestQualityStrictPoolOrderPreservedAfterPreferDedupReplacement(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	exp := now.Add(2 * time.Hour)
+	p := testRoutingProfile(false)
+	p.Capacity.Pools["pool_a"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "codex", Model: "gpt-5.4", Effort: "high", Account: "shared-acct"},
+			{Harness: "codex", Model: "gpt-5.4", Effort: "medium", Account: "acct-a"},
+		},
+	}
+	p.Capacity.Pools["pool_b"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "codex", Model: "gpt-5.4", Effort: "high", Account: "shared-acct"},
+			{Harness: "codex", Model: "gpt-5.4", Effort: "medium", Account: "acct-b"},
+		},
+	}
+	p.RoutingPolicy.WorkTypes["strict_work"] = config.WorkTypePolicy{
+		Pools:         []string{"pool_a", "pool_b"},
+		TaskLength:    "long",
+		QualityStrict: true,
+	}
+	// shared-acct is over ceiling (ineligible), while both acct-a (pool_a) and acct-b (pool_b) are eligible.
+	// Preferring pool_b's alias replaces shared-acct in-place with poolOrder=1, which must NOT invert pool_a ahead of pool_b.
+	in24h := now.Add(24 * time.Hour)
+	facts := &capacity.Facts{
+		SchemaVersion: 1,
+		GeneratedAt:   now,
+		Accounts: []capacity.Account{
+			{ID: "shared-acct", Windows: []capacity.Window{{Name: "5h", UsedRatio: 0.99, ResetsAt: &in24h}}},
+			{ID: "acct-a", Windows: []capacity.Window{{Name: "5h", UsedRatio: 0.50, ResetsAt: &in24h}}},
+			{ID: "acct-b", Windows: []capacity.Window{{Name: "5h", UsedRatio: 0.10, ResetsAt: &in24h}}},
+		},
+	}
+	p.Capacity.Pools["pool_a"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "cursor", Model: "m1", Effort: "high", Account: "shared-acct"},
+			{Harness: "codex", Model: "gpt-5.4", Effort: "medium", Account: "acct-a"},
+		},
+	}
+	p.Capacity.Pools["pool_b"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "cursor-agent", Model: "m1", Effort: "high", Account: "shared-acct"},
+			{Harness: "codex", Model: "gpt-5.4", Effort: "medium", Account: "acct-b"},
+		},
+	}
+	aliasPrefer := []RouteOverride{{ID: "ov-prefer-alias", Action: OverrideActionPrefer, Target: "cursor-agent", ExpiresAt: &exp}}
+	res, err := Resolve(ResolveRequest{Work: "strict_work", State: "code_only", Mode: ResolveModeCLI}, p, facts, aliasPrefer, nil, now)
+	if err != nil {
+		t.Fatalf("Resolve with alias prefer failed: %v", err)
+	}
+	if res.Pool != "pool_a" || res.Account != "acct-a" {
+		t.Fatalf("strict pool priority inverted: got pool=%q account=%q, want pool_a / acct-a", res.Pool, res.Account)
+	}
+}
+
+func TestKnownHostExactPrecedenceOverCaseFoldedThisHost(t *testing.T) {
+	p := testRoutingProfile(false)
+	p.Route = &config.Route{
+		ThisHost: "Studio",
+		Hosts: map[string]string{
+			"studio": "worker-studio",
+			"BoxA":   "host-a",
+			"boxa":   "host-b",
+		},
+	}
+	p.RoutingPolicy.HostCapabilities = map[string][]string{
+		"Studio":        {"macos"},
+		"worker-studio": {"linux"},
+	}
+
+	for i := 0; i < 100; i++ {
+		// Exact route.hosts alias "studio" must beat case-folded ThisHost "Studio".
+		host, ok, err := knownHost("studio", p)
+		if err != nil || !ok || host != "worker-studio" {
+			t.Fatalf("iter %d knownHost(studio) = (%q, %v, %v), want (worker-studio, true, nil)", i, host, ok, err)
+		}
+		// Exact ThisHost "Studio" still returns "Studio".
+		host, ok, err = knownHost("Studio", p)
+		if err != nil || !ok || host != "Studio" {
+			t.Fatalf("iter %d knownHost(Studio) = (%q, %v, %v), want (Studio, true, nil)", i, host, ok, err)
+		}
+		// Case-folded "STUDIO" still resolves to ThisHost when no exact match exists.
+		host, ok, err = knownHost("STUDIO", p)
+		if err != nil || !ok || host != "Studio" {
+			t.Fatalf("iter %d knownHost(STUDIO) = (%q, %v, %v), want (Studio, true, nil)", i, host, ok, err)
+		}
+		// Ambiguous case-folded route.hosts lookup fails deterministically with sorted IDs.
+		_, _, err = knownHost("Boxa", p)
+		if err == nil || !strings.Contains(err.Error(), "ambiguous route.hosts") || !strings.Contains(err.Error(), "host-a, host-b") {
+			t.Fatalf("iter %d knownHost(Boxa) err = %v, want deterministic ambiguity error", i, err)
+		}
+	}
+}

@@ -158,8 +158,10 @@ orchestrator. Like Claude Cloud it returns a submission receipt
 `--content` and `branch` are unavailable. On
 `antigravity_cloud_auth_required` or `antigravity_cloud_onboarding_required`,
 ask the account owner to run `agy login` or finish onboarding; never answer
-those screens. After a launch timeout, check for a running remote agent before
-using a new request key.
+those screens. On `antigravity_cloud_quota_exhausted`, the daily remote-agent
+allowance is spent and no environment started; wait for the reset before
+retrying with a new request key. After a launch timeout, check for a running
+remote agent before using a new request key.
 
 If the launch worktree is gone, point `--cwd` at another checkout with the
 same GitHub `origin`. The watch checks it before polling. On `claude-cloud`,

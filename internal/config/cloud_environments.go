@@ -33,7 +33,13 @@ func validateCloudEnvironments(where, harness string, environments map[string]st
 		return fmt.Errorf("%s: environments allows at most %d entries", where, maxCloudEnvironments)
 	}
 	seen := make(map[string]string, len(environments))
-	for key, id := range environments {
+	keys := make([]string, 0, len(environments))
+	for key := range environments {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		id := environments[key]
 		if !launchrecipe.ValidCloudRepo(key) {
 			return fmt.Errorf("%s: environments key %q must be owner/repo, a repository name, or default", where, key)
 		}
@@ -69,27 +75,49 @@ type CloudEnvironmentMatch struct {
 // is unknown, in which case only default and fallback apply. A zero match
 // with a nil error means nothing is configured for repo.
 func ResolveCloudEnvironment(environments map[string]string, fallback, repo string) (CloudEnvironmentMatch, error) {
-	repo = strings.ToLower(strings.TrimSpace(repo))
+	rawRepo := strings.TrimSpace(repo)
+	repo = strings.ToLower(rawRepo)
 	if repo != "" {
 		owner, name, qualified := strings.Cut(repo, "/")
 		if !qualified {
 			name, owner = owner, ""
 		}
-		var short, full []string
+		if qualified {
+			if id, ok := environments[rawRepo]; ok {
+				return CloudEnvironmentMatch{EnvironmentID: id, Key: rawRepo}, nil
+			}
+		}
+		var exact, short, full []string
 		for key := range environments {
 			folded := strings.ToLower(key)
 			keyOwner, keyName, keyQualified := strings.Cut(folded, "/")
 			switch {
 			case keyQualified && qualified && keyOwner == owner && keyName == name:
-				return CloudEnvironmentMatch{EnvironmentID: environments[key], Key: key}, nil
+				exact = append(exact, key)
 			case keyQualified && !qualified && keyName == name:
 				full = append(full, key)
 			case !keyQualified && folded == name && folded != CloudEnvironmentDefaultKey:
 				short = append(short, key)
 			}
 		}
+		if len(exact) > 1 {
+			sort.Strings(exact)
+			return CloudEnvironmentMatch{}, fmt.Errorf("%w: %s", ErrAmbiguousCloudEnvironment, strings.Join(exact, ", "))
+		}
+		if len(exact) == 1 {
+			return CloudEnvironmentMatch{EnvironmentID: environments[exact[0]], Key: exact[0]}, nil
+		}
 		if len(short) == 1 {
 			return CloudEnvironmentMatch{EnvironmentID: environments[short[0]], Key: short[0]}, nil
+		}
+		if len(short) > 1 {
+			if !qualified {
+				if id, ok := environments[rawRepo]; ok {
+					return CloudEnvironmentMatch{EnvironmentID: id, Key: rawRepo}, nil
+				}
+			}
+			sort.Strings(short)
+			return CloudEnvironmentMatch{}, fmt.Errorf("%w: %s", ErrAmbiguousCloudEnvironment, strings.Join(short, ", "))
 		}
 		if len(full) > 1 {
 			sort.Strings(full)
@@ -99,10 +127,21 @@ func ResolveCloudEnvironment(environments map[string]string, fallback, repo stri
 			return CloudEnvironmentMatch{EnvironmentID: environments[full[0]], Key: full[0]}, nil
 		}
 	}
-	for key, id := range environments {
+	if id, ok := environments[CloudEnvironmentDefaultKey]; ok {
+		return CloudEnvironmentMatch{EnvironmentID: id, Key: CloudEnvironmentDefaultKey}, nil
+	}
+	var defaults []string
+	for key := range environments {
 		if strings.EqualFold(key, CloudEnvironmentDefaultKey) {
-			return CloudEnvironmentMatch{EnvironmentID: id, Key: key}, nil
+			defaults = append(defaults, key)
 		}
+	}
+	if len(defaults) == 1 {
+		return CloudEnvironmentMatch{EnvironmentID: environments[defaults[0]], Key: defaults[0]}, nil
+	}
+	if len(defaults) > 1 {
+		sort.Strings(defaults)
+		return CloudEnvironmentMatch{}, fmt.Errorf("%w: %s", ErrAmbiguousCloudEnvironment, strings.Join(defaults, ", "))
 	}
 	if fallback != "" {
 		return CloudEnvironmentMatch{EnvironmentID: fallback, Key: CloudEnvironmentFallbackKey}, nil

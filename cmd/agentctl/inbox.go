@@ -278,10 +278,6 @@ func executionFilterMatches(execution model.Execution, adapterName string, label
 	return true
 }
 
-func projectInbox(execution model.Execution, now time.Time, staleAfter time.Duration, acks store.AcknowledgementIndex, mode output.Mode) (inboxExecution, bool) {
-	return projectInboxAt(execution, time.Time{}, now, staleAfter, acks, mode)
-}
-
 func inboxObservationAge(execution model.Execution, contact, now time.Time) time.Duration {
 	at := execution.Observation.ObservedAt
 	if contact.After(at) {

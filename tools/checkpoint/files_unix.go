@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -15,9 +16,21 @@ func privateDir(path string, write bool) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !private(d, 0700) || (write && unix.Flock(int(d.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil) {
+	if !private(d, 0700) {
 		d.Close()
 		return nil, unsafeFile
+	}
+	if write {
+		for {
+			err = unix.Flock(int(d.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+			if !errors.Is(err, unix.EINTR) {
+				break
+			}
+		}
+		if err != nil {
+			d.Close()
+			return nil, unsafeFile
+		}
 	}
 	return d, nil
 }

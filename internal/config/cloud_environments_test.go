@@ -46,6 +46,38 @@ func TestResolveCloudEnvironment(t *testing.T) {
 	}
 }
 
+func TestResolveCloudEnvironmentCaseVariantDeterminism(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		envs := map[string]string{"Acme/Repo": envSaas, "acme/repo": envOSS}
+		got, err := ResolveCloudEnvironment(envs, "", "Acme/Repo")
+		if err != nil || got.EnvironmentID != envSaas || got.Key != "Acme/Repo" {
+			t.Fatalf("iter %d exact qualified: %+v %v", i, got, err)
+		}
+		if _, err := ResolveCloudEnvironment(envs, "", "ACME/REPO"); !errors.Is(err, ErrAmbiguousCloudEnvironment) {
+			t.Fatalf("iter %d ambiguous qualified: %v", i, err)
+		}
+
+		bare := map[string]string{"Tool": envSaas, "tool": envOSS, "default": envDefault}
+		got, err = ResolveCloudEnvironment(bare, "", "tool")
+		if err != nil || got.EnvironmentID != envOSS || got.Key != "tool" {
+			t.Fatalf("iter %d exact bare: %+v %v", i, got, err)
+		}
+		if _, err := ResolveCloudEnvironment(bare, "", "someone/tool"); !errors.Is(err, ErrAmbiguousCloudEnvironment) {
+			t.Fatalf("iter %d ambiguous bare via qualified repo: %v", i, err)
+		}
+
+		defs := map[string]string{"Default": envSaas, "DEFAULT": envOSS}
+		if _, err := ResolveCloudEnvironment(defs, "", "other/repo"); !errors.Is(err, ErrAmbiguousCloudEnvironment) {
+			t.Fatalf("iter %d ambiguous default: %v", i, err)
+		}
+		defsExact := map[string]string{"default": envDefault, "DEFAULT": envOSS}
+		got, err = ResolveCloudEnvironment(defsExact, "", "other/repo")
+		if err != nil || got.EnvironmentID != envDefault || got.Key != "default" {
+			t.Fatalf("iter %d exact default: %+v %v", i, got, err)
+		}
+	}
+}
+
 func TestCloudEnvironmentsValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

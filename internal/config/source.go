@@ -986,9 +986,15 @@ func acquireSourceLock(configPath string) (*sourceLock, error) {
 		_ = file.Close()
 		return nil, fmt.Errorf("secure config source lock: %w", err)
 	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	for {
+		err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
 		_ = file.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) {
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
 			return nil, fmt.Errorf("%w: another config source operation is active", ErrConflict)
 		}
 		return nil, fmt.Errorf("lock config source: %w", err)

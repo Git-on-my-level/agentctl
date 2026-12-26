@@ -43,6 +43,7 @@ const (
 const (
 	AntigravityCloudAuthRequired       = "antigravity_cloud_auth_required"
 	AntigravityCloudOnboardingRequired = "antigravity_cloud_onboarding_required"
+	AntigravityCloudQuotaExhausted     = "antigravity_cloud_quota_exhausted"
 )
 
 // Fixed failure messages. Terminal and log text is never copied into them: it
@@ -50,6 +51,7 @@ const (
 const (
 	AntigravityCloudAuthMessage       = "antigravity-cloud needs a signed-in agy on this host: run `agy login`, then retry with a new request key"
 	AntigravityCloudOnboardingMessage = "antigravity-cloud: agy is showing its first-run onboarding; complete the one-time interactive `agy` onboarding on this host, then retry with a new request key. agentctl never accepts Terms of Service or Data Use prompts"
+	AntigravityCloudQuotaMessage      = "antigravity-cloud: remote agent daily environment allowance exhausted (resource_exhausted); wait for the quota reset before retrying with a new request key"
 )
 
 // Package variables so tests can shorten them.
@@ -183,11 +185,13 @@ func (antigravityCloudParser) Parse([]byte, bool) parsedObservation { return par
 type antigravityCloudLog struct {
 	path    string
 	prompt  string
+	echo    string
 	offset  int64
 	buf     []byte
 	partial []byte
 
 	projectName, projectID, conversationID, vmID string
+	quotaExhausted                               bool
 }
 
 func (l *antigravityCloudLog) poll() {
@@ -202,6 +206,9 @@ func (l *antigravityCloudLog) poll() {
 	for {
 		n, _ := file.ReadAt(l.buf, l.offset)
 		if n == 0 {
+			if !l.quotaExhausted && len(l.partial) > 0 && antigravityCloudQuotaHit(squashScreen(string(l.partial)), l.promptEcho()) {
+				l.quotaExhausted = true
+			}
 			return
 		}
 		l.offset += int64(n)
@@ -218,6 +225,13 @@ func (l *antigravityCloudLog) poll() {
 	}
 }
 
+func (l *antigravityCloudLog) promptEcho() string {
+	if l.echo == "" && l.prompt != "" {
+		l.echo = squashScreen(l.prompt)
+	}
+	return l.echo
+}
+
 // match records the first occurrence of each receipt line. An ID already
 // present in the prompt is ignored: agy may log the prompt itself.
 func (l *antigravityCloudLog) match(line string) {
@@ -230,6 +244,9 @@ func (l *antigravityCloudLog) match(line string) {
 	}
 	if m := antigravityCloudVMLine.FindStringSubmatch(line); m != nil && l.vmID == "" && fresh(m[1]) {
 		l.vmID = m[1]
+	}
+	if !l.quotaExhausted && antigravityCloudQuotaHit(squashScreen(line), l.promptEcho()) {
+		l.quotaExhausted = true
 	}
 }
 
@@ -268,6 +285,24 @@ var antigravityCloudBlockers = []struct {
 
 var antigravityCloudTrustPhrases = []string{"Do you trust the contents of this project?", "Yes, I trust this folder"}
 
+// antigravityCloudQuotaPhrases identify fatal daily remote-agent allowance or
+// gRPC resource_exhausted errors that can appear after cloud project and
+// conversation creation, before any microVM starts.
+var antigravityCloudQuotaPhrases = []string{
+	"failed: resource_exhausted",
+	"allowance of remote agent environment time",
+}
+
+func antigravityCloudQuotaHit(squashed, echo string) bool {
+	for _, phrase := range antigravityCloudQuotaPhrases {
+		want := squashScreen(phrase)
+		if strings.Contains(squashed, want) && !strings.Contains(echo, want) {
+			return true
+		}
+	}
+	return false
+}
+
 // antigravityCloudTrustScreen reports whether both the folder-trust question
 // and its default option appear on screen without matching text echoed from
 // the user's prompt.
@@ -290,7 +325,7 @@ func driveAntigravityCloudTerminal(ctx context.Context, terminal io.ReadWriter, 
 	prompt, _ := argvFlagValue(argv, "-i")
 	logPath, _ := argvFlagValue(argv, "--log-file")
 	echo := squashScreen(prompt)
-	log := &antigravityCloudLog{path: logPath, prompt: prompt}
+	log := &antigravityCloudLog{path: logPath, prompt: prompt, echo: echo}
 	data := map[string]any{"terminal_source_state": "cloud_session", "collection": ClaudeCloudCollection}
 
 	chunks := make(chan []byte, 16)
@@ -356,10 +391,19 @@ func driveAntigravityCloudTerminal(ctx context.Context, terminal io.ReadWriter, 
 				window = append(window[:0], window[len(window)-claudeCloudTerminalWindow:]...)
 			}
 			observe()
+			screen := ""
+			if !log.launched() {
+				if log.quotaExhausted {
+					return fail(StateFailed, AntigravityCloudQuotaExhausted, AntigravityCloudQuotaMessage)
+				}
+				screen = squashScreen(string(window))
+				if antigravityCloudQuotaHit(screen, echo) {
+					return fail(StateFailed, AntigravityCloudQuotaExhausted, AntigravityCloudQuotaMessage)
+				}
+			}
 			// Once the log shows cloud progress agy is past every startup
 			// screen, and the terminal mostly echoes the task.
 			if !log.started() {
-				screen := squashScreen(string(window))
 				for _, blocker := range antigravityCloudBlockers {
 					for _, phrase := range blocker.phrases {
 						if squashed := squashScreen(phrase); strings.Contains(screen, squashed) && !strings.Contains(echo, squashed) {
@@ -380,6 +424,9 @@ func driveAntigravityCloudTerminal(ctx context.Context, terminal io.ReadWriter, 
 			}
 		case <-poll.C:
 			observe()
+			if !log.launched() && log.quotaExhausted {
+				return fail(StateFailed, AntigravityCloudQuotaExhausted, AntigravityCloudQuotaMessage)
+			}
 		case <-trustKey:
 			trustKey = nil
 			// "Yes, I trust this folder" is already highlighted.
@@ -393,11 +440,17 @@ func driveAntigravityCloudTerminal(ctx context.Context, terminal io.ReadWriter, 
 			if log.poll(); log.launched() {
 				return receipt()
 			}
+			if log.quotaExhausted {
+				return fail(StateFailed, AntigravityCloudQuotaExhausted, AntigravityCloudQuotaMessage)
+			}
 			return fail(StateFailed, "antigravity_cloud_pty_timeout", fmt.Sprintf("antigravity-cloud: agy launched no remote agent within %s; its log is kept in the temporary directory. Check for a running remote agent before retrying", AntigravityCloudStartupTimeout))
 		case <-ctx.Done():
 			// A launched microVM keeps running, so its receipt must survive.
 			if log.poll(); log.launched() {
 				return receipt()
+			}
+			if log.quotaExhausted {
+				return fail(StateFailed, AntigravityCloudQuotaExhausted, AntigravityCloudQuotaMessage)
 			}
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return fail(StateFailed, "antigravity_cloud_pty_timeout", "antigravity-cloud: agy launched no remote agent before the launch deadline; check for a running remote agent before retrying")

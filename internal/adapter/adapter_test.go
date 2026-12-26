@@ -779,6 +779,25 @@ func TestBoundedPollFallbackUsesObservationOrdering(t *testing.T) {
 	}
 }
 
+func TestEventsPollStatusWithoutStatusArgsFailsClosedWithoutPanic(t *testing.T) {
+	ref := SourceRef{Adapter: "omp", Kind: "omp_session", OpaqueID: "unknown-session"}
+	for _, tc := range []struct {
+		name    string
+		adapter Adapter
+	}{
+		{"NewOMP", NewOMP()},
+		{"PollStatus without StatusArgs", newNativeAdapter(nativeConfig{Manifest: ompManifest(), Binary: "omp", Parser: ompParser{}, PollStatus: true, LaunchKind: "omp_session"})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.adapter.Events(context.Background(), EventsRequest{Ref: ref})
+			var adapterErr *AdapterError
+			if !errors.As(err, &adapterErr) || adapterErr.Code != ErrCapabilityUnavailable {
+				t.Fatalf("Events() err = %#v, want %s", err, ErrCapabilityUnavailable)
+			}
+		})
+	}
+}
+
 func TestMulticaArgvBindsAllAuthoritySelectors(t *testing.T) {
 	config := MulticaConfig{Binary: "/tmp/multica", Profile: "profile-fixture", Workspace: "workspace-fixture", Issue: "issue-fixture", Run: "run-fixture"}
 	argv := MulticaArgv(config, "issue get", config.Issue, "--output", "json")

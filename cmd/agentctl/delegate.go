@@ -157,11 +157,6 @@ func delegateError(code output.Code, diagnostic, message string) *output.Error {
 	return output.NewError(code, message, false).WithDetail("diagnostic_code", diagnostic)
 }
 
-func readDelegateRequest(path string) (delegation.Request, *output.Error) {
-	r, _, problem := readDelegateRequestBody(delegateOptions{requestFile: path}, nil)
-	return r, problem
-}
-
 func readDelegateRequestBody(opts delegateOptions, repairArgv []string) (delegation.Request, []byte, *output.Error) {
 	body := []byte(opts.requestJSON)
 	if opts.requestFile != "" {

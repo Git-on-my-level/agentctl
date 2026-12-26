@@ -48,7 +48,7 @@ func NewClaudeCode() Adapter {
 // NewClaude is kept as a concise alias for callers that use the provider name.
 func NewClaude() Adapter { return NewClaudeCode() }
 func NewOMP() Adapter {
-	return newNativeAdapter(nativeConfig{Manifest: ompManifest(), Binary: "omp", Parser: ompParser{}, PollStatus: true, LaunchKind: "omp_session"})
+	return newNativeAdapter(nativeConfig{Manifest: ompManifest(), Binary: "omp", Parser: ompParser{}, LaunchKind: "omp_session"})
 }
 func NewOpenCode() Adapter {
 	return newNativeAdapter(nativeConfig{Manifest: opencodeManifest(), Binary: "opencode", Parser: opencodeJSONParser{}, LaunchKind: "opencode_session"})

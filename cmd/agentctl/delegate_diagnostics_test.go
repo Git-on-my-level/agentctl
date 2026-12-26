@@ -105,6 +105,11 @@ func TestDelegateValidMulticaSelectionStillFailsExplicitCapabilityGate(t *testin
 	assertDelegateNoExecutionSideEffects(t, f)
 }
 
+func readDelegateRequest(path string) (delegation.Request, *output.Error) {
+	r, _, problem := readDelegateRequestBody(delegateOptions{requestFile: path}, nil)
+	return r, problem
+}
+
 func TestReadDelegateRequestFileErrorsDoNotExposeContents(t *testing.T) {
 	f := newDelegateFixture(t, delegateSuccessScript)
 	if err := os.WriteFile(f.request, []byte(strings.Repeat("secret", delegation.MaxRequestBytes)), 0600); err != nil {

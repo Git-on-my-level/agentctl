@@ -552,7 +552,6 @@ func (multicaPageParser) Parse(line []byte, stderr bool) parsedObservation {
 	case []any:
 		items = value
 	case map[string]any:
-		page.NextCursor = boundedString(firstString(value, "next_cursor", "nextCursor", "cursor"), 256)
 		for _, key := range []string{"events", "items", "data"} {
 			if candidate, ok := value[key].([]any); ok {
 				items = candidate
@@ -565,7 +564,6 @@ func (multicaPageParser) Parse(line []byte, stderr bool) parsedObservation {
 	default:
 		return parsedObservation{Page: page}
 	}
-	page.Scanned = len(items)
 	for _, item := range items {
 		object, ok := item.(map[string]any)
 		if !ok {
