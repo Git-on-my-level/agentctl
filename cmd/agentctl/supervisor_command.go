@@ -620,6 +620,8 @@ func (t callbackTransport) Deliver(ctx context.Context, record agentruntime.Outb
 	}
 }
 
+const maxCredentialFileBytes = 64 << 10
+
 func resolveCredential(ref string) ([]byte, error) {
 	ref = strings.TrimSpace(ref)
 	if strings.HasPrefix(ref, "env:") {
@@ -635,12 +637,27 @@ func resolveCredential(ref string) ([]byte, error) {
 			return nil, errors.New("credential file must be absolute")
 		}
 		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
 			return nil, errors.New("credential file must be a regular owner-only file")
 		}
-		value, err := os.ReadFile(path)
+		if info.Size() > maxCredentialFileBytes {
+			return nil, errors.New("credential file exceeds size limit")
+		}
+		f, err := os.Open(path)
 		if err != nil {
 			return nil, err
+		}
+		defer f.Close()
+		opened, err := f.Stat()
+		if err != nil || !os.SameFile(info, opened) || !opened.Mode().IsRegular() || opened.Mode().Perm()&0o077 != 0 {
+			return nil, errors.New("credential file must be a regular owner-only file")
+		}
+		value, err := io.ReadAll(io.LimitReader(f, maxCredentialFileBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(value) > maxCredentialFileBytes {
+			return nil, errors.New("credential file exceeds size limit")
 		}
 		value = bytes.TrimSpace(value)
 		if len(value) == 0 {

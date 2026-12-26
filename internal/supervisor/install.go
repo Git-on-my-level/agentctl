@@ -190,7 +190,7 @@ func RenderSystemdUnit(plan SystemdPlan) []byte {
 	b.WriteString("[Unit]\n")
 	if plan.Description != "" {
 		b.WriteString("Description=")
-		b.WriteString(escapeSystemdValue(plan.Description))
+		b.WriteString(escapeSystemdArg(plan.Description))
 		b.WriteByte('\n')
 	}
 	b.WriteString("\n[Service]\nType=simple\n")
@@ -211,12 +211,12 @@ func RenderSystemdUnit(plan SystemdPlan) []byte {
 	}
 	if plan.StandardOutput != "" {
 		b.WriteString("StandardOutput=")
-		b.WriteString(escapeSystemdValue(plan.StandardOutput))
+		b.WriteString(escapeSystemdArg(plan.StandardOutput))
 		b.WriteByte('\n')
 	}
 	if plan.StandardError != "" {
 		b.WriteString("StandardError=")
-		b.WriteString(escapeSystemdValue(plan.StandardError))
+		b.WriteString(escapeSystemdArg(plan.StandardError))
 		b.WriteByte('\n')
 	}
 	for _, key := range slices.Sorted(maps.Keys(plan.Environment)) {
@@ -466,8 +466,4 @@ func escapeSystemdArg(value string) string {
 		return escaped
 	}
 	return `"` + escaped + `"`
-}
-
-func escapeSystemdValue(value string) string {
-	return escapeSystemdArg(value)
 }

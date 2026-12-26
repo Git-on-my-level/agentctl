@@ -6,6 +6,7 @@ import (
 	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -148,7 +149,8 @@ func (c Capacity) Validate() error {
 	if len(c.Pools) > maxCapacityPools {
 		return fmt.Errorf("capacity.pools allows at most %d pools", maxCapacityPools)
 	}
-	for name, pool := range c.Pools {
+	for _, name := range slices.Sorted(maps.Keys(c.Pools)) {
+		pool := c.Pools[name]
 		if !capacityNamePattern.MatchString(name) {
 			return fmt.Errorf("capacity pool name %q must be lowercase letters, digits, dots, dashes or underscores", name)
 		}

@@ -2,7 +2,9 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -152,7 +154,8 @@ func (p RoutingPolicy) Validate() error {
 	if len(p.Accounts) > maxRoutingAccounts {
 		return fmt.Errorf("routing_policy.accounts allows at most %d entries", maxRoutingAccounts)
 	}
-	for name, acct := range p.Accounts {
+	for _, name := range slices.Sorted(maps.Keys(p.Accounts)) {
+		acct := p.Accounts[name]
 		if !capacityNamePattern.MatchString(name) {
 			return fmt.Errorf("routing_policy.accounts[%q]: invalid account name", name)
 		}
@@ -176,7 +179,8 @@ func (p RoutingPolicy) Validate() error {
 	if len(p.WorkTypes) > maxRoutingWorkTypes {
 		return fmt.Errorf("routing_policy.work_types allows at most %d entries", maxRoutingWorkTypes)
 	}
-	for name, wt := range p.WorkTypes {
+	for _, name := range slices.Sorted(maps.Keys(p.WorkTypes)) {
+		wt := p.WorkTypes[name]
 		if !capacityNamePattern.MatchString(name) {
 			return fmt.Errorf("routing_policy.work_types[%q]: invalid work type name", name)
 		}
@@ -208,7 +212,8 @@ func (p RoutingPolicy) Validate() error {
 	if len(p.StatePools) > maxRoutingStatePools {
 		return fmt.Errorf("routing_policy.state_pools allows at most %d entries", maxRoutingStatePools)
 	}
-	for name, sp := range p.StatePools {
+	for _, name := range slices.Sorted(maps.Keys(p.StatePools)) {
+		sp := p.StatePools[name]
 		if !capacityNamePattern.MatchString(name) {
 			return fmt.Errorf("routing_policy.state_pools[%q]: invalid state name", name)
 		}
@@ -232,7 +237,8 @@ func (p RoutingPolicy) Validate() error {
 	if len(p.HostCapabilities) > maxRoutingHostCapabilities {
 		return fmt.Errorf("routing_policy.host_capabilities allows at most %d entries", maxRoutingHostCapabilities)
 	}
-	for host, caps := range p.HostCapabilities {
+	for _, host := range slices.Sorted(maps.Keys(p.HostCapabilities)) {
+		caps := p.HostCapabilities[host]
 		if strings.TrimSpace(host) == "" || len(host) > 128 || strings.IndexFunc(host, unicode.IsControl) >= 0 {
 			return fmt.Errorf("routing_policy.host_capabilities contains invalid host %q", host)
 		}

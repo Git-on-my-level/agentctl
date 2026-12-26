@@ -153,7 +153,7 @@ func Build(in Input) (Recipe, error) {
 	case "opencode":
 		recipe, err = buildOpenCode(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
 	case "zcode":
-		recipe, err = buildZCode(in.Executable, model, speed, effort, access)
+		recipe, err = buildZCode(in.Executable, model, speed, access)
 	case "devin":
 		recipe, err = buildDevin(in.Executable, model, speed, effort, access, in.UnattendedCodingPermissions)
 	case "codex-cloud", "cursor-cloud", "claude-cloud", "antigravity-cloud":

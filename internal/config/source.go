@@ -689,6 +689,10 @@ func SaveSourceState(path string, state SourceState, overwrite bool) error {
 			_ = os.Remove(tmp)
 		}
 	}()
+	if err := file.Chmod(ConfigFileMode); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("set config source state mode: %w", err)
+	}
 	if _, err := file.Write(append(data, '\n')); err != nil {
 		_ = file.Close()
 		return fmt.Errorf("write config source state: %w", err)
@@ -699,6 +703,16 @@ func SaveSourceState(path string, state SourceState, overwrite bool) error {
 	}
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("close config source state: %w", err)
+	}
+	if info, statErr := os.Lstat(path); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return ErrUnsafePath
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: source state destination is unmanaged", ErrUnmanaged)
+		}
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		return fmt.Errorf("inspect config source state: %w", statErr)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("replace config source state: %w", err)

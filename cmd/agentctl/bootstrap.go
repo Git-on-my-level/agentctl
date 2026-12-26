@@ -246,10 +246,6 @@ func renderBootstrapStatus(renderer output.Renderer, status bootstrapStatus) *ou
 	return nil
 }
 
-func parseExpectedHarnesses(home, value string) ([]string, *output.Error) {
-	return parseBootstrapHarnesses(home, "", value, nil)
-}
-
 func parseBootstrapHarnesses(home, harnessValue, expectedValue string, getenv func(string) string) ([]string, *output.Error) {
 	if strings.TrimSpace(harnessValue) != "" && strings.TrimSpace(expectedValue) != "" {
 		return nil, output.NewError(output.CodeUsage, "--harness and --expected cannot be combined", false)

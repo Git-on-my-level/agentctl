@@ -463,12 +463,16 @@ func readMetas(f *os.File, pageSize int) ([2][]byte, error) {
 // setMetaTxid rewrites both meta pages of a freshly compacted image to its
 // active meta with the source transaction ID: the page bbolt reads (txid%2)
 // carries txid and the other carries txid-1, exactly as after a commit.
-func setMetaTxid(path string, pageSize int, txid uint64) error {
+func setMetaTxid(path string, pageSize int, txid uint64) (retErr error) {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() {
+		if closeErr := f.Close(); retErr == nil {
+			retErr = closeErr
+		}
+	}()
 	metas, err := readMetas(f, pageSize)
 	if err != nil {
 		return err

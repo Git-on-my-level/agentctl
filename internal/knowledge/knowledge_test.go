@@ -520,3 +520,25 @@ func TestHeadingSectionsGlobZeroLengthAndYAMLTabRejection(t *testing.T) {
 		}
 	}
 }
+
+func TestSecureWriteFileAtomicModeAndSymlinkRejection(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "doc.txt")
+	if err := secureWriteFile(path, []byte("hello")); err != nil {
+		t.Fatalf("secureWriteFile: %v", err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %#o, want 0600", info.Mode().Perm())
+	}
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := secureWriteFile(link, []byte("evil")); err == nil {
+		t.Fatal("secureWriteFile overwrote symlink")
+	}
+}

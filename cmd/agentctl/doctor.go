@@ -86,7 +86,7 @@ func (a *app) doctorReadiness(ctx context.Context, renderer output.Renderer, c c
 	if err != nil {
 		return output.Wrap(output.CodeDependencyUnavailable, "resolve home directory", false, err)
 	}
-	expected, problem := parseExpectedHarnesses(home, "")
+	expected, problem := parseBootstrapHarnesses(home, "", "", nil)
 	if problem != nil {
 		return problem
 	}

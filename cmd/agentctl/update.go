@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -223,8 +226,8 @@ func (a *app) updateCommand(ctx context.Context, renderer output.Renderer, c com
 		skills := a.skillsUpdateStatus(ctx, c)
 		observed := map[string]any{"version": version, "bookkeeping_matches": status.InstalledVersion == version}
 		if path, err := os.Executable(); err == nil {
-			if data, err := os.ReadFile(path); err == nil {
-				observed["sha256"] = sha256Digest(data)
+			if digest, err := fileSHA256Digest(path); err == nil {
+				observed["sha256"] = digest
 			}
 		}
 		if skill, err := portableasset.Skill(); err == nil {
@@ -429,6 +432,19 @@ func (a *app) recordSkillsUpdateAttempt(ctx context.Context, home string, select
 func skillSelectionDigest(selection skillpack.HubSelection) string {
 	// Normalized selections cannot contain NUL, so it separates the fields unambiguously.
 	return sha256Digest([]byte(selection.Remote + "\x00" + selection.Ref + "\x00" + selection.ManifestPath))
+}
+
+func fileSHA256Digest(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func (a *app) liveOwnerIDs() ([]string, error) {

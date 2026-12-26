@@ -87,20 +87,61 @@ func chmodPrivateDirTree(name string) error {
 }
 
 func secureWriteFile(name string, data []byte) error {
-	if err := rejectSymlinkComponents(filepath.Dir(name), false); err != nil {
+	dir := filepath.Dir(name)
+	if err := rejectSymlinkComponents(dir, false); err != nil {
 		return err
 	}
 	if info, err := os.Lstat(name); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("symlink path component rejected: %s", name)
 		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("expected regular file: %s", name)
+		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.WriteFile(name, data, privateFileMode); err != nil {
+	tmp, err := os.CreateTemp(dir, ".agentctl-knowledge-*")
+	if err != nil {
 		return err
 	}
-	return os.Chmod(name, privateFileMode)
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(privateFileMode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(name); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlink path component rejected: %s", name)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("expected regular file: %s", name)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Rename(tmpPath, name); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func secureReadFile(name string) ([]byte, error) {

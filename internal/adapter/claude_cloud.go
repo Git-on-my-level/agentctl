@@ -607,14 +607,32 @@ func extractDefaultPermissionMode(body []byte) (any, bool) {
 // unrelated valid edits made during the launch. If the file vanished or is no
 // longer valid JSON, it falls back to restoring the exact pre-launch bytes.
 func (g *settingsGuard) restore() {
-	current, err := os.ReadFile(g.path)
-	if err == nil && bytes.Equal(current, g.original) {
+	info, statErr := os.Lstat(g.path)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			_ = writeFileAtomic(g.path, g.original, g.mode)
+		}
 		return
 	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return
+	}
+	if info.Size() > maxSettingsBytes {
+		return
+	}
+	f, err := os.Open(g.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			_ = writeFileAtomic(g.path, g.original, g.mode)
 		}
+		return
+	}
+	current, err := io.ReadAll(io.LimitReader(f, maxSettingsBytes+1))
+	_ = f.Close()
+	if err != nil || len(current) > maxSettingsBytes {
+		return
+	}
+	if bytes.Equal(current, g.original) {
 		return
 	}
 	var doc map[string]any
@@ -659,27 +677,56 @@ func (g *settingsGuard) restore() {
 func writeFileAtomic(path string, body []byte, mode os.FileMode) error {
 	if mode == 0 {
 		mode = 0o600
+	} else {
+		mode &= 0o777
+	}
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return errors.New("refusing atomic write to non-regular or symlink path")
+		}
+		mode &= info.Mode().Perm()
+		if mode == 0 {
+			mode = 0o600
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".agentctl-*")
 	if err != nil {
 		return err
 	}
 	name := temp.Name()
-	defer os.Remove(name)
-	if _, err := temp.Write(body); err != nil {
-		temp.Close()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(name)
+		}
+	}()
+	if err := temp.Chmod(mode); err != nil {
+		_ = temp.Close()
 		return err
 	}
-	if err := temp.Chmod(mode); err != nil {
-		temp.Close()
+	if _, err := temp.Write(body); err != nil {
+		_ = temp.Close()
 		return err
 	}
 	if err := temp.Sync(); err != nil {
-		temp.Close()
+		_ = temp.Close()
 		return err
 	}
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return errors.New("refusing atomic write to non-regular or symlink path")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

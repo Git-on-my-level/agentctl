@@ -372,6 +372,13 @@ func writePrivateFileAtomic(path, pattern string, data []byte) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
+	if info, statErr := os.Lstat(path); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: destination must be a regular non-symlink file", ErrConflict)
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
 	return os.Rename(temporaryPath, path)
 }
 

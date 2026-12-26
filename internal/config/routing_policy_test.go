@@ -133,3 +133,42 @@ func TestBankedResetUnlockDefaultsOff(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigAndRoutingPolicyValidateDeterministicErrors(t *testing.T) {
+	rp := RoutingPolicy{
+		SchemaVersion: 1,
+		Accounts: map[string]AccountPolicy{
+			"z_acct": {RoutingMode: "bogus"},
+			"a_acct": {RoutingMode: "bogus"},
+		},
+	}
+	for i := range 100 {
+		err := rp.Validate()
+		if err == nil || !strings.Contains(err.Error(), `accounts["a_acct"]`) {
+			t.Fatalf("iter %d RoutingPolicy.Validate() = %v, want deterministic a_acct error", i, err)
+		}
+	}
+
+	cfg := Config{
+		SchemaVersion:  SchemaVersion,
+		DefaultProfile: "a",
+		Profiles: map[string]Profile{
+			"z": {Route: &Route{Hosts: map[string]string{"z": "", "a": ""}}},
+			"a": {Route: &Route{Hosts: map[string]string{"z": "", "a": ""}}},
+		},
+	}
+	for i := range 100 {
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), `profile "a"`) || !strings.Contains(err.Error(), `hosts["a"]`) {
+			t.Fatalf("iter %d Config.Validate() = %v, want deterministic profile a / hosts[a] error", i, err)
+		}
+	}
+
+	m := Multica{}
+	for i := range 100 {
+		err := m.Validate()
+		if err == nil || err.Error() != "executable is required" {
+			t.Fatalf("iter %d Multica.Validate() = %v, want deterministic executable error", i, err)
+		}
+	}
+}

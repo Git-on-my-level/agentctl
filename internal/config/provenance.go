@@ -87,7 +87,9 @@ func CheckProfileProvenance(profile Profile, options ...ProvenanceOptions) Prove
 		preferences := cloneProfile(Profile{AgentPreferences: profile.AgentPreferences}).AgentPreferences
 		report.AgentPreferences = preferences
 	}
-	if err := validateProfileForReport(profile); err != nil {
+	// A report keeps field-level failures below, but this catches malformed
+	// adapter names and malformed Multica URLs in its Errors section.
+	if err := validateProfile(profile); err != nil {
 		report.SyntaxValid = false
 		report.addError(err)
 	}
@@ -244,12 +246,6 @@ func inspectExecutable(configured string, options ProvenanceOptions) ExecutableP
 		entry.Error = "digest executable: empty digest"
 	}
 	return entry
-}
-
-func validateProfileForReport(profile Profile) error {
-	// A report keeps field-level failures below, but this catches malformed
-	// adapter names and malformed Multica URLs in its Errors section.
-	return validateProfile(profile)
 }
 
 func parseAbsoluteURL(raw string) (string, error) {

@@ -6,11 +6,13 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -227,11 +229,13 @@ func (c Config) Validate() error {
 			return fmt.Errorf("anx: %w", err)
 		}
 	}
-	for name, profile := range c.Profiles {
+	for _, name := range slices.Sorted(maps.Keys(c.Profiles)) {
+		profile := c.Profiles[name]
 		if strings.TrimSpace(name) == "" {
 			return errors.New("profile name cannot be empty")
 		}
-		for adapterName, adapter := range profile.Adapters {
+		for _, adapterName := range slices.Sorted(maps.Keys(profile.Adapters)) {
+			adapter := profile.Adapters[adapterName]
 			harness, _ := launchrecipe.CanonicalHarness(adapterName)
 			cloud := launchrecipe.SupportsCloudEnvironment(harness)
 			if strings.TrimSpace(adapterName) == "" || (strings.TrimSpace(adapter.Executable) == "" && (!cloud || adapter.Executable != "")) {
@@ -478,7 +482,8 @@ func (r Route) Validate() error {
 	if len(r.Hosts) > 64 {
 		return errors.New("hosts exceeds 64-entry limit")
 	}
-	for alias, id := range r.Hosts {
+	for _, alias := range slices.Sorted(maps.Keys(r.Hosts)) {
+		id := r.Hosts[alias]
 		if strings.TrimSpace(alias) == "" || len(alias) > 128 {
 			return errors.New("hosts contains an invalid alias")
 		}
@@ -489,7 +494,8 @@ func (r Route) Validate() error {
 	if len(r.SSHHosts) > 64 {
 		return errors.New("ssh_hosts exceeds 64-entry limit")
 	}
-	for id, destination := range r.SSHHosts {
+	for _, id := range slices.Sorted(maps.Keys(r.SSHHosts)) {
+		destination := r.SSHHosts[id]
 		if strings.TrimSpace(id) == "" || len(id) > 128 || strings.ContainsAny(id, "\x00\r\n") {
 			return errors.New("ssh_hosts contains an invalid id")
 		}
@@ -507,28 +513,33 @@ func (r Route) Validate() error {
 }
 
 func (m Multica) Validate() error {
-	for field, value := range map[string]string{
-		"executable": m.Executable, "profile": m.Profile,
-		"workspace_id": m.WorkspaceID, "server_url": m.ServerURL,
-		"app_url": m.AppURL,
+	for _, item := range []struct{ field, value string }{
+		{"executable", m.Executable},
+		{"profile", m.Profile},
+		{"workspace_id", m.WorkspaceID},
+		{"server_url", m.ServerURL},
+		{"app_url", m.AppURL},
 	} {
-		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("%s is required", field)
+		if strings.TrimSpace(item.value) == "" {
+			return fmt.Errorf("%s is required", item.field)
 		}
 	}
-	for field, raw := range map[string]string{"server_url": m.ServerURL, "app_url": m.AppURL} {
-		parsed, err := url.Parse(raw)
+	for _, item := range []struct{ field, raw string }{
+		{"server_url", m.ServerURL},
+		{"app_url", m.AppURL},
+	} {
+		parsed, err := url.Parse(item.raw)
 		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-			return fmt.Errorf("%s must be an absolute URL", field)
+			return fmt.Errorf("%s must be an absolute URL", item.field)
 		}
 		if parsed.User != nil {
-			return fmt.Errorf("%s must not contain credentials", field)
+			return fmt.Errorf("%s must not contain credentials", item.field)
 		}
 		if parsed.RawQuery != "" || parsed.Fragment != "" {
-			return fmt.Errorf("%s must not contain a query or fragment", field)
+			return fmt.Errorf("%s must not contain a query or fragment", item.field)
 		}
 		if parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLoopbackHost(parsed.Hostname())) {
-			return fmt.Errorf("%s must use https (http is allowed only for loopback)", field)
+			return fmt.Errorf("%s must use https (http is allowed only for loopback)", item.field)
 		}
 	}
 	return nil

@@ -2,7 +2,9 @@ package admission
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -95,7 +97,8 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("admission.buckets needs 1 to 32 buckets")
 	}
 	selectors := map[string]bool{}
-	for name, b := range c.Buckets {
+	for _, name := range slices.Sorted(maps.Keys(c.Buckets)) {
+		b := c.Buckets[name]
 		model := b.Model + b.ModelPrefix
 		if !bucketName.MatchString(name) || b.Harness != "opencode" ||
 			(b.Model == "") == (b.ModelPrefix == "") || len(model) > 192 ||
@@ -128,7 +131,8 @@ func (c *Config) Match(harness, model string) (string, Bucket) {
 	if c == nil || model == "" {
 		return name, found
 	}
-	for key, b := range c.Buckets {
+	for _, key := range slices.Sorted(maps.Keys(c.Buckets)) {
+		b := c.Buckets[key]
 		if b.Harness != harness {
 			continue
 		}

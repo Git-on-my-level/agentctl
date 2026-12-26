@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -388,5 +389,32 @@ func TestSpoolGlobMetacharactersInRootAndDeterministicDeadOrder(t *testing.T) {
 	links, err := spool.LinkedExecutions()
 	if err != nil || len(links) != 3 {
 		t.Fatalf("LinkedExecutions in glob-meta dir = %d err=%v", len(links), err)
+	}
+}
+
+func TestSpoolAtomicWriteAndLockRefuseSymlink(t *testing.T) {
+	spool := testSpool(t)
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(spool.root, "sequence-index.json")
+	if err := os.Symlink(victim, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(link, []byte(`{"bad":true}`)); err == nil {
+		t.Fatal("writeFileAtomic overwrote symlink")
+	}
+	lockLink := filepath.Join(spool.root, "state.lock")
+	_ = os.Remove(lockLink)
+	if err := os.Symlink(victim, lockLink); err != nil {
+		t.Fatal(err)
+	}
+	if unlock, err := spool.lock("state", true); err == nil {
+		unlock()
+		t.Fatal("spool.lock followed symlink")
+	}
+	if got, err := os.ReadFile(victim); err != nil || string(got) != "keep" {
+		t.Fatalf("victim changed: %q err=%v", got, err)
 	}
 }

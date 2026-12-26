@@ -127,6 +127,9 @@ func lsRemoteCloudRefs(ctx context.Context, cwd, prefix string) (map[string]stri
 		}
 		refs[ref] = sha
 	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
 	return refs, nil
 }
 
@@ -208,6 +211,9 @@ func inspectRemoteCommit(ctx context.Context, cwd, ref, sha string) (remoteCommi
 	fetched := false
 	depth := fmt.Sprintf("--depth=%d", watchHistoryDepth)
 	for _, want := range []string{sha, ref} {
+		if err := ctx.Err(); err != nil {
+			return remoteCommit{}, err
+		}
 		if _, err := runWatchGit(ctx, cwd, 64<<10, "--git-dir", scratch, "fetch", "--quiet", "--no-tags", depth, "--filter=tree:0", "origin", want); err == nil {
 			fetched = true
 			break
@@ -243,10 +249,18 @@ func inspectRemoteCommit(ctx context.Context, cwd, ref, sha string) (remoteCommi
 	return commit, nil
 }
 
-// writeScratchWatchRemoteConfig appends the origin URL (and optional local
-// core.sshCommand) into the throwaway bare repo's 0600 config file so no
-// credential-bearing URL ever passes through process argv.
+// writeScratchWatchRemoteConfig atomically rewrites the throwaway bare repo's
+// config file with 0600 permissions and the origin URL (plus optional local
+// core.sshCommand) so no credential-bearing URL passes through process argv or
+// sits in a 0644 config file.
 func writeScratchWatchRemoteConfig(configPath, origin, sshCommand string) error {
+	info, err := os.Lstat(configPath)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("scratch git config must be a regular file")
+	}
 	existing, err := os.ReadFile(configPath)
 	if err != nil {
 		return err
@@ -264,7 +278,42 @@ func writeScratchWatchRemoteConfig(configPath, origin, sshCommand string) error 
 	buf.WriteString("[remote \"origin\"]\n\turl = ")
 	buf.WriteString(gitConfigEscape(origin))
 	buf.WriteByte('\n')
-	return os.WriteFile(configPath, buf.Bytes(), 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(configPath), ".config-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if cur, statErr := os.Lstat(configPath); statErr == nil && cur.Mode()&os.ModeSymlink != 0 {
+		return errors.New("scratch git config must not be a symlink")
+	} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
+	if err := os.Rename(tmpPath, configPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func gitConfigEscape(value string) string {
@@ -482,6 +531,9 @@ func (w *remoteWatcher) poll(ctx context.Context) (*remoteWatchEvent, error) {
 	commit, inspected := w.commit(ctx, w.matchedRef, sha)
 	if !inspected {
 		return nil, nil
+	}
+	if w.correlation == correlationInferredSingle && w.tag != "" && commit.Runs[w.tag] {
+		w.correlation = correlationTrailer
 	}
 	w.matchedSHA = sha
 	return w.event(watchCommitUpdate, commit), nil

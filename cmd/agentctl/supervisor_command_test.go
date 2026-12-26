@@ -360,3 +360,31 @@ func TestCallbackTransportWebhookClassifies4xxAndRedirectAsPermanent(t *testing.
 		})
 	}
 }
+
+func TestResolveCredentialBoundsSizeAndRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "cred.key")
+	if err := os.WriteFile(good, []byte("secret-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveCredential("file:" + good)
+	if err != nil || string(got) != "secret-token" {
+		t.Fatalf("resolveCredential(good) = %q err=%v", got, err)
+	}
+
+	link := filepath.Join(dir, "cred-link.key")
+	if err := os.Symlink(good, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveCredential("file:" + link); err == nil {
+		t.Fatal("resolveCredential followed symlink")
+	}
+
+	oversized := filepath.Join(dir, "big.key")
+	if err := os.WriteFile(oversized, bytes.Repeat([]byte("a"), maxCredentialFileBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveCredential("file:" + oversized); err == nil {
+		t.Fatal("resolveCredential accepted oversized credential file")
+	}
+}

@@ -1171,3 +1171,48 @@ wait
 		t.Fatalf("probe=%+v", probe)
 	}
 }
+
+func TestProcessRecordFinishBoundsAndRefusesSymlinkResultFile(t *testing.T) {
+	dir := t.TempDir()
+	realFile := filepath.Join(dir, "real.json")
+	if err := os.WriteFile(realFile, []byte(`{"type":"result","status":"completed","content":"ok"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkFile := filepath.Join(dir, "result-link.json")
+	if err := os.Symlink(realFile, linkFile); err != nil {
+		t.Fatal(err)
+	}
+	recSym := &processRecord{
+		parser:     genericParser{},
+		ref:        SourceRef{Adapter: "generic-process", Kind: "generic-process_session", OpaqueID: "1"},
+		done:       make(chan struct{}),
+		maxOutput:  1024,
+		resultPath: linkFile,
+	}
+	recSym.finish(nil)
+	if recSym.result == nil || recSym.result.Success {
+		t.Fatalf("symlink resultPath succeeded: %+v", recSym.result)
+	}
+	if recSym.result.Data["parse_diagnostic_code"] != diagnosticResultFileUnreadable {
+		t.Fatalf("expected %s warning for symlink resultPath, got %+v", diagnosticResultFileUnreadable, recSym.result.Data)
+	}
+
+	bigFile := filepath.Join(dir, "oversized.json")
+	if err := os.WriteFile(bigFile, []byte(strings.Repeat("x", 2048)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recBig := &processRecord{
+		parser:     genericParser{},
+		ref:        SourceRef{Adapter: "generic-process", Kind: "generic-process_session", OpaqueID: "2"},
+		done:       make(chan struct{}),
+		maxOutput:  512,
+		resultPath: bigFile,
+	}
+	recBig.finish(nil)
+	if recBig.result == nil || recBig.result.Success {
+		t.Fatalf("oversized resultPath succeeded: %+v", recBig.result)
+	}
+	if recBig.result.Data["parse_diagnostic_code"] != diagnosticStreamLimitExceeded {
+		t.Fatalf("expected %s warning for oversized resultPath, got %+v", diagnosticStreamLimitExceeded, recBig.result.Data)
+	}
+}

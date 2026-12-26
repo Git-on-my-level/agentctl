@@ -569,9 +569,176 @@ func TestResolveT3FallbackDoesNotRestoreExcludedAliasInstance(t *testing.T) {
 	if res, err := Resolve(ResolveRequest{Work: "codex_only_work", State: "code_only", Mode: ResolveModeT3, Instances: []string{"cursor"}}, p, nil, excl, nil, now); err == nil {
 		t.Fatalf("cross-pool excluded cursor instance was resurrected by T3 synthesis: %+v", res)
 	}
-	agyExcl := []RouteOverride{{ID: "ov-excl-agy", Action: OverrideActionExclude, Target: "antigravity-cloud", ExpiresAt: &exp}}
+	// Local alias exclusion ("agy") must still prevent T3 synthesis from resurrecting antigravity.
+	agyExcl := []RouteOverride{{ID: "ov-excl-agy", Action: OverrideActionExclude, Target: "agy", ExpiresAt: &exp}}
 	if res, err := Resolve(ResolveRequest{Work: "codex_only_work", State: "code_only", Mode: ResolveModeT3, Instances: []string{"antigravity"}}, p, nil, agyExcl, nil, now); err == nil {
-		t.Fatalf("excluded antigravity-cloud alias was resurrected by T3 synthesis: %+v", res)
+		t.Fatalf("excluded local agy alias was resurrected by T3 synthesis: %+v", res)
+	}
+
+	// Excluding a cloud-only harness ("antigravity-cloud", "claude-cloud", "codex-cloud")
+	// must NOT exclude the corresponding local T3 instance even when cloud pools are configured.
+	pWithCloud := testRoutingProfile(true)
+	pWithCloud.Capacity.Pools["cloud-antigravity"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "antigravity-cloud", Model: "gemini-4-neon-high", Account: "antigravity"},
+		},
+	}
+	pWithCloud.RoutingPolicy.WorkTypes["codex_only_work"] = config.WorkTypePolicy{
+		Pools:      []string{"fast_cli"},
+		CloudPools: []string{"cloud-antigravity"},
+		TaskLength: "long",
+	}
+	cloudExcl := []RouteOverride{{ID: "ov-excl-agy-cloud", Action: OverrideActionExclude, Target: "antigravity-cloud", ExpiresAt: &exp}}
+	res, err = Resolve(ResolveRequest{Work: "codex_only_work", State: "code_only", Mode: ResolveModeT3, Instances: []string{"antigravity"}}, pWithCloud, nil, cloudExcl, nil, now)
+	if err != nil || res.Account != "antigravity" || res.T3ProviderInstanceID != "antigravity" || res.Harness != "antigravity" {
+		t.Fatalf("excluding antigravity-cloud wrongly excluded local T3 antigravity: res=%+v err=%v", res, err)
+	}
+}
+
+func TestT3SynthTargetKeysAndPinLimitPrecedence(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	exp := now.Add(2 * time.Hour)
+	reset := now.Add(24 * time.Hour)
+
+	// 1. t3SynthTargetKeys keeps harness names before generic provider and omits *-cloud.
+	for _, tc := range []struct {
+		acct, inst, provider string
+		want                 []string
+	}{
+		{"cursor-1", "cursor", "cursor", []string{"cursor-1", "cursor-agent", "cursor"}},
+		{"claude-1", "claudeAgent", "claude", []string{"claude-1", "claudeagent", "claude-code", "claude"}},
+		{"antigravity", "antigravity", "gemini", []string{"antigravity", "agy", "gemini"}},
+		{"codex-2", "codex_2", "codex", []string{"codex-2", "codex_2", "codex"}},
+	} {
+		got := t3SynthTargetKeys(tc.acct, tc.inst, tc.provider)
+		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Fatalf("t3SynthTargetKeys(%q,%q,%q) = %v, want %v", tc.acct, tc.inst, tc.provider, got, tc.want)
+		}
+	}
+
+	// 2. Pinning antigravity-cloud (or claude-cloud / codex-cloud) must NOT pin local T3 antigravity.
+	p := testRoutingProfile(true)
+	p.Capacity.Pools["cloud-antigravity"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "antigravity-cloud", Model: "gemini-4-neon-high", Account: "antigravity"},
+		},
+	}
+	p.RoutingPolicy.WorkTypes["synth_work"] = config.WorkTypePolicy{
+		Pools:      []string{"fast_cli"},
+		CloudPools: []string{"cloud-antigravity"},
+		TaskLength: "long",
+	}
+	facts := &capacity.Facts{
+		SchemaVersion: 1,
+		GeneratedAt:   now,
+		Accounts: []capacity.Account{
+			{ID: "antigravity", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.90, ResetsAt: &reset}}},
+			{ID: "claude-1", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.10, ResetsAt: &reset}}},
+			{ID: "cursor-1", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.50, ResetsAt: &reset}}},
+		},
+	}
+	pinCloud := []RouteOverride{{ID: "ov-pin-agy-cloud", Action: OverrideActionPin, Target: "antigravity-cloud", ExpiresAt: &exp}}
+	res, err := Resolve(ResolveRequest{
+		Work:      "synth_work",
+		State:     "code_only",
+		Mode:      ResolveModeT3,
+		Instances: []string{"antigravity", "claudeAgent"},
+	}, p, facts, pinCloud, nil, now)
+	if err != nil || res.Account != "claude-1" || res.T3ProviderInstanceID != "claudeAgent" {
+		t.Fatalf("pinning antigravity-cloud wrongly selected local T3 antigravity: res=%+v err=%v", res, err)
+	}
+
+	// 3. Harness-specific reserve limits beat generic provider limits in T3 synthesis
+	// (including cursor-agent > cursor when inst == "cursor", claude-code > claude, agy > gemini).
+	for _, tc := range []struct {
+		name     string
+		inst     string
+		provider string
+		harness  string
+	}{
+		{"cursor", "cursor", "cursor", "cursor-agent"},
+		{"claude", "claudeAgent", "claude", "claude-code"},
+		{"antigravity", "antigravity", "gemini", "agy"},
+	} {
+		t.Run("t3_synth_limit_"+tc.name, func(t *testing.T) {
+			overrides := []RouteOverride{
+				{ID: "ov-prov", Action: OverrideActionReserve, Target: tc.provider, Ceiling: new(0.60), ExpiresAt: &exp},
+				{ID: "ov-harn", Action: OverrideActionReserve, Target: tc.harness, Ceiling: new(0.82), ExpiresAt: &exp},
+			}
+			got, err := Resolve(ResolveRequest{
+				Work:      "synth_work",
+				State:     "code_only",
+				Mode:      ResolveModeT3,
+				Instances: []string{tc.inst},
+			}, p, facts, overrides, nil, now)
+			if err != nil {
+				t.Fatalf("Resolve(%s): %v", tc.name, err)
+			}
+			if got.EffectiveCeiling != 0.82 {
+				t.Fatalf("t3 synth ceiling for %s = %v, want 0.82 (harness %q must beat provider %q)", tc.name, got.EffectiveCeiling, tc.harness, tc.provider)
+			}
+		})
+	}
+
+	// 4. Pin specificity precedence: harness distinct from provider beats generic provider,
+	// while a single provider-wide `--pin codex` still keeps both codex and codex-2 eligible.
+	pPin := testRoutingProfile(false)
+	pPin.Capacity.Pools["pool-canonical"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "cursor", Model: "cursor-grok-4.6-high", Account: "cursor-1"},
+		},
+	}
+	pPin.Capacity.Pools["pool-alias"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "cursor-agent", Model: "cursor-grok-4.6-high", Account: "cursor-1"},
+		},
+	}
+	pPin.RoutingPolicy.WorkTypes["cursor_shared"] = config.WorkTypePolicy{
+		Pools:      []string{"pool-canonical", "pool-alias"},
+		TaskLength: "long",
+	}
+	bothPins := []RouteOverride{
+		{ID: "ov-pin-prov", Action: OverrideActionPin, Target: "cursor", ExpiresAt: &exp},
+		{ID: "ov-pin-alias", Action: OverrideActionPin, Target: "cursor-agent", ExpiresAt: &exp},
+	}
+	res, err = Resolve(ResolveRequest{Work: "cursor_shared", State: "local_dirty", Mode: ResolveModeCLI}, pPin, nil, bothPins, nil, now)
+	if err != nil || res.Pool != "pool-alias" {
+		t.Fatalf("harness pin should beat provider pin during dedup: res=%+v err=%v", res, err)
+	}
+
+	codexFacts := &capacity.Facts{
+		SchemaVersion: 1,
+		GeneratedAt:   now,
+		Accounts: []capacity.Account{
+			{ID: "codex", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.85, ResetsAt: &reset}}},
+			{ID: "codex-2", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.10, ResetsAt: &reset}}},
+		},
+	}
+	pinCodex := []RouteOverride{{ID: "ov-pin-codex", Action: OverrideActionPin, Target: "codex", ExpiresAt: &exp}}
+	res, err = Resolve(ResolveRequest{Work: "coding", State: "local_dirty", Mode: ResolveModeCLI}, pPin, codexFacts, pinCodex, nil, now)
+	seenAccounts := map[string]bool{}
+	for _, c := range res.Considered {
+		seenAccounts[c.Account] = true
+	}
+	if err != nil || !seenAccounts["codex"] || !seenAccounts["codex-2"] || len(seenAccounts) != 2 || res.Account != "codex-2" {
+		t.Fatalf("provider-wide pin codex should keep both codex and codex-2: res=%+v err=%v", res, err)
+	}
+	pinCodexAndTwo := append(pinCodex, RouteOverride{ID: "ov-pin-codex2", Action: OverrideActionPin, Target: "codex-2", ExpiresAt: &exp})
+	codexFactsFlip := &capacity.Facts{
+		SchemaVersion: 1,
+		GeneratedAt:   now,
+		Accounts: []capacity.Account{
+			{ID: "codex", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.10, ResetsAt: &reset}}},
+			{ID: "codex-2", Windows: []capacity.Window{{Name: "weekly", UsedRatio: 0.80, ResetsAt: &reset}}},
+		},
+	}
+	res, err = Resolve(ResolveRequest{Work: "coding", State: "local_dirty", Mode: ResolveModeCLI}, pPin, codexFactsFlip, pinCodexAndTwo, nil, now)
+	seenAccounts = map[string]bool{}
+	for _, c := range res.Considered {
+		seenAccounts[c.Account] = true
+	}
+	if err != nil || len(seenAccounts) != 1 || !seenAccounts["codex-2"] || res.Account != "codex-2" {
+		t.Fatalf("account pin codex-2 should beat generic pin codex: res=%+v err=%v", res, err)
 	}
 }
 
