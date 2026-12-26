@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -191,7 +192,7 @@ func TestNativeProcessCoalescesRepeatedMetadataProgressObservations(t *testing.T
 			}
 
 			distinct := test.parser.Parse([]byte(test.line), false)
-			distinct.Data = cloneMap(distinct.Data)
+			distinct.Data = maps.Clone(distinct.Data)
 			distinct.Data["progress_phase"] = "distinct"
 			record.ingestObservation(distinct)
 			if len(record.events) != 2 || record.events[1].Payload["progress_phase"] != "distinct" {
@@ -804,7 +805,7 @@ func TestMulticaArgvBindsAllAuthoritySelectors(t *testing.T) {
 func TestMulticaCancelForwardsToIssueCancelTask(t *testing.T) {
 	argvPath := filepath.Join(t.TempDir(), "argv")
 	path := fixtureExecutable(t, `printf '%s\n' "$@" > "`+argvPath+`"; exit 0`)
-	config := MulticaConfig{Binary: path, Profile: "profile-fixture", Workspace: "workspace-fixture", Issue: "issue-fixture", Run: "task-fixture", EventPageLimit: 1}
+	config := MulticaConfig{Binary: path, Profile: "profile-fixture", Workspace: "workspace-fixture", Issue: "issue-fixture", Run: "task-fixture"}
 	adapter := NewMultica(config)
 	if err := adapter.Cancel(context.Background(), CancelRequest{Ref: SourceRef{Kind: "multica_run", Issue: config.Issue, Run: config.Run}}); err != nil {
 		t.Fatal(err)

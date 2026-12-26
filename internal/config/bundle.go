@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -226,7 +227,7 @@ func (p BundleProfile) profile() Profile {
 	if len(p.Adapters) != 0 {
 		result.Adapters = make(map[string]Adapter, len(p.Adapters))
 		for name, adapter := range p.Adapters {
-			result.Adapters[name] = Adapter{Executable: adapter.Executable, Environment: adapter.Environment, Environments: cloneEnvironments(adapter.Environments)}
+			result.Adapters[name] = Adapter{Executable: adapter.Executable, Environment: adapter.Environment, Environments: maps.Clone(adapter.Environments)}
 		}
 	}
 	return result

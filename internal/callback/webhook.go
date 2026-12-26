@@ -16,7 +16,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -109,12 +108,6 @@ func ReissueEnvelope(stored Envelope, attempt int, sentAt, deliveryExpiresAt tim
 	result.Nonce = nonce
 	result.Event = event
 	return result, nil
-}
-
-// Reissue is the method form of ReissueEnvelope for transport implementations
-// that retain the base envelope as a value.
-func (e Envelope) Reissue(attempt int, sentAt, deliveryExpiresAt time.Time) (Envelope, error) {
-	return ReissueEnvelope(e, attempt, sentAt, deliveryExpiresAt)
 }
 
 // NewNonce returns an opaque cryptographically random callback nonce. It is
@@ -288,16 +281,6 @@ func BuildWebhookRequestWithAllowedHosts(e Envelope, endpoint string, key []byte
 	req.Header.Set("X-Agentctl-Subscription-ID", e.SubscriptionID)
 	req.Header.Set("X-Agentctl-Delivery-ID", e.DeliveryID)
 	return req, nil
-}
-
-// WebhookHTTPClient returns a redirect-free client for callers that have
-// already selected and validated a destination. For destination-aware sends,
-// use NewSafeWebhookClient so every DNS result is checked at connect time.
-func WebhookHTTPClient(timeout time.Duration) *http.Client {
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
-	return &http.Client{Timeout: timeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return ErrRedirectRefused }}
 }
 
 // IPResolver is injectable so destination planning and connect-time DNS
@@ -569,16 +552,6 @@ func (g *ReplayGuard) RecordAcknowledgement(e Envelope, body []byte, ack Acknowl
 	return nil
 }
 
-// Check is a concise alias for CheckEnvelope used by receiver adapters.
-func (g *ReplayGuard) Check(e Envelope, body []byte, now time.Time) (ReplayResult, error) {
-	return g.CheckEnvelope(e, body, now)
-}
-
-// RecordAck is a concise alias for RecordAcknowledgement.
-func (g *ReplayGuard) RecordAck(e Envelope, body []byte, ack Acknowledgement, now time.Time) error {
-	return g.RecordAcknowledgement(e, body, ack, now)
-}
-
 func (g *ReplayGuard) cleanup(now time.Time) {
 	for key, entry := range g.entries {
 		if now.After(entry.expires.Add(g.Window)) {
@@ -649,12 +622,4 @@ func isBlockedWebhookIP(ip net.IP) bool {
 		return v4[0] == 10 || (v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) || (v4[0] == 192 && v4[1] == 168) || (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127) || (v4[0] == 169 && v4[1] == 254 && v4[2] == 169 && v4[3] == 254)
 	}
 	return false
-}
-
-// SortedAllowedHosts gives deterministic plan output without exposing any
-// credential material.
-func SortedAllowedHosts(hosts []string) []string {
-	result := append([]string(nil), hosts...)
-	sort.Strings(result)
-	return result
 }

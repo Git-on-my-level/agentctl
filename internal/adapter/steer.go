@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -117,7 +118,7 @@ func NegotiateSteer(manifest Manifest, argv []string, promptDelivery string, pro
 	declaration := steerDeclaration(manifest.Adapter)
 	if len(argv) == 0 {
 		capability.Status = CapabilityDegraded
-		capability.Constraints = cloneMap(declaration.Constraints)
+		capability.Constraints = maps.Clone(declaration.Constraints)
 		capability.Reason = "steering is negotiated from the exact invocation"
 		return capability
 	}
@@ -185,7 +186,7 @@ func NegotiateResume(manifest Manifest, argv []string, promptDelivery string, pr
 	}
 	if len(argv) == 0 {
 		capability.Status = CapabilityDegraded
-		capability.Constraints = cloneMap(resumeDeclaration(manifest.Adapter).Constraints)
+		capability.Constraints = maps.Clone(resumeDeclaration(manifest.Adapter).Constraints)
 		capability.Reason = "resume is negotiated from the exact invocation"
 		return capability
 	}

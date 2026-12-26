@@ -336,7 +336,7 @@ func classifyReconcile(executions []model.Execution, acks store.AcknowledgementI
 		if execution.NativeRecoveryParked() {
 			continue // a deliberate exited-child pause is not a lost owner
 		}
-		if !reconcileFilterMatches(execution, opts) {
+		if !executionFilterMatches(execution, opts.adapter, opts.labels) {
 			continue
 		}
 		if execution.Authority == model.AuthorityMultica {
@@ -451,18 +451,6 @@ func sortReconcile(report *reconcileReport) {
 	report.Multica.Count = len(report.Multica.Executions)
 }
 
-func reconcileFilterMatches(execution model.Execution, opts reconcileOptions) bool {
-	if opts.adapter != "" && execution.Adapter != opts.adapter {
-		return false
-	}
-	for _, wanted := range opts.labels {
-		if !containsArg(execution.Labels, wanted) {
-			return false
-		}
-	}
-	return true
-}
-
 func reconcileCollectable(execution model.Execution, acks store.AcknowledgementIndex, now time.Time, opts reconcileOptions) bool {
 	if !acks.Unreconciled(execution) || execution.TerminalAt == nil {
 		return false
@@ -539,7 +527,7 @@ func (a *app) applyReconcile(ctx context.Context, journal *store.Journal, host i
 		if err != nil {
 			return mapStoreError("reread execution before orphan", err)
 		}
-		if current.State.Terminal() || current.NativeRecoveryParked() || current.OriginHostID != host || !reconcileFilterMatches(current, opts) {
+		if current.State.Terminal() || current.NativeRecoveryParked() || current.OriginHostID != host || !executionFilterMatches(current, opts.adapter, opts.labels) {
 			continue
 		}
 		age := observationAge(current, now)
@@ -719,7 +707,7 @@ func legacyEligible(execution model.Execution, host ids.HostID, now time.Time, o
 	if !opts.includeLegacy || execution.Launch != nil || execution.Authority != model.AuthorityNative || execution.State.Terminal() {
 		return false
 	}
-	if execution.OriginHostID != host || !reconcileFilterMatches(execution, opts) || runnerLeaseActive(execution, now) {
+	if execution.OriginHostID != host || !executionFilterMatches(execution, opts.adapter, opts.labels) || runnerLeaseActive(execution, now) {
 		return false
 	}
 	return observationAge(execution, now) >= legacyStaleAfter(opts)

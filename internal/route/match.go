@@ -143,7 +143,7 @@ func matchHosts(tokens []string, hosts []HostRecord) []HostHit {
 	for _, hit := range best {
 		out = append(out, hit)
 	}
-	out = filterHostHitsByTokenQuality(out)
+	out = filterHitsByTokenQuality(out, func(h HostHit) (string, int) { return h.Hit, h.Score })
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Score != out[j].Score {
 			return out[i].Score > out[j].Score
@@ -188,7 +188,7 @@ func matchModels(tokens []string, models []ModelRecord) []ModelHit {
 	for _, hit := range best {
 		out = append(out, hit)
 	}
-	out = filterModelHitsByTokenQuality(out)
+	out = filterHitsByTokenQuality(out, func(h ModelHit) (string, int) { return h.Hit, h.Score })
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Score != out[j].Score {
 			return out[i].Score > out[j].Score
@@ -201,32 +201,18 @@ func matchModels(tokens []string, models []ModelRecord) []ModelHit {
 	return out
 }
 
-func filterHostHitsByTokenQuality(hits []HostHit) []HostHit {
+func filterHitsByTokenQuality[T any](hits []T, keyScore func(T) (string, int)) []T {
 	bestByToken := map[string]int{}
 	for _, hit := range hits {
-		if hit.Score > bestByToken[hit.Hit] {
-			bestByToken[hit.Hit] = hit.Score
+		key, score := keyScore(hit)
+		if score > bestByToken[key] {
+			bestByToken[key] = score
 		}
 	}
 	out := hits[:0]
 	for _, hit := range hits {
-		if hit.Score == bestByToken[hit.Hit] {
-			out = append(out, hit)
-		}
-	}
-	return out
-}
-
-func filterModelHitsByTokenQuality(hits []ModelHit) []ModelHit {
-	bestByToken := map[string]int{}
-	for _, hit := range hits {
-		if hit.Score > bestByToken[hit.Hit] {
-			bestByToken[hit.Hit] = hit.Score
-		}
-	}
-	out := hits[:0]
-	for _, hit := range hits {
-		if hit.Score == bestByToken[hit.Hit] {
+		key, score := keyScore(hit)
+		if score == bestByToken[key] {
 			out = append(out, hit)
 		}
 	}

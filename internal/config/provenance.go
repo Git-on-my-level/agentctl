@@ -67,11 +67,6 @@ type ProvenanceOptions struct {
 	DigestExecutable  func(string) (string, error)
 }
 
-// CheckProvenance performs read-only provenance checks on a profile.
-func CheckProvenance(profile Profile) ProvenanceReport {
-	return CheckProfileProvenance(profile)
-}
-
 // CheckProfileProvenance performs read-only provenance checks on a profile.
 // Optional options are useful for deterministic tests; omitting them never
 // reads Multica state or any cache.

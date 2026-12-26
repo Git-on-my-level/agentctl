@@ -160,7 +160,7 @@ func (s *Supervisor) Config() Config {
 
 // Start performs one recovery pass synchronously, then starts the Unix socket
 // and periodic cycle loop.  It does not start Tailnet HTTP; that interface is
-// exposed only through ServeTailnetHTTP with an explicit enabled config.
+// exposed only through TailnetHandler with an explicit enabled config.
 func (s *Supervisor) Start(ctx context.Context) error {
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
@@ -537,10 +537,6 @@ func (s *Supervisor) RunOnce(ctx context.Context) (report CycleReport, runErr er
 	return report, nil
 }
 
-func (s *Supervisor) recover(ctx context.Context) RecoveryReport {
-	return s.recoverWith(ctx, s.deps)
-}
-
 func (s *Supervisor) recoverWith(ctx context.Context, deps Dependencies) RecoveryReport {
 	var report RecoveryReport
 	if deps.Executions == nil || deps.Reprober == nil {
@@ -673,10 +669,6 @@ func (s *Supervisor) recoverWith(ctx context.Context, deps Dependencies) Recover
 	return report
 }
 
-func (s *Supervisor) drainOutbox(ctx context.Context) DeliveryReport {
-	return s.drainOutboxWith(ctx, s.deps)
-}
-
 func (s *Supervisor) drainOutboxWith(ctx context.Context, deps Dependencies) DeliveryReport {
 	var report DeliveryReport
 	if deps.Outbox == nil || deps.Deliverer == nil {
@@ -782,10 +774,6 @@ func (s *Supervisor) drainOutboxWith(ctx context.Context, deps Dependencies) Del
 }
 
 func classifyDeliveryError(err error) bool {
-	var de *DeliveryError
-	if errors.As(err, &de) {
-		return de.Retryable
-	}
 	var pe *PermanentDeliveryError
 	if errors.As(err, &pe) {
 		return false
@@ -935,37 +923,6 @@ func (s *Supervisor) TailnetHandler(cfg TailnetHookConfig) (http.Handler, error)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(value)
 	}), nil
-}
-
-// ServeTailnetHTTP serves the opt-in handler on a caller-provided listener.
-// Passing a listener makes transport setup testable and prevents this method
-// from guessing Tailnet interfaces or mutating host networking.
-func (s *Supervisor) ServeTailnetHTTP(ctx context.Context, ln net.Listener, cfg TailnetHookConfig) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if ln == nil {
-		return errors.New("Tailnet HTTP listener is nil")
-	}
-	h, err := s.TailnetHandler(cfg)
-	if err != nil {
-		return err
-	}
-	server := &http.Server{Handler: h}
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = server.Shutdown(context.Background())
-		case <-done:
-		}
-	}()
-	err = server.Serve(ln)
-	close(done)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
 }
 
 func boundedError(err error) string {

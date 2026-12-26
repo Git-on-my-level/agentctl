@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -182,9 +183,6 @@ func RenderLaunchdPlist(plan LaunchdPlan) ([]byte, error) {
 	return rendered, nil
 }
 
-// RenderLaunchdUnit is an alias for callers that use “unit” terminology.
-func RenderLaunchdUnit(plan LaunchdPlan) ([]byte, error) { return RenderLaunchdPlist(plan) }
-
 // RenderSystemdUnit renders a pure-data systemd unit.  Environment keys are
 // sorted, values are escaped, and no shell evaluation is introduced.
 func RenderSystemdUnit(plan SystemdPlan) []byte {
@@ -221,7 +219,7 @@ func RenderSystemdUnit(plan SystemdPlan) []byte {
 		b.WriteString(escapeSystemdValue(plan.StandardError))
 		b.WriteByte('\n')
 	}
-	for _, key := range sortedKeys(plan.Environment) {
+	for _, key := range slices.Sorted(maps.Keys(plan.Environment)) {
 		b.WriteString("Environment=")
 		b.WriteString(key)
 		b.WriteByte('=')
@@ -236,9 +234,6 @@ func RenderSystemdUnit(plan SystemdPlan) []byte {
 	}
 	return []byte(b.String())
 }
-
-// RenderSystemdUnitText is useful for callers that want to print plan output.
-func RenderSystemdUnitText(plan SystemdPlan) string { return string(RenderSystemdUnit(plan)) }
 
 // BuildLaunchdInstallPlan computes the conventional per-user plist path.  It
 // never creates the parent directory or invokes launchctl.
@@ -318,7 +313,7 @@ func (d launchdDict) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 		if err := e.EncodeToken(xml.StartElement{Name: xml.Name{Local: "dict"}}); err != nil {
 			return err
 		}
-		for _, key := range sortedKeys(d.Environment) {
+		for _, key := range slices.Sorted(maps.Keys(d.Environment)) {
 			if err := plistKeyString(e, key, d.Environment[key]); err != nil {
 				return err
 			}
@@ -462,15 +457,6 @@ func cloneEnvironment(in map[string]string) map[string]string {
 		out[key] = value
 	}
 	return out
-}
-
-func sortedKeys(values map[string]string) []string {
-	keys := make([]string, 0, len(values))
-	for key := range values {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 func joinSystemdArgs(args []string) string {

@@ -153,13 +153,6 @@ func Open(path string, options Options) (*Journal, error) {
 	return j, nil
 }
 
-func OpenDefault(options Options) (*Journal, error) {
-	path, err := DefaultPath()
-	if err != nil {
-		return nil, err
-	}
-	return Open(path, options)
-}
 func (j *Journal) Close() error {
 	if j == nil || j.db == nil {
 		return nil

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -94,11 +95,6 @@ func (j *Journal) PutSubscription(ctx context.Context, value subscription.Subscr
 		return nil
 	})
 	return result, reused, err
-}
-
-// CreateSubscription is a descriptive alias for PutSubscription.
-func (j *Journal) CreateSubscription(ctx context.Context, value subscription.Subscription) (subscription.Subscription, bool, error) {
-	return j.PutSubscription(ctx, value)
 }
 
 func (j *Journal) GetSubscription(ctx context.Context, id string) (subscription.Subscription, error) {
@@ -235,12 +231,6 @@ func (j *Journal) UpdateSubscription(ctx context.Context, value subscription.Sub
 	return result, err
 }
 
-// UpdateSubscriptionCAS is an explicit spelling useful to callers with
-// several journal resources in scope.
-func (j *Journal) UpdateSubscriptionCAS(ctx context.Context, value subscription.Subscription, expectedRevision uint64) (subscription.Subscription, error) {
-	return j.UpdateSubscription(ctx, value, expectedRevision)
-}
-
 func ensureJournalBucket(tx *bbolt.Tx, name []byte) (*bbolt.Bucket, error) {
 	return tx.CreateBucketIfNotExists(name)
 }
@@ -367,7 +357,7 @@ func normalizeStoredSubscription(value subscription.Subscription, now time.Time,
 		return subscription.Subscription{}, err
 	}
 	value.Filter = filter
-	value.Destination = cloneDestination(value.Destination)
+	value.Destination = value.Destination.Clone()
 	if value.Destination.Kind == callback.DestinationCommand {
 		plan, err := callback.PlanCommand(value.Destination)
 		if err != nil {
@@ -377,7 +367,7 @@ func normalizeStoredSubscription(value subscription.Subscription, now time.Time,
 		value.Destination.CommandIdentity = &identity
 	}
 	if value.ResolvedScope != nil {
-		value.ResolvedScope = cloneStringMap(value.ResolvedScope)
+		value.ResolvedScope = maps.Clone(value.ResolvedScope)
 	}
 	if value.State == "" {
 		value.State = subscription.StateActive
@@ -386,27 +376,6 @@ func normalizeStoredSubscription(value subscription.Subscription, now time.Time,
 		return subscription.Subscription{}, err
 	}
 	return value, nil
-}
-
-func cloneDestination(value callback.Destination) callback.Destination {
-	value.Args = append([]string(nil), value.Args...)
-	value.AllowedHosts = append([]string(nil), value.AllowedHosts...)
-	if value.CommandIdentity != nil {
-		identity := *value.CommandIdentity
-		value.CommandIdentity = &identity
-	}
-	return value
-}
-
-func cloneStringMap(value map[string]string) map[string]string {
-	if value == nil {
-		return nil
-	}
-	result := make(map[string]string, len(value))
-	for key, item := range value {
-		result[key] = item
-	}
-	return result
 }
 
 func subscriptionEqual(a, b subscription.Subscription) bool {

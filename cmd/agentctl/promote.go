@@ -281,14 +281,14 @@ func (a *app) promoteCommand(ctx context.Context, renderer output.Renderer, c co
 var errMulticaIssueConflict = errors.New("Multica issue client key conflict")
 
 func runMulticaIssueCreate(ctx context.Context, argv []string, stdin []byte) (map[string]any, error) {
-	return runMulticaIssueMutation(ctx, "create", argv, stdin)
+	return runMulticaIssueMutation(ctx, argv, stdin)
 }
 
 func runMulticaIssueUpdate(ctx context.Context, argv []string) (map[string]any, error) {
-	return runMulticaIssueMutation(ctx, "update", argv, nil)
+	return runMulticaIssueMutation(ctx, argv, nil)
 }
 
-func runMulticaIssueMutation(ctx context.Context, operation string, argv []string, stdin []byte) (map[string]any, error) {
+func runMulticaIssueMutation(ctx context.Context, argv []string, stdin []byte) (map[string]any, error) {
 	if len(argv) == 0 {
 		return nil, errors.New("Multica argv is empty")
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -145,10 +144,6 @@ func awaitAnyProbeRemote(ctx context.Context, candidates []model.Execution, star
 	return results[:scheduled], (start + resume) % len(candidates)
 }
 
-func awaitAnyUsage() *output.Error {
-	return output.NewError(output.CodeUsage, "usage: agentctl await-any (--execution ID ... | --label-prefix prefix) [--timeout duration|--no-timeout] [--kinds terminal,attention] [--since RFC3339] [--include-acknowledged] [--no-acknowledge]", false)
-}
-
 func parseAwaitAnyArgs(args []string) (awaitAnyOptions, *output.Error) {
 	options := awaitAnyOptions{kinds: map[string]bool{awaitAnyKindTerminal: true, awaitAnyKindAttention: true}}
 	seen := map[ids.ExecutionID]bool{}
@@ -272,15 +267,6 @@ func (o awaitAnyOptions) kindList() []string {
 	}
 	sort.Strings(values)
 	return values
-}
-
-func hasLabelPrefix(labels []string, prefix string) bool {
-	for _, label := range labels {
-		if strings.HasPrefix(label, prefix) {
-			return true
-		}
-	}
-	return false
 }
 
 func (a *app) awaitAny(ctx context.Context, renderer output.Renderer, c common, args []string) int {

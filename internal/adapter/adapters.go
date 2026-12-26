@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -205,11 +206,11 @@ func resolveDevinBinary() string {
 	return "devin"
 }
 
-func rewriteDevinArgv(argv []string) []string {
-	if len(argv) == 0 || argv[0] != "devin" {
+func rewriteBinaryArgv(argv []string, name string, resolve func() string) []string {
+	if len(argv) == 0 || argv[0] != name {
 		return argv
 	}
-	resolved := resolveDevinBinary()
+	resolved := resolve()
 	if resolved == "" || resolved == argv[0] {
 		return argv
 	}
@@ -217,6 +218,10 @@ func rewriteDevinArgv(argv []string) []string {
 	out[0] = resolved
 	copy(out[1:], argv[1:])
 	return out
+}
+
+func rewriteDevinArgv(argv []string) []string {
+	return rewriteBinaryArgv(argv, "devin", resolveDevinBinary)
 }
 
 type zcodeAdapter struct{ *NativeAdapter }
@@ -297,27 +302,16 @@ func resolveZCodeBinary() string {
 }
 
 func rewriteZCodeArgv(argv []string) []string {
-	if len(argv) == 0 || argv[0] != "zcode" {
-		return argv
-	}
-	resolved := resolveZCodeBinary()
-	if resolved == "" || resolved == argv[0] {
-		return argv
-	}
-	out := make([]string, len(argv))
-	out[0] = resolved
-	copy(out[1:], argv[1:])
-	return out
+	return rewriteBinaryArgv(argv, "zcode", resolveZCodeBinary)
 }
 
 type MulticaConfig struct {
-	Binary         string
-	Profile        string
-	Endpoint       string
-	Workspace      string
-	Issue          string
-	Run            string
-	EventPageLimit int
+	Binary    string
+	Profile   string
+	Endpoint  string
+	Workspace string
+	Issue     string
+	Run       string
 }
 
 // MulticaDefaultProfile is an explicit request to use Multica's root/default
@@ -623,10 +617,6 @@ func (m *multicaAdapter) Cancel(ctx context.Context, req CancelRequest) error {
 	return nil
 }
 
-func multicaScopedArgv(config MulticaConfig, operation string, ref SourceRef, extra ...string) []string {
-	return MulticaArgv(config, operation, extra...)
-}
-
 func genericManifest() Manifest {
 	return baseManifest("generic-process", "0.1.0", "process", "generic-process-json", []CapabilityDeclaration{
 		capDecl(CapabilityLaunch, CapabilitySupported), sameProcessDecl(CapabilityAttach, CapabilitySupported), sameProcessDecl(CapabilitySnapshot, CapabilitySupported),
@@ -873,7 +863,7 @@ func NegotiateInvocation(manifest Manifest, argv []string, name CapabilityName, 
 		if status == "" {
 			status = CapabilitySupported
 		}
-		constraints := cloneMap(declaration.Constraints)
+		constraints := maps.Clone(declaration.Constraints)
 		reason := ""
 		if manifest.Adapter == "hermes" && len(argv) != 0 && (name == CapabilityLaunch || name == CapabilityResultContent) {
 			constraints["required_prompt_delivery"] = PromptDeliveryStdin

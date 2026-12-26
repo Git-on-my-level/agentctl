@@ -28,11 +28,6 @@ func CompileSources(ctx context.Context, inputs []SourceInput, opts CompileOptio
 	return Compiler{Git: NativeGit{}}.Compile(ctx, inputs, opts)
 }
 
-// Compile is the package-level spelling used by the publisher command.
-func Compile(ctx context.Context, inputs []SourceInput, opts CompileOptions) (Bundle, error) {
-	return CompileSources(ctx, inputs, opts)
-}
-
 func (c Compiler) Compile(ctx context.Context, inputs []SourceInput, opts CompileOptions) (Bundle, error) {
 	if len(inputs) == 0 {
 		return Bundle{}, errors.New("at least one knowledge source is required")
@@ -326,7 +321,6 @@ func VerifyBundle(dir string) (Manifest, error) {
 	return m, nil
 }
 
-func Verify(dir string) (Manifest, error) { return VerifyBundle(dir) }
 func sameJSON(a, b any) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)

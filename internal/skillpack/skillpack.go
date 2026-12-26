@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -148,7 +150,7 @@ func Plan(options Options) (Report, error) {
 			}
 			groups[root] = append(groups[root], harness)
 		}
-		roots := sortedKeys(groups)
+		roots := slices.Sorted(maps.Keys(groups))
 		for _, root := range roots {
 			harnesses := uniqueSorted(groups[root])
 			destination := filepath.Join(root, skill.Name)
@@ -778,13 +780,4 @@ func stringSet(values []string) map[string]bool {
 		result[value] = true
 	}
 	return result
-}
-
-func sortedKeys(values map[string][]string) []string {
-	keys := make([]string, 0, len(values))
-	for key := range values {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
 }

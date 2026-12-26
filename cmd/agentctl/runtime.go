@@ -1872,24 +1872,6 @@ func requireRunCapability(probe adapter.ProbeResult, required adapter.Capability
 	return output.NewError(output.CodeCapabilityUnavailable, "required adapter capability is unavailable", false).WithDetail("capability", required)
 }
 
-func ompJSONMode(argv []string) bool {
-	mode := ""
-	for i := 1; i < len(argv); i++ {
-		if argv[i] == "--" {
-			break
-		}
-		if argv[i] == "--mode" && i+1 < len(argv) {
-			mode = argv[i+1]
-			i++
-			continue
-		}
-		if value, found := strings.CutPrefix(argv[i], "--mode="); found {
-			mode = value
-		}
-	}
-	return strings.EqualFold(mode, "json")
-}
-
 func (a *app) attachNative(ctx context.Context, renderer output.Renderer, c common, args []string) *output.Error {
 	if len(args) != 1 {
 		return output.NewError(output.CodeUsage, "usage: agentctl attach <portable-uri>", false)

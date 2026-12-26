@@ -183,14 +183,6 @@ func cloneEntry(entry Entry) Entry {
 	return entry
 }
 
-func cloneEntries(entries []Entry) []Entry {
-	out := make([]Entry, len(entries))
-	for i, entry := range entries {
-		out[i] = cloneEntry(entry)
-	}
-	return out
-}
-
 func sortEntries(entries []Entry) {
 	sort.SliceStable(entries, func(i, j int) bool {
 		return entryIdentity(entries[i]) < entryIdentity(entries[j])

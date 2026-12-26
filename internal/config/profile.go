@@ -106,12 +106,6 @@ func UpsertProfile(cfg Config, name string, profile Profile, overwrite bool) (Co
 	return mergeProfile(cfg, name, profile, overwrite)
 }
 
-// MergeProfile is also available as a method for callers that prefer fluent
-// config construction.
-func (c Config) MergeProfile(name string, profile Profile) (Config, error) {
-	return MergeProfile(c, name, profile)
-}
-
 func mergeProfile(cfg Config, name string, profile Profile, overwrite bool) (Config, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -166,7 +160,7 @@ func cloneAdapters(in map[string]Adapter) map[string]Adapter {
 	}
 	out := make(map[string]Adapter, len(in))
 	for name, adapter := range in {
-		adapter.Environments = cloneEnvironments(adapter.Environments)
+		adapter.Environments = maps.Clone(adapter.Environments)
 		out[name] = adapter
 	}
 	return out

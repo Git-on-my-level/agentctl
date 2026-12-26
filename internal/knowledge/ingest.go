@@ -71,20 +71,6 @@ func IngestSource(reg SourceRegistration, checkoutDir, sourceCommit string) ([]R
 	return records, nil
 }
 
-// IngestLoose is a convenience wrapper for callers onboarding an existing
-// corpus without migration. It does not inspect or modify Git metadata.
-func IngestLoose(reg SourceRegistration, checkoutDir, sourceCommit string) ([]Record, error) {
-	if reg.Mode == ModeStructured {
-		return nil, errors.New("IngestLoose requires a loose or hybrid registration")
-	}
-	return IngestSource(reg, checkoutDir, sourceCommit)
-}
-
-// Ingest is retained as a short, discoverable alias for IngestSource.
-func Ingest(reg SourceRegistration, checkoutDir, sourceCommit string) ([]Record, error) {
-	return IngestSource(reg, checkoutDir, sourceCommit)
-}
-
 func ingestLoose(reg SourceRegistration, root, commit string) ([]Record, error) {
 	max := reg.Ingest.MaxFileBytes
 	if max <= 0 {
@@ -360,35 +346,6 @@ func strconvI(v int) string { return fmt.Sprintf("%d", v) }
 type textSection struct {
 	Title, Text        string
 	StartLine, EndLine int
-}
-
-// Chunk is the public form of a deterministic text chunk. StartLine and
-// EndLine are one-based and inclusive.
-type Chunk struct {
-	Title     string
-	Text      string
-	StartLine int
-	EndLine   int
-}
-
-// ChunkText splits UTF-8 text by headings and a byte bound. The mode is
-// "headings_and_bytes" (the default) or "document". A maxBytes <= 0 uses the
-// stable 8192-byte default.
-func ChunkText(text string, maxBytes int, mode string) []Chunk {
-	if mode == "" {
-		mode = "headings_and_bytes"
-	}
-	sections := []textSection{{Text: text, StartLine: 1, EndLine: lineCount(text)}}
-	if mode == "headings_and_bytes" {
-		sections = headingSections(text)
-	}
-	out := []Chunk{}
-	for _, section := range sections {
-		for _, chunk := range boundedChunks(section, maxBytes) {
-			out = append(out, Chunk{Title: chunk.Title, Text: chunk.Text, StartLine: chunk.StartLine, EndLine: chunk.EndLine})
-		}
-	}
-	return out
 }
 
 func headingSections(s string) []textSection {

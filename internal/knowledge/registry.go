@@ -78,10 +78,6 @@ func ParseSourceRegistrationFile(filename string) (SourceRegistration, error) {
 	return ParseSourceRegistration(b)
 }
 
-// ParseSource and ValidateSource are concise aliases used by CLI adapters.
-func ParseSource(data []byte) (SourceRegistration, error) { return ParseSourceRegistration(data) }
-func ValidateSource(reg SourceRegistration) error         { return ValidateSourceRegistration(reg) }
-
 // ValidateSourceRegistration enforces the schema and the safety invariants
 // which JSON Schema alone cannot express (relative subpaths, explicit globs,
 // and provider URL sanity).

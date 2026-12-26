@@ -2,7 +2,6 @@ package ids
 
 import (
 	"encoding/json"
-	"fmt"
 )
 
 type typedID string
@@ -272,9 +271,4 @@ func (v *RunID) UnmarshalJSON(b []byte) error {
 		*v = RunID(x)
 	}
 	return e
-}
-
-func ValidateTyped(typ Type, value fmt.Stringer) error {
-	_, err := ParseAs(typ, value.String())
-	return err
 }

@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -238,7 +239,7 @@ func cloneCapacity(in *Capacity) *Capacity {
 			for i, candidate := range pool.Candidates {
 				candidate.SwitchThreshold = cloneFloat(candidate.SwitchThreshold)
 				candidate.Windows = append([]string(nil), candidate.Windows...)
-				candidate.Environments = cloneEnvironments(candidate.Environments)
+				candidate.Environments = maps.Clone(candidate.Environments)
 				candidates[i] = candidate
 			}
 			pool.Candidates = candidates

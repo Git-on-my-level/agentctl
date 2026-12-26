@@ -356,7 +356,7 @@ func buildBootstrapStatusAt(home string, expected []string, getenv func(string) 
 	embeddedSkill, embeddedErr := portableasset.Skill()
 	expectedPointer := ""
 	if embeddedErr == nil {
-		expectedPointer = instructionPointerBlock(embeddedSkill.Revision, embeddedSkill.Digest)
+		expectedPointer = instructionPointerBlock()
 	}
 	exactReleaseRevision := "tree:v" + strings.TrimPrefix(strings.SplitN(version, "-", 2)[0], "v")
 	compareEmbeddedRelease := embeddedErr == nil && embeddedSkill.Revision == exactReleaseRevision
@@ -465,7 +465,7 @@ func buildBootstrapStatusAt(home string, expected []string, getenv func(string) 
 	return status
 }
 
-func instructionPointerBlock(revision, skillDigest string) string {
+func instructionPointerBlock() string {
 	return instructionPointerStart + "\n" + instructionPointerBody() + instructionPointerEnd + "\n"
 }
 
@@ -1023,7 +1023,7 @@ func (a *app) bootstrapUpdateOpts(renderer output.Renderer, home string, selecte
 		}
 		result.Actions = append(result.Actions, action)
 	}
-	expectedPointer := instructionPointerBlock(skill.Revision, skill.Digest)
+	expectedPointer := instructionPointerBlock()
 	for _, name := range selected {
 		spec := bootstrapSpec(name)
 		if spec == nil {

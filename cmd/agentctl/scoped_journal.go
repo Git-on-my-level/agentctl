@@ -63,8 +63,3 @@ func (s scopedJournal) AppendEvent(ctx context.Context, e model.Event, raw []byt
 }
 
 var _ agentruntime.Journal = scopedJournal{}
-
-func (s scopedJournal) GetExecutionByMutation(ctx context.Context, k contracts.MutationKey) (v model.Execution, found bool, err error) {
-	err = s.with(ctx, true, func(j *store.Journal) error { v, found, err = j.GetExecutionByMutation(ctx, k); return err })
-	return
-}

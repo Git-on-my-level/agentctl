@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand"
 	"net"
 	"os"
 	"os/exec"
@@ -23,9 +22,7 @@ var (
 	ErrReplay             = errors.New("webhook replay rejected")
 	ErrInvalidAck         = errors.New("invalid callback acknowledgement")
 	ErrExecutableChanged  = errors.New("callback executable changed since plan")
-	ErrInvalidDelivery    = errors.New("invalid delivery record")
 	ErrInvalidUnixSocket  = errors.New("invalid Unix callback socket")
-	ErrUnixUnacknowledged = errors.New("Unix callback send has no acknowledgement")
 )
 
 // DestinationKind is one of the built-in, shell-free callback transports.
@@ -60,7 +57,8 @@ type CommandIdentity struct {
 	Mode   os.FileMode `json:"mode"`
 }
 
-func cloneDestination(d Destination) Destination {
+// Clone returns a deep copy of the destination's mutable fields.
+func (d Destination) Clone() Destination {
 	d.Args = append([]string(nil), d.Args...)
 	d.AllowedHosts = append([]string(nil), d.AllowedHosts...)
 	if d.CommandIdentity != nil {
@@ -213,30 +211,6 @@ func AppendOwnerOnlyFile(path string, event any) error {
 	return f.Sync()
 }
 
-// WriteStdout emits one complete NDJSON callback document. It accepts an
-// io.Writer so a CLI can pass os.Stdout while tests and embedders use a buffer.
-func WriteStdout(w io.Writer, event any) error {
-	if w == nil {
-		return errors.New("stdout writer is nil")
-	}
-	b, err := CanonicalJSON(event)
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-	for len(b) > 0 {
-		n, writeErr := w.Write(b)
-		if writeErr != nil {
-			return writeErr
-		}
-		if n <= 0 || n > len(b) {
-			return io.ErrShortWrite
-		}
-		b = b[n:]
-	}
-	return nil
-}
-
 func ensureOwnerOnlyDir(path string) error {
 	if err := ensureNoSymlink(path); err != nil {
 		return err
@@ -308,7 +282,7 @@ func PlanCommand(d Destination) (CommandPlan, error) {
 	if d.CommandIdentity != nil && (d.CommandIdentity.Device != dev || d.CommandIdentity.Inode != ino || d.CommandIdentity.Mode != mode) {
 		return CommandPlan{}, ErrExecutableChanged
 	}
-	return CommandPlan{Destination: cloneDestination(d), Device: dev, Inode: ino, Mode: mode, Path: d.Path}, nil
+	return CommandPlan{Destination: d.Clone(), Device: dev, Inode: ino, Mode: mode, Path: d.Path}, nil
 }
 
 func (p CommandPlan) Identity() CommandIdentity {
@@ -427,13 +401,6 @@ func SendUnixUnacknowledged(ctx context.Context, path string, body []byte) error
 	return err
 }
 
-// SendUnix is retained as a compatibility alias; it intentionally has
-// unacknowledged semantics. Use SendUnixWithAcknowledgement when delivery
-// proof is required.
-func SendUnix(ctx context.Context, path string, body []byte) error {
-	return SendUnixUnacknowledged(ctx, path, body)
-}
-
 // SendUnixWithAcknowledgement sends a bounded document and waits for the
 // strict callback acknowledgement JSON used by webhook receivers. The
 // acknowledgement is bounded and validated against the same envelope.
@@ -517,76 +484,6 @@ func ClassifyDelivery(status int, err error) RetryClass {
 	return ClassifyHTTP(status, err)
 }
 
-// RetryPolicy bounds attempts and delay. Jitter is supplied by the caller so
-// tests and durable schedulers can use deterministic randomness.
-type RetryPolicy struct {
-	MaxAttempts  int
-	InitialDelay time.Duration
-	MaxDelay     time.Duration
-	Jitter       time.Duration
-}
-
-func (p RetryPolicy) Normalize() RetryPolicy {
-	if p.MaxAttempts <= 0 {
-		p.MaxAttempts = 8
-	}
-	if p.InitialDelay <= 0 {
-		p.InitialDelay = time.Second
-	}
-	if p.MaxDelay <= 0 || p.MaxDelay < p.InitialDelay {
-		p.MaxDelay = 5 * time.Minute
-	}
-	if p.Jitter < 0 {
-		p.Jitter = 0
-	}
-	return p
-}
-
-func (p RetryPolicy) ShouldRetry(attempt int) bool {
-	p = p.Normalize()
-	return attempt >= 0 && attempt < p.MaxAttempts
-}
-
-func (p RetryPolicy) Delay(attempt int, random *rand.Rand) time.Duration {
-	p = p.Normalize()
-	if attempt < 1 {
-		attempt = 1
-	}
-	d := p.InitialDelay
-	for i := 1; i < attempt && d < p.MaxDelay; i++ {
-		d *= 2
-		if d > p.MaxDelay || d < 0 {
-			d = p.MaxDelay
-		}
-	}
-	if d > p.MaxDelay {
-		d = p.MaxDelay
-	}
-	if p.Jitter > 0 {
-		if random == nil {
-			random = rand.New(rand.NewSource(1))
-		}
-		d += time.Duration(random.Int63n(int64(p.Jitter) + 1))
-		if d > p.MaxDelay {
-			d = p.MaxDelay
-		}
-	}
-	return d
-}
-
-// OutboxEntry is the durable, storage-neutral delivery record. A restart
-// resumes this same DeliveryID rather than creating a new event or attempt.
-type OutboxEntry struct {
-	DeliveryID     string    `json:"delivery_id"`
-	SubscriptionID string    `json:"subscription_id"`
-	EventID        string    `json:"event_id"`
-	EventDedupeKey string    `json:"event_dedupe_key"`
-	Attempt        int       `json:"attempt"`
-	NextAttemptAt  time.Time `json:"next_attempt_at"`
-	State          string    `json:"state"`
-	LastError      string    `json:"last_error,omitempty"`
-}
-
 const (
 	DeliveryPending    = "pending"
 	DeliveryAcked      = "acknowledged"
@@ -594,49 +491,3 @@ const (
 	DeliveryPaused     = "paused"
 	DeliveryDeadLetter = "dead_letter"
 )
-
-// RecordResult applies one delivery result without changing the event or
-// delivery ID. The caller persists this value atomically with its receipt.
-func RecordResult(entry OutboxEntry, class RetryClass, attempt int, at time.Time, err error, policy RetryPolicy) (OutboxEntry, error) {
-	if entry.DeliveryID == "" || entry.SubscriptionID == "" || entry.EventID == "" || entry.EventDedupeKey == "" || attempt < 1 {
-		return OutboxEntry{}, ErrInvalidDelivery
-	}
-	entry.Attempt = attempt
-	entry.LastError = ""
-	switch class {
-	case RetryAcknowledged:
-		entry.State = DeliveryAcked
-		entry.NextAttemptAt = time.Time{}
-	case RetryPaused:
-		entry.State = DeliveryPaused
-		entry.NextAttemptAt = time.Time{}
-	case RetryDeadLetter:
-		entry.State = DeliveryDeadLetter
-		entry.NextAttemptAt = time.Time{}
-	case RetryTransient:
-		entry.LastError = redactDeliveryError(err)
-		if !policy.ShouldRetry(attempt) {
-			entry.State = DeliveryDeadLetter
-			entry.NextAttemptAt = time.Time{}
-		} else {
-			entry.State = DeliveryRetry
-			entry.NextAttemptAt = at.Add(policy.Delay(attempt, nil))
-		}
-	default:
-		return OutboxEntry{}, ErrInvalidDelivery
-	}
-	return entry, nil
-}
-
-func redactDeliveryError(err error) string {
-	if err == nil {
-		return ""
-	}
-	// Keep durable errors bounded and avoid persisting arbitrary response bodies
-	// (which may contain credentials or native output).
-	s := err.Error()
-	if len(s) > 256 {
-		s = s[:256]
-	}
-	return s
-}

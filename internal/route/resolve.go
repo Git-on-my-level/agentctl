@@ -3,6 +3,8 @@ package route
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -108,7 +110,7 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 	}
 	workPolicy, ok := policy.WorkTypes[work]
 	if !ok {
-		return ResolveResult{}, fmt.Errorf("unknown work type %q (configured: %s)", work, strings.Join(sortedWorkTypes(policy.WorkTypes), ", "))
+		return ResolveResult{}, fmt.Errorf("unknown work type %q (configured: %s)", work, strings.Join(slices.Sorted(maps.Keys(policy.WorkTypes)), ", "))
 	}
 
 	state := strings.ToLower(strings.TrimSpace(req.State))
@@ -119,7 +121,7 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 	if len(policy.StatePools) > 0 {
 		sp, exists := policy.StatePools[state]
 		if !exists {
-			return ResolveResult{}, fmt.Errorf("unknown state %q (configured: %s)", state, strings.Join(sortedStatePools(policy.StatePools), ", "))
+			return ResolveResult{}, fmt.Errorf("unknown state %q (configured: %s)", state, strings.Join(slices.Sorted(maps.Keys(policy.StatePools)), ", "))
 		}
 		statePolicy = sp
 	} else {
@@ -1072,24 +1074,6 @@ func groupEntriesByPoolOrder(entries []scoredCandidateEntry) [][]scoredCandidate
 		groups[idx] = append(groups[idx], e)
 	}
 	return groups
-}
-
-func sortedWorkTypes(m map[string]config.WorkTypePolicy) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func sortedStatePools(m map[string]config.StatePoolPolicy) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // MapT3Instances maps a list of T3 providerInstanceIds (e.g. claudeAgent,

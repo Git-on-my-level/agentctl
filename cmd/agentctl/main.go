@@ -137,11 +137,6 @@ func newApp() *app {
 	return a
 }
 
-func updateCheckStatePath(_ common) (string, error) {
-	statePath, _, err := updatecheck.DefaultPaths(os.Getenv)
-	return statePath, err
-}
-
 func (a *app) run(ctx context.Context, args []string) int {
 	if len(args) == 1 && args[0] == "_delegate-worker" {
 		defer a.resumePendingUpdate(common{})
@@ -1580,10 +1575,6 @@ func (a *app) acknowledgeExecution(ctx context.Context, c common, id ids.Executi
 func (a *app) acknowledgeRecoveredExecution(ctx context.Context, c common, execution model.Execution, physical ids.ExecutionID, source string) *output.Error {
 	_, problem := a.acknowledgeExecutions(ctx, c, collectionIDs(execution, physical), source)
 	return problem
-}
-
-func openJournalWithRetry(path string, options store.Options) (*store.Journal, error) {
-	return openJournalWithRetryLoop(context.Background(), path, options, false)
 }
 
 func openJournalWithRetryContext(ctx context.Context, path string, options store.Options) (*store.Journal, error) {

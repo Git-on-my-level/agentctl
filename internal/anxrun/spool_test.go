@@ -49,9 +49,9 @@ func (s *recordingSender) Send(_ context.Context, registration Registration) err
 	s.calls = append(s.calls, registration)
 	if len(s.calls) <= s.failures {
 		if s.fatalOnce {
-			return &SendError{Fatal: true, Reason: ReasonCardUnresolved, Detail: "card missing"}
+			return &SendError{Fatal: true, Reason: ReasonCardUnresolved}
 		}
-		return &SendError{Detail: "anx unreachable"}
+		return &SendError{}
 	}
 	return nil
 }
@@ -263,7 +263,7 @@ func TestSendErrorClassification(t *testing.T) {
 	if got := classifyDeadReason(notFound); got != ReasonCardUnresolved {
 		t.Fatalf("reason = %s", got)
 	}
-	transient := &SendError{Detail: "timeout"}
+	transient := &SendError{}
 	if !retryableSendError(transient) {
 		t.Fatal("transient errors must retry")
 	}
