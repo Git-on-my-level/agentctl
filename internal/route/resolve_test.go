@@ -559,6 +559,71 @@ func TestResolveT3FallbackDoesNotRestoreExcludedAliasInstance(t *testing.T) {
 	if err != nil || res.Account != "codex" || res.T3ProviderInstanceID != "codex" {
 		t.Fatalf("mixed T3 synthesis = %+v err=%v, want codex", res, err)
 	}
+
+	// Alias exclusion defined only in another pool (outside the work type's pools)
+	// must still prevent T3 synthesis from resurrecting cursor.
+	p.RoutingPolicy.WorkTypes["codex_only_work"] = config.WorkTypePolicy{
+		Pools:      []string{"fast_cli"},
+		TaskLength: "long",
+	}
+	if res, err := Resolve(ResolveRequest{Work: "codex_only_work", State: "code_only", Mode: ResolveModeT3, Instances: []string{"cursor"}}, p, nil, excl, nil, now); err == nil {
+		t.Fatalf("cross-pool excluded cursor instance was resurrected by T3 synthesis: %+v", res)
+	}
+}
+
+func TestQualityStrictPoolOrderPreservedAfterPreferDedupReplacement(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	exp := now.Add(2 * time.Hour)
+	p := testRoutingProfile(false)
+	p.Capacity.Pools["pool_a"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "codex", Model: "gpt-5.4", Effort: "high", Account: "shared-acct"},
+			{Harness: "codex", Model: "gpt-5.4", Effort: "medium", Account: "acct-a"},
+		},
+	}
+	p.Capacity.Pools["pool_b"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "codex", Model: "gpt-5.4", Effort: "high", Account: "shared-acct"},
+			{Harness: "codex", Model: "gpt-5.4", Effort: "medium", Account: "acct-b"},
+		},
+	}
+	p.RoutingPolicy.WorkTypes["strict_work"] = config.WorkTypePolicy{
+		Pools:         []string{"pool_a", "pool_b"},
+		TaskLength:    "long",
+		QualityStrict: true,
+	}
+	// shared-acct is over ceiling (ineligible), while both acct-a (pool_a) and acct-b (pool_b) are eligible.
+	// Preferring pool_b's alias replaces shared-acct in-place with poolOrder=1, which must NOT invert pool_a ahead of pool_b.
+	in24h := now.Add(24 * time.Hour)
+	facts := &capacity.Facts{
+		SchemaVersion: 1,
+		GeneratedAt:   now,
+		Accounts: []capacity.Account{
+			{ID: "shared-acct", Windows: []capacity.Window{{Name: "5h", UsedRatio: 0.99, ResetsAt: &in24h}}},
+			{ID: "acct-a", Windows: []capacity.Window{{Name: "5h", UsedRatio: 0.50, ResetsAt: &in24h}}},
+			{ID: "acct-b", Windows: []capacity.Window{{Name: "5h", UsedRatio: 0.10, ResetsAt: &in24h}}},
+		},
+	}
+	p.Capacity.Pools["pool_a"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "cursor", Model: "m1", Effort: "high", Account: "shared-acct"},
+			{Harness: "codex", Model: "gpt-5.4", Effort: "medium", Account: "acct-a"},
+		},
+	}
+	p.Capacity.Pools["pool_b"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "cursor-agent", Model: "m1", Effort: "high", Account: "shared-acct"},
+			{Harness: "codex", Model: "gpt-5.4", Effort: "medium", Account: "acct-b"},
+		},
+	}
+	aliasPrefer := []RouteOverride{{ID: "ov-prefer-alias", Action: OverrideActionPrefer, Target: "cursor-agent", ExpiresAt: &exp}}
+	res, err := Resolve(ResolveRequest{Work: "strict_work", State: "code_only", Mode: ResolveModeCLI}, p, facts, aliasPrefer, nil, now)
+	if err != nil {
+		t.Fatalf("Resolve with alias prefer failed: %v", err)
+	}
+	if res.Pool != "pool_a" || res.Account != "acct-a" {
+		t.Fatalf("strict pool priority inverted: got pool=%q account=%q, want pool_a / acct-a", res.Pool, res.Account)
+	}
 }
 
 func TestKnownHostExactPrecedenceOverCaseFoldedThisHost(t *testing.T) {

@@ -692,7 +692,9 @@ func scorePoolSet(
 				if overrideEntryRank(pinned, preferred) > overrideEntryRank(existing.pinned, existing.preferred) {
 					// Preserve the pool whose candidate actually matched the stronger
 					// override (e.g. an alias or pool-targeted pin) so pool-scoped
-					// delegation sees the same match.
+					// delegation sees the same match, while retaining any limit
+					// overrides already attached to the earlier entry.
+					entry.limits.fillMissing(existing.limits)
 					*existing = entry
 				} else {
 					existing.limits.fillMissing(limits)
@@ -713,8 +715,23 @@ func scorePoolSet(
 
 	// In T3 mode with explicit --instances and no matching configured pools,
 	// synthesize candidates directly from the provided instances so fleet-pick-account
-	// fallback stays functional even on minimal configs.
+	// fallback stays functional even on minimal configs. First scan all configured
+	// pools for candidate-level (account/harness/alias/provider) exclusions so an
+	// alias exclusion defined in another pool is never resurrected by synthesis.
 	if len(allEntries) == 0 && t3Mode && len(instanceMap) > 0 {
+		for _, pool := range pools {
+			for _, cand := range pool.Candidates {
+				harness := cand.Harness
+				if canonical, err := launchrecipe.CanonicalHarness(harness); err == nil {
+					harness = canonical
+				}
+				provider := capacity.EffectiveProvider(harness, cand.Account)
+				targetKeys := overrideTargetKeys("", harness, provider, cand.Harness)
+				if directives.isExcluded(cand.Account) || directives.isExcluded(targetKeys...) {
+					recordExcludedT3(cand.Account)
+				}
+			}
+		}
 		allEntries = synthesizeT3Entries(instanceMap, excludedT3Instances, policy, directives)
 	}
 
@@ -863,18 +880,19 @@ func synthesizeT3Entries(instanceMap map[string]string, excludedInstances map[st
 	for _, acct := range accounts {
 		inst := instanceMap[acct]
 		provider := capacity.EffectiveProvider("", acct)
-		if excludedInstances[inst] || directives.isExcluded(acct, inst, provider) {
+		targetKeys := t3SynthTargetKeys(acct, inst, provider)
+		if excludedInstances[inst] || directives.isExcluded(targetKeys...) {
 			continue
 		}
-		pinned := directives.isPinned(acct, inst, provider)
-		preferred := directives.prefersCandidate(acct, inst, provider)
+		pinned := directives.isPinned(targetKeys...)
+		preferred := !pinned && directives.prefersCandidate(acct, targetKeys...)
 		out = append(out, scoredCandidateEntry{
 			candidate:    config.CapacityCandidate{Harness: provider, Account: acct},
 			provider:     provider,
 			t3InstanceID: inst,
 			routingMode:  policy.AccountRoutingMode(acct),
 			allowExpl:    pinned || preferred,
-			limits:       directives.limitsFor(acct, inst, provider),
+			limits:       directives.limitsFor(acct, targetKeys...),
 			pinned:       pinned,
 			preferred:    preferred,
 		})
@@ -1152,17 +1170,32 @@ func filterEntries(entries []scoredCandidateEntry, keep func(scoredCandidateEntr
 	return out
 }
 
+func t3SynthTargetKeys(acct, inst, provider string) []string {
+	aliases := []string{acct, inst, provider}
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "cursor":
+		aliases = append(aliases, "cursor-agent")
+	case "claude":
+		aliases = append(aliases, "claude-code")
+	case "antigravity":
+		aliases = append(aliases, "antigravity-cloud")
+	}
+	return aliases
+}
+
 func groupEntriesByPoolOrder(entries []scoredCandidateEntry) [][]scoredCandidateEntry {
-	var groups [][]scoredCandidateEntry
-	byOrder := map[int]int{}
+	byOrder := map[int][]scoredCandidateEntry{}
+	var orders []int
 	for _, e := range entries {
-		idx, ok := byOrder[e.poolOrder]
-		if !ok {
-			idx = len(groups)
-			byOrder[e.poolOrder] = idx
-			groups = append(groups, nil)
+		if _, ok := byOrder[e.poolOrder]; !ok {
+			orders = append(orders, e.poolOrder)
 		}
-		groups[idx] = append(groups[idx], e)
+		byOrder[e.poolOrder] = append(byOrder[e.poolOrder], e)
+	}
+	sort.Ints(orders)
+	groups := make([][]scoredCandidateEntry, 0, len(orders))
+	for _, order := range orders {
+		groups = append(groups, byOrder[order])
 	}
 	return groups
 }
