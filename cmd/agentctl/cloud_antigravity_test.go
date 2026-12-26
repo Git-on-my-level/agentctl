@@ -104,6 +104,29 @@ func TestAntigravityCloudDelegateNotSignedIn(t *testing.T) {
 	}
 }
 
+func TestAntigravityCloudDelegateQuotaExhaustedFailsFast(t *testing.T) {
+	f := antigravityCloudFixture(t)
+	script := `#!/bin/sh
+log=; prev=
+for a; do [ "$prev" = --log-file ] && log=$a; prev=$a; done
+printf 'Using cloud project "widgets" (id=7d1e2f30-aaaa-4bbb-8ccc-1234567890ab)\n' >> "$log"
+printf 'Created conversation 0b6c1f9e-4a1d-4c57-9a2e-1f3b5c7d9e0a (backend=BACKEND_TYPE_REMOTE_AICODE)\n' >> "$log"
+printf "SendUserMessage failed: resource_exhausted: You've used today's allowance of remote agent environment time, so a new environment can't start right now.\r\n"
+sleep 30
+`
+	if err := os.WriteFile(filepath.Join(f.root, "agy"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	code, out := f.invoke("PRIVATE PROMPT", "--wait")
+	if code == 0 || !strings.Contains(out, `"code":"antigravity_cloud_quota_exhausted"`) || !strings.Contains(out, `"kind":"quota"`) || !strings.Contains(out, "resource_exhausted") {
+		t.Fatalf("delegate: %d %s", code, out)
+	}
+	if time.Since(started) > 10*time.Second {
+		t.Fatalf("did not fail fast: %s", time.Since(started))
+	}
+}
+
 func TestAntigravityCloudDelegateKeepsRecoveryCodes(t *testing.T) {
 	for _, tc := range []struct{ name, script, code string }{
 		{"exit", "exit 1", "cloud_receipt_missing"},

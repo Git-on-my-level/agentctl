@@ -18,6 +18,10 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/testutil"
 )
 
+func projectInbox(execution model.Execution, now time.Time, staleAfter time.Duration, acks store.AcknowledgementIndex, mode output.Mode) (inboxExecution, bool) {
+	return projectInboxAt(execution, time.Time{}, now, staleAfter, acks, mode)
+}
+
 func TestInboxStaleBoundUsesLastVerifiedObservation(t *testing.T) {
 	now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 	fresh := model.Execution{State: model.StateRunning, Liveness: model.LivenessAlive, Observation: model.Observation{ObservedAt: now.Add(-10 * time.Minute), Source: model.ObservationStatusAPI, Integrity: model.IntegrityVerified}}

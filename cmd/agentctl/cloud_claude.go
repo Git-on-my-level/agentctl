@@ -10,15 +10,10 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/output"
 )
 
-// claudeCloudRunTag is the Agentctl-Run trailer value of one claude-cloud
-// delegation: the first 8 hex characters of sha256("claude-cloud:" + profile +
+// cloudRunTag is the Agentctl-Run trailer value of one asynchronous cloud
+// delegation: the first 8 hex characters of sha256(harness + ":" + profile +
 // ":" + request_key). --plan and the live launch derive the same tag, and a
 // retry with the same key keeps it.
-func claudeCloudRunTag(profile, requestKey string) string {
-	return cloudRunTag("claude-cloud", profile, requestKey)
-}
-
-// cloudRunTag applies the same derivation to any asynchronous cloud harness.
 func cloudRunTag(harness, profile, requestKey string) string {
 	sum := sha256.Sum256([]byte(harness + ":" + profile + ":" + strings.TrimSpace(requestKey)))
 	return hex.EncodeToString(sum[:])[:8]

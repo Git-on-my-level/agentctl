@@ -667,4 +667,44 @@ func TestPoolOverridesHonorConfiguredHarnessAlias(t *testing.T) {
 	if problem != nil || sel.capacity == nil || len(sel.capacity.Considered) != 1 || sel.capacity.Considered[0].Threshold != 0.90 || !sel.capacity.Considered[0].Eligible {
 		t.Fatalf("account ceiling precedence failed: sel=%+v problem=%v", sel.capacity, problem)
 	}
+
+	// Excluding every candidate in an explicit pool must fail closed with delegate_pool_excluded,
+	// distinct from delegate_pool_explicit_only, rather than restoring excluded candidates.
+	_, problem = runSelect(singleProfile, []route.RouteOverride{exclAlias})
+	if problem == nil || problem.Code != output.CodeCapabilityUnavailable || problem.Details["diagnostic_code"] != "delegate_pool_excluded" || problem.Details["pool"] != "work" {
+		t.Fatalf("all-excluded pool = %#v, want delegate_pool_excluded", problem)
+	}
+
+	// Work-based routing with shared explicit_only account across canonical and alias pools:
+	// Resolve picks the alias-matching pool so pool-scoped selection also unlocks explicit_only.
+	sharedProfile := baseProfile(nil, explicitAccounts)
+	sharedProfile.Capacity.Pools = map[string]config.CapacityPool{
+		"pool-canonical": {Candidates: []config.CapacityCandidate{{Harness: "cursor", Model: "cursor-grok-4.6-high", Account: "cursor-1"}}},
+		"pool-alias":     {Candidates: []config.CapacityCandidate{cursorAliasCand}},
+	}
+	sharedProfile.RoutingPolicy.WorkTypes["coding"] = config.WorkTypePolicy{Pools: []string{"pool-canonical", "pool-alias"}, TaskLength: "long"}
+	resolved, err := route.Resolve(route.ResolveRequest{Work: "coding", State: "code_only", Mode: route.ResolveModeCLI}, sharedProfile, nil, []route.RouteOverride{pinAlias}, nil, now)
+	if err != nil || resolved.Pool != "pool-alias" {
+		t.Fatalf("route.Resolve shared alias pin = %+v err=%v, want pool-alias", resolved, err)
+	}
+	if _, err := route.SaveOverrides(overridesPath, []route.RouteOverride{pinAlias}, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	a.now = func() time.Time { return now }
+	journalRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel, problem = a.selectDelegatePool(
+		context.Background(),
+		common{journalPath: filepath.Join(journalRoot, "state", "journal.db")},
+		sharedProfile,
+		delegation.Selector{Pool: resolved.Pool, Work: "coding"},
+		cloudEnvironmentRequest{},
+	)
+	if problem != nil || sel.capacity == nil || sel.capacity.Pool != "pool-alias" || sel.capacity.Account != "cursor-1" {
+		t.Fatalf("work-based pool re-selection after alias pin = %+v problem=%v, want pool-alias/cursor-1", sel, problem)
+	}
 }

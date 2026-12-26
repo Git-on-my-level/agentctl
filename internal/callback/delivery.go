@@ -192,14 +192,17 @@ func AppendOwnerOnlyFile(path string, event any) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
 		return err
 	}
 	if _, err := f.Write(append(b, '\n')); err != nil {
+		_ = f.Close()
 		return err
 	}
-	return f.Sync()
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	return errors.Join(syncErr, closeErr)
 }
 
 func ensureOwnerOnlyDir(path string) error {

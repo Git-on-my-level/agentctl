@@ -168,6 +168,9 @@ func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.P
 		}
 	}
 	viable = filterPoolCandidatesByOverrides(viable, selector.Pool, activeOverrides)
+	if len(viable) == 0 {
+		return poolSelection{}, delegateError(output.CodeCapabilityUnavailable, "delegate_pool_excluded", "all pool candidates are excluded by active route overrides").WithDetail("pool", selector.Pool)
+	}
 	for _, item := range viable {
 		harness, configuredHarness := poolCandidateHarnesses(item)
 		cand := capacity.Candidate{
@@ -465,7 +468,7 @@ func filterPoolCandidatesByOverrides(viable []viablePoolCandidate, poolName stri
 		}
 	}
 	if len(kept) == 0 {
-		kept = viable
+		return nil
 	}
 	var pinned []viablePoolCandidate
 	for _, item := range kept {

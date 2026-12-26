@@ -2673,6 +2673,8 @@ func allowlistedFailureMessage(failure model.OutcomeFailure) string {
 		return adapter.AntigravityCloudAuthMessage
 	case adapter.AntigravityCloudOnboardingRequired:
 		return adapter.AntigravityCloudOnboardingMessage
+	case adapter.AntigravityCloudQuotaExhausted:
+		return adapter.AntigravityCloudQuotaMessage
 	case "approval_required":
 		return failureMessageApproval
 	case "quota_exceeded":
@@ -2804,6 +2806,8 @@ func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, provid
 		return diagnosticCode, "authentication", "", false
 	case adapter.AntigravityCloudOnboardingRequired:
 		return diagnosticCode, "configuration", "", false
+	case adapter.AntigravityCloudQuotaExhausted:
+		return diagnosticCode, "quota", "", false
 	case cursorcloud.DiagnosticRepoNotConnected, cursorcloud.DiagnosticAccessUnavailable, cursorcloud.DiagnosticModelInvalid, cursorcloud.DiagnosticRequestInvalid, cursorcloud.DiagnosticReceiptMismatch, cursorcloud.DiagnosticAgentUnavailable:
 		return diagnosticCode, "configuration", "", false
 	case cursorcloud.DiagnosticQuotaExhausted:

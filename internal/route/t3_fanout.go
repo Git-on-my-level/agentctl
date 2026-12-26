@@ -171,24 +171,32 @@ func hasPinnedLinkedHost(ranked []LinkedHost, directives overrideDirectives) boo
 // ambiguous multi-matches deterministically.
 func knownHost(name string, profile config.Profile) (string, bool, error) {
 	if profile.Route != nil {
+		if profile.Route.ThisHost != "" && profile.Route.ThisHost == name {
+			return profile.Route.ThisHost, true, nil
+		}
+		if id, ok := profile.Route.Hosts[name]; ok && id != "" {
+			return id, true, nil
+		}
+		for _, id := range profile.Route.Hosts {
+			if id != "" && id == name {
+				return id, true, nil
+			}
+		}
+	}
+	if profile.RoutingPolicy != nil && len(profile.RoutingPolicy.HostCapabilities) > 0 {
+		if _, ok := profile.RoutingPolicy.HostCapabilities[name]; ok {
+			return name, true, nil
+		}
+	}
+	if profile.Route != nil {
 		if profile.Route.ThisHost != "" && strings.EqualFold(profile.Route.ThisHost, name) {
 			return profile.Route.ThisHost, true, nil
 		}
-		if id, ok := profile.Route.Hosts[name]; ok {
-			return id, true, nil
-		}
-		aliases := make([]string, 0, len(profile.Route.Hosts))
-		for alias := range profile.Route.Hosts {
-			aliases = append(aliases, alias)
-		}
-		sort.Strings(aliases)
-		var exactID string
 		var foldedIDs []string
 		seenFolded := map[string]bool{}
-		for _, alias := range aliases {
-			id := profile.Route.Hosts[alias]
-			if id == name {
-				exactID = id
+		for alias, id := range profile.Route.Hosts {
+			if id == "" {
+				continue
 			}
 			if strings.EqualFold(alias, name) || strings.EqualFold(id, name) {
 				if !seenFolded[id] {
@@ -196,9 +204,6 @@ func knownHost(name string, profile config.Profile) (string, bool, error) {
 					foldedIDs = append(foldedIDs, id)
 				}
 			}
-		}
-		if exactID != "" {
-			return exactID, true, nil
 		}
 		if len(foldedIDs) == 1 {
 			return foldedIDs[0], true, nil
@@ -209,23 +214,18 @@ func knownHost(name string, profile config.Profile) (string, bool, error) {
 		}
 	}
 	if profile.RoutingPolicy != nil && len(profile.RoutingPolicy.HostCapabilities) > 0 {
-		if _, ok := profile.RoutingPolicy.HostCapabilities[name]; ok {
-			return name, true, nil
-		}
 		var matches []string
 		for host := range profile.RoutingPolicy.HostCapabilities {
 			if strings.EqualFold(host, name) {
 				matches = append(matches, host)
 			}
 		}
-		switch len(matches) {
-		case 1:
+		if len(matches) == 1 {
 			return matches[0], true, nil
-		default:
-			if len(matches) > 1 {
-				sort.Strings(matches)
-				return "", false, fmt.Errorf("ambiguous host_capabilities entries for host %q: %s", name, strings.Join(matches, ", "))
-			}
+		}
+		if len(matches) > 1 {
+			sort.Strings(matches)
+			return "", false, fmt.Errorf("ambiguous host_capabilities entries for host %q: %s", name, strings.Join(matches, ", "))
 		}
 	}
 	return "", false, nil

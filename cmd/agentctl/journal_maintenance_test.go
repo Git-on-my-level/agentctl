@@ -16,6 +16,11 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/testutil"
 )
 
+func (a *app) maintainJournal(ctx context.Context, c common, path string) error {
+	_, err := a.maintainJournalCursor(ctx, c, path, nil)
+	return err
+}
+
 func TestJournalMaintenanceDefaultCutoffKillSwitchAndBothAuthorities(t *testing.T) {
 	root := testutil.TempDir(t)
 	path := filepath.Join(root, "state", "journal.db")

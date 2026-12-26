@@ -893,10 +893,6 @@ type bootstrapUpdateOptions struct {
 	ConfigPath            string
 }
 
-func (a *app) bootstrapUpdate(renderer output.Renderer, home string, selected []string, targetOverride string, dryRun bool) *output.Error {
-	return a.bootstrapUpdateOpts(renderer, home, selected, bootstrapUpdateOptions{TargetOverride: targetOverride, DryRun: dryRun})
-}
-
 func resolveInstructionPointerPolicy(configPath string, noInstructionPointers bool) (string, *output.Error) {
 	if noInstructionPointers {
 		return "off", nil

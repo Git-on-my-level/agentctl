@@ -305,3 +305,68 @@ func TestAntigravityCloudLogPollSplitLineWithTrailingPartial(t *testing.T) {
 		t.Fatalf("partial = %q", string(l.partial))
 	}
 }
+
+func TestAntigravityCloudQuotaExhaustedFailsFastAndTerminatesChild(t *testing.T) {
+	const quotaLine = "SendUserMessage failed: resource_exhausted: You've used today's allowance of remote agent environment time, so a new environment can't start right now. Your conversations are saved, and the allowance resets at midnight Pacific Time."
+	preStartLines := `printf 'I0101 10:00:00.000 1 x.go:1] Using cloud project "My Project" (id=` + agyProjectFixture + `)\n' >> "$log"
+printf 'I0101 10:00:00.100 1 x.go:2] Created conversation ` + agyConversationFixture + ` (backend=BACKEND_TYPE_REMOTE_AICODE)\n' >> "$log"`
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "terminal after conversation created",
+			body: "trap '' HUP\n" + preStartLines + "\nprintf '%s\\r\\n' \"" + quotaLine + "\"\nsleep 30",
+		},
+		{
+			name: "log file after conversation created",
+			body: "trap '' HUP\n" + preStartLines + "\nprintf 'E0101 10:00:00.200 1 x.go:3] %s\\n' \"" + quotaLine + "\" >> \"$log\"\nsleep 30",
+		},
+		{
+			name: "wrapped TUI allowance message",
+			body: preStartLines + "\nprintf 'You'\\''ve used today'\\''s allowance of remote\\r\\nagent environment time, so a new environment can'\\''t start right now.\\r\\n'\nsleep 30",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shortenAgyTimers(t)
+			// Keep startup timeout well above our fast-fail assertion.
+			AntigravityCloudStartupTimeout = 30 * time.Second
+			bin := writeFakeAgy(t, tc.body)
+			started := time.Now()
+			result := launchAgy(t, bin, "task")
+			elapsed := time.Since(started)
+			if result.Success || result.State != StateFailed {
+				t.Fatalf("result = %+v", result)
+			}
+			if result.Data["diagnostic_code"] != AntigravityCloudQuotaExhausted {
+				t.Fatalf("diagnostic_code = %v, want %s (result=%+v)", result.Data["diagnostic_code"], AntigravityCloudQuotaExhausted, result)
+			}
+			if result.Error != AntigravityCloudQuotaMessage {
+				t.Fatalf("error = %q, want %q", result.Error, AntigravityCloudQuotaMessage)
+			}
+			if result.Data["client_conversation_id"] != agyConversationFixture || result.Data["session_id"] != nil {
+				t.Fatalf("conversation/session metadata = %+v", result.Data)
+			}
+			if logs := agyLogs(t); len(logs) != 1 || result.Data["log_path"] != logs[0] {
+				t.Fatalf("log not kept: %v %v", logs, result.Data["log_path"])
+			}
+			if elapsed > 8*time.Second {
+				t.Fatalf("did not fast-fail and terminate stuck agy: %s", elapsed)
+			}
+		})
+	}
+
+	t.Run("ignores prompt echo", func(t *testing.T) {
+		shortenAgyTimers(t)
+		bin := writeFakeAgy(t, `printf '> Fix `+quotaLine+`\r\n'
+printf 'prompt: `+quotaLine+`\n' >> "$log"
+sleep 0.2
+`+agyLaunchLines+`
+sleep 30`)
+		result := launchAgy(t, bin, "Fix "+quotaLine)
+		if !result.Success || result.Data["uvm_id"] != agyVMFixture {
+			t.Fatalf("prompt echo false-triggered quota exhaustion: %+v", result)
+		}
+	})
+}

@@ -579,6 +579,16 @@ type poolScoreOutcome struct {
 	pinnedMatch bool
 }
 
+func overrideEntryRank(pinned, preferred bool) int {
+	if pinned {
+		return 2
+	}
+	if preferred {
+		return 1
+	}
+	return 0
+}
+
 func scorePoolSet(
 	poolNames []string,
 	isCloud bool,
@@ -595,17 +605,32 @@ func scorePoolSet(
 ) (poolScoreOutcome, error) {
 	var allEntries []scoredCandidateEntry
 	seen := map[string]int{}
+	var excludedT3Instances map[string]bool
+	recordExcludedT3 := func(account string) {
+		if !t3Mode || len(instanceMap) == 0 {
+			return
+		}
+		if inst, ok := lookupT3Instance(account, instanceMap); ok {
+			if excludedT3Instances == nil {
+				excludedT3Instances = map[string]bool{}
+			}
+			excludedT3Instances[inst] = true
+		}
+	}
 	pools := map[string]config.CapacityPool{}
 	if profile.Capacity != nil {
 		pools = profile.Capacity.Pools
 	}
 
 	for poolOrder, poolName := range poolNames {
-		if directives.isExcluded(poolName) {
-			continue
-		}
 		pool, ok := pools[poolName]
 		if !ok {
+			continue
+		}
+		if directives.isExcluded(poolName) {
+			for _, cand := range pool.Candidates {
+				recordExcludedT3(cand.Account)
+			}
 			continue
 		}
 		for _, cand := range pool.Candidates {
@@ -616,6 +641,7 @@ func scorePoolSet(
 			provider := capacity.EffectiveProvider(harness, cand.Account)
 			targetKeys := overrideTargetKeys(poolName, harness, provider, cand.Harness)
 			if directives.isExcluded(cand.Account) || directives.isExcluded(targetKeys...) {
+				recordExcludedT3(cand.Account)
 				continue
 			}
 			if isCloud && strings.TrimSpace(repo) != "" && launchrecipe.RequiresCloudEnvironment(harness) {
@@ -646,23 +672,9 @@ func scorePoolSet(
 			routingMode := policy.AccountRoutingMode(cand.Account)
 			allowExpl := pinned || preferred
 
-			dedupKey := strings.Join([]string{harness, cand.Model, cand.Effort, cand.Account}, "\x00")
-			if existingIdx, dup := seen[dedupKey]; dup {
-				if pinned {
-					allEntries[existingIdx].pinned = true
-					allEntries[existingIdx].allowExpl = true
-				}
-				if preferred {
-					allEntries[existingIdx].preferred = true
-					allEntries[existingIdx].allowExpl = true
-				}
-				allEntries[existingIdx].limits.fillMissing(limits)
-				continue
-			}
-			seen[dedupKey] = len(allEntries)
 			cCopy := cand
 			cCopy.Harness = harness
-			allEntries = append(allEntries, scoredCandidateEntry{
+			entry := scoredCandidateEntry{
 				pool:         poolName,
 				poolOrder:    poolOrder,
 				candidate:    cCopy,
@@ -673,7 +685,22 @@ func scorePoolSet(
 				limits:       limits,
 				pinned:       pinned,
 				preferred:    preferred,
-			})
+			}
+			dedupKey := strings.Join([]string{harness, cand.Model, cand.Effort, cand.Account}, "\x00")
+			if existingIdx, dup := seen[dedupKey]; dup {
+				existing := &allEntries[existingIdx]
+				if overrideEntryRank(pinned, preferred) > overrideEntryRank(existing.pinned, existing.preferred) {
+					// Preserve the pool whose candidate actually matched the stronger
+					// override (e.g. an alias or pool-targeted pin) so pool-scoped
+					// delegation sees the same match.
+					*existing = entry
+				} else {
+					existing.limits.fillMissing(limits)
+				}
+				continue
+			}
+			seen[dedupKey] = len(allEntries)
+			allEntries = append(allEntries, entry)
 		}
 	}
 
@@ -688,7 +715,7 @@ func scorePoolSet(
 	// synthesize candidates directly from the provided instances so fleet-pick-account
 	// fallback stays functional even on minimal configs.
 	if len(allEntries) == 0 && t3Mode && len(instanceMap) > 0 {
-		allEntries = synthesizeT3Entries(instanceMap, policy, directives)
+		allEntries = synthesizeT3Entries(instanceMap, excludedT3Instances, policy, directives)
 	}
 
 	if len(allEntries) == 0 {
@@ -798,13 +825,9 @@ func appendOverriddenEntries(
 				}
 			}
 			dedupKey := strings.Join([]string{harness, cand.Model, cand.Effort, cand.Account}, "\x00")
-			if _, dup := seen[dedupKey]; dup {
-				continue
-			}
-			seen[dedupKey] = len(entries)
 			cCopy := cand
 			cCopy.Harness = harness
-			entries = append(entries, scoredCandidateEntry{
+			entry := scoredCandidateEntry{
 				pool:         poolName,
 				poolOrder:    len(pools) + 1,
 				candidate:    cCopy,
@@ -815,13 +838,22 @@ func appendOverriddenEntries(
 				limits:       directives.limitsFor(cand.Account, targetKeys...),
 				pinned:       pinned,
 				preferred:    preferred,
-			})
+			}
+			if existingIdx, dup := seen[dedupKey]; dup {
+				existing := &entries[existingIdx]
+				if overrideEntryRank(pinned, preferred) > overrideEntryRank(existing.pinned, existing.preferred) {
+					*existing = entry
+				}
+				continue
+			}
+			seen[dedupKey] = len(entries)
+			entries = append(entries, entry)
 		}
 	}
 	return entries
 }
 
-func synthesizeT3Entries(instanceMap map[string]string, policy *config.RoutingPolicy, directives overrideDirectives) []scoredCandidateEntry {
+func synthesizeT3Entries(instanceMap map[string]string, excludedInstances map[string]bool, policy *config.RoutingPolicy, directives overrideDirectives) []scoredCandidateEntry {
 	accounts := make([]string, 0, len(instanceMap))
 	for acct := range instanceMap {
 		accounts = append(accounts, acct)
@@ -831,7 +863,7 @@ func synthesizeT3Entries(instanceMap map[string]string, policy *config.RoutingPo
 	for _, acct := range accounts {
 		inst := instanceMap[acct]
 		provider := capacity.EffectiveProvider("", acct)
-		if directives.isExcluded(acct, inst, provider) {
+		if excludedInstances[inst] || directives.isExcluded(acct, inst, provider) {
 			continue
 		}
 		pinned := directives.isPinned(acct, inst, provider)
