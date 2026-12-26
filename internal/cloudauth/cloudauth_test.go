@@ -307,3 +307,40 @@ func TestCodexCloudProbeIsolatesHome(t *testing.T) {
 		t.Fatalf("codex-2 CODEX_HOME = %q err=%v, want %q", got, err, wantWrapper)
 	}
 }
+
+func TestDecodeClaudeStatusToleratesBracesInBanner(t *testing.T) {
+	stdout := []byte("notice: using profile {default}\n" + `{"loggedIn":true,"authMethod":"claude.ai"}` + "\n")
+	got := classifyClaude(Check{Harness: ClaudeCloud, Executable: "claude"}, stdout, 0, fixedNow)
+	if got.Status != StatusOK || got.AuthMethod != "claude.ai" {
+		t.Fatalf("classifyClaude with braced banner = %+v, want StatusOK", got)
+	}
+}
+
+func TestClaudeGuidanceBareLauncherIgnoresCWDSpoof(t *testing.T) {
+	cwd := t.TempDir()
+	pathDir := t.TempDir()
+	t.Setenv("PATH", pathDir)
+	t.Setenv("HOME", t.TempDir())
+	script(t, cwd, "claude-2-cloud", "exit 0")
+	t.Chdir(cwd)
+
+	got := RefreshGuidance(ClaudeCloud, "claude-2")
+	if len(got.Argv) == 0 || got.Argv[0] != "env" {
+		t.Fatalf("bare claude-2 trusted CWD claude-2-cloud file not on PATH: %+v", got)
+	}
+}
+
+func TestEvaluateDeduplicatesAndSortsUnavailableAdapters(t *testing.T) {
+	probe := func(_ context.Context, harness, exe string, _ time.Time) Check {
+		return Check{Harness: harness, Executable: exe, Status: StatusAuthRequired}
+	}
+	report := Evaluate(context.Background(), []Target{
+		{Harness: CodexCloud, Scope: ScopeAdapter, Executable: "codex-a"},
+		{Harness: ClaudeCloud, Scope: ScopeAdapter, Executable: "claude-a"},
+		{Harness: CodexCloud, Scope: ScopeAdapter, Executable: "codex-b"},
+	}, fixedNow, probe)
+	want := []string{ClaudeCloud, CodexCloud}
+	if !slices.Equal(report.UnavailableAdapters, want) {
+		t.Fatalf("UnavailableAdapters = %v, want %v", report.UnavailableAdapters, want)
+	}
+}

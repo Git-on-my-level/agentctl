@@ -531,3 +531,67 @@ func TestSelectCrossProviderPermutationInvariant(t *testing.T) {
 		}
 	}
 }
+
+func TestEffectiveProviderHarnessAliases(t *testing.T) {
+	for input, want := range map[string]string{
+		"claude-code":  "claude",
+		"claude":       "claude",
+		"claude-cloud": "claude",
+		"cursor-agent": "cursor",
+		"cursor":       "cursor",
+		"agy":          "gemini",
+		"antigravity":  "gemini",
+		"oh-my-pi":     "omp",
+		"omp":          "omp",
+	} {
+		if got := EffectiveProvider(input, "acct-1"); got != want {
+			t.Fatalf("EffectiveProvider(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestSelectEmptyCandidatesAndNonFiniteScoringSafe(t *testing.T) {
+	empty := Select(Input{Now: testNow})
+	if empty.Index != -1 {
+		t.Fatalf("empty candidates Index = %d, want -1", empty.Index)
+	}
+
+	nan := math.NaN()
+	inf := math.Inf(1)
+	scoring := ScoringPolicy{
+		BaseCeilingLong:       nan,
+		BaseCeilingShort:      inf,
+		ShortWindowCeiling:    nan,
+		FinalDrainHours:       nan,
+		FinalDrainCeiling:     inf,
+		BankedResetUnlockDays: nan,
+		CoResetHours:          nan,
+		LaunchDebitLong:       inf,
+		LaunchDebitShort:      nan,
+	}
+	reset := testNow.Add(24 * time.Hour)
+	facts := &Facts{
+		SchemaVersion: 1,
+		GeneratedAt:   testNow,
+		Accounts: []Account{
+			{ID: "a1", Windows: []Window{{Name: "weekly", UsedRatio: 0.2, ResetsAt: &reset}}},
+		},
+	}
+	got := Select(Input{
+		Candidates: []Candidate{
+			{Account: "a1", CeilingOverride: &nan, ReservePerDay: nan, ReserveOverride: &inf},
+		},
+		Facts:       facts,
+		LaunchDebit: nan,
+		Scoring:     &scoring,
+		MaxAge:      time.Hour,
+		Now:         testNow,
+	})
+	if got.Index != 0 || len(got.Evaluations) != 1 {
+		t.Fatalf("unexpected non-finite selection: %+v", got)
+	}
+	ev := got.Evaluations[0]
+	if math.IsNaN(ev.EffectiveCeiling) || math.IsInf(ev.EffectiveCeiling, 0) || math.IsNaN(ev.ReservePerDay) || math.IsInf(ev.ReservePerDay, 0) {
+		t.Fatalf("non-finite values leaked into evaluation: %+v", ev)
+	}
+}

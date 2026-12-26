@@ -185,7 +185,10 @@ func (b SupervisorExecutions) ApplyProbe(ctx context.Context, id string, result 
 		integrity = model.IntegrityDegraded
 	}
 	targetLiveness := normalizeLiveness(result.Liveness, livenessForState(state, execution.Liveness))
-	targetSourceState := sourceState(result.State)
+	targetSourceState := execution.SourceState
+	if result.State != "" {
+		targetSourceState = sourceState(result.State)
+	}
 	if unchangedUnreachableUnknown(execution, state, targetLiveness, targetSourceState, source, integrity) {
 		// Reprobing an authority that cannot be observed after restart adds no new
 		// evidence once the normalized envelope already records that uncertainty.
@@ -204,7 +207,7 @@ func (b SupervisorExecutions) ApplyProbe(ctx context.Context, id string, result 
 		}
 		execution.State = state
 		execution.SourceState = targetSourceState
-		if state.Terminal() {
+		if state.Terminal() && execution.TerminalAt == nil {
 			execution.TerminalAt = &observedAt
 		}
 	}
@@ -336,16 +339,28 @@ func (b OutboxBridge) Pending(ctx context.Context) ([]supervisor.Delivery, error
 	return result, nil
 }
 func (b OutboxBridge) Ack(ctx context.Context, id string) error {
+	if b.Store == nil {
+		return errors.New("durable outbox is required")
+	}
 	return b.Store.MarkAcknowledged(ctx, id)
 }
 func (b OutboxBridge) Retry(ctx context.Context, id string, next time.Time, reason string) error {
+	if b.Store == nil {
+		return errors.New("durable outbox is required")
+	}
 	return b.Store.ScheduleRetry(ctx, id, next, bounded(reason, 256))
 }
 func (b OutboxBridge) DeadLetter(ctx context.Context, id, reason string) error {
+	if b.Store == nil {
+		return errors.New("durable outbox is required")
+	}
 	return b.Store.MarkDeadLetter(ctx, id, bounded(reason, 256))
 }
 
 func (b OutboxBridge) BeginAttempt(ctx context.Context, id string) (supervisor.Delivery, error) {
+	if b.Store == nil {
+		return supervisor.Delivery{}, errors.New("durable outbox is required")
+	}
 	starter, ok := b.Store.(AttemptStartingOutbox)
 	if !ok {
 		return supervisor.Delivery{}, supervisor.ErrAttemptStartUnsupported

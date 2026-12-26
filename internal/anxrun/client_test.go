@@ -280,3 +280,12 @@ func TestCLISenderNonJSONEnvelopeIsRetryable(t *testing.T) {
 		t.Fatal("garbage envelope must not dead-letter")
 	}
 }
+
+func TestKnownANXCodeIncludesIdempotencyConflict(t *testing.T) {
+	if got := knownANXCode("idempotency_conflict"); got != "idempotency_conflict" {
+		t.Fatalf("knownANXCode(idempotency_conflict) = %q, want idempotency_conflict", got)
+	}
+	if !fatalANXCode("idempotency_conflict") || reasonForCode("idempotency_conflict") != ReasonConflict {
+		t.Fatalf("idempotency_conflict classification inconsistent")
+	}
+}

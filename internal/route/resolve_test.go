@@ -1,6 +1,7 @@
 package route
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -368,5 +369,129 @@ func TestResolveLocalExcludeAndExplicitOnlyCloudNoFallback(t *testing.T) {
 	ranked, err := rankLinkedHosts(linked, "m1-mac-studio", nil, profile, directives)
 	if err != nil || len(ranked) != 3 || ranked[0].Host != "multica-worker-1" || ranked[1].Host != "omi-mac-mini" || ranked[2].Host != "omi-control-01" {
 		t.Fatalf("excluded host ranking broke caller order: %+v err=%v", ranked, err)
+	}
+}
+
+func TestCapabilitiesOfCaseVariantDeterminism(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	makeProfile := func(thisHost string, hostCaps map[string][]string) config.Profile {
+		p := testRoutingProfile(false)
+		p.Route = &config.Route{ThisHost: thisHost}
+		p.RoutingPolicy.HostCapabilities = hostCaps
+		p.RoutingPolicy.StatePools["local_mac"] = config.StatePoolPolicy{
+			Priority: []string{"local"},
+			Requires: []string{"macos"},
+		}
+		return p
+	}
+
+	// Repeated runs guard against Go's randomized map iteration order.
+	for i := 0; i < 100; i++ {
+		caps := map[string][]string{
+			"worker-1": {"macos"},
+			"WORKER-1": {},
+		}
+		// Exact match "worker-1" always satisfies "macos".
+		res, err := Resolve(ResolveRequest{Work: "coding", State: "local_mac", Mode: ResolveModeCLI}, makeProfile("worker-1", caps), nil, nil, nil, now)
+		if err != nil || res.Placement != "local" || res.Host != "worker-1" {
+			t.Fatalf("iter %d exact worker-1 failed: res=%+v err=%v", i, res, err)
+		}
+
+		// Exact match "WORKER-1" always lacks "macos".
+		if res, err := Resolve(ResolveRequest{Work: "coding", State: "local_mac", Mode: ResolveModeCLI}, makeProfile("WORKER-1", caps), nil, nil, nil, now); err == nil {
+			t.Fatalf("iter %d exact WORKER-1 unexpectedly resolved: %+v", i, res)
+		}
+
+		// Explicit host exact matches behave identically.
+		res, err = Resolve(ResolveRequest{Work: "coding", State: "local_mac", Mode: ResolveModeCLI, Host: "worker-1"}, makeProfile("other", caps), nil, nil, nil, now)
+		if err != nil || res.Host != "worker-1" {
+			t.Fatalf("iter %d explicit worker-1 failed: res=%+v err=%v", i, res, err)
+		}
+		if res, err := Resolve(ResolveRequest{Work: "coding", State: "local_mac", Mode: ResolveModeCLI, Host: "WORKER-1"}, makeProfile("other", caps), nil, nil, nil, now); err == nil {
+			t.Fatalf("iter %d explicit WORKER-1 unexpectedly resolved: %+v", i, res)
+		}
+
+		// Ambiguous case-folded lookup ("Worker-1") fails deterministically with sorted keys.
+		_, err = Resolve(ResolveRequest{Work: "coding", State: "local_mac", Mode: ResolveModeCLI}, makeProfile("Worker-1", caps), nil, nil, nil, now)
+		if err == nil || !strings.Contains(err.Error(), "ambiguous host_capabilities") || !strings.Contains(err.Error(), "WORKER-1, worker-1") {
+			t.Fatalf("iter %d ambiguous local lookup err=%v, want deterministic sorted ambiguity error", i, err)
+		}
+		_, err = Resolve(ResolveRequest{Work: "coding", State: "local_mac", Mode: ResolveModeCLI, Host: "Worker-1"}, makeProfile("other", caps), nil, nil, nil, now)
+		if err == nil || !strings.Contains(err.Error(), "ambiguous host_capabilities") || !strings.Contains(err.Error(), "WORKER-1, worker-1") {
+			t.Fatalf("iter %d ambiguous explicit lookup err=%v, want deterministic sorted ambiguity error", i, err)
+		}
+
+		// Single case-folded match succeeds deterministically.
+		single := map[string][]string{"worker-1": {"macos"}}
+		res, err = Resolve(ResolveRequest{Work: "coding", State: "local_mac", Mode: ResolveModeCLI}, makeProfile("Worker-1", single), nil, nil, nil, now)
+		if err != nil || res.Placement != "local" || res.Host != "Worker-1" {
+			t.Fatalf("iter %d single case-folded lookup failed: res=%+v err=%v", i, res, err)
+		}
+
+		// knownHost / rankLinkedHosts rejects ambiguous case-folded entries deterministically.
+		_, err = rankLinkedHosts([]LinkedHost{{Host: "Worker-1"}}, "other", nil, makeProfile("other", caps), overrideDirectives{})
+		if err == nil || !strings.Contains(err.Error(), "ambiguous host_capabilities") || !strings.Contains(err.Error(), "WORKER-1, worker-1") {
+			t.Fatalf("iter %d ambiguous linked host err=%v", i, err)
+		}
+	}
+}
+
+func TestApplyCapacityOverridesAndResolveHonorHarnessAliasesWithPrecedence(t *testing.T) {
+	// cursor-agent alias vs cursor provider: account > pool > cursor-agent > cursor.
+	ovProv := RouteOverride{Action: OverrideActionReserve, Target: "cursor", Ceiling: new(0.60)}
+	ovAlias := RouteOverride{Action: OverrideActionReserve, Target: "cursor-agent", Ceiling: new(0.75)}
+	ovPool := RouteOverride{Action: OverrideActionReserve, Target: "work", Ceiling: new(0.85)}
+	ovAcct := RouteOverride{Action: OverrideActionReserve, Target: "cursor-1", Ceiling: new(0.92)}
+
+	c := capacity.Candidate{Account: "cursor-1", Provider: "cursor", RoutingMode: capacity.RoutingModeExplicitOnly}
+	ApplyCapacityOverrides(&c, "work", "cursor", []RouteOverride{ovProv, ovAlias}, "cursor-agent")
+	if c.CeilingOverride == nil || *c.CeilingOverride != 0.75 {
+		t.Fatalf("alias ceiling should beat provider: %+v", c)
+	}
+	c = capacity.Candidate{Account: "cursor-1", Provider: "cursor"}
+	ApplyCapacityOverrides(&c, "work", "cursor", []RouteOverride{ovProv, ovAlias, ovPool}, "cursor-agent")
+	if c.CeilingOverride == nil || *c.CeilingOverride != 0.85 {
+		t.Fatalf("pool ceiling should beat alias: %+v", c)
+	}
+	c = capacity.Candidate{Account: "cursor-1", Provider: "cursor"}
+	ApplyCapacityOverrides(&c, "work", "cursor", []RouteOverride{ovProv, ovAlias, ovPool, ovAcct}, "cursor-agent")
+	if c.CeilingOverride == nil || *c.CeilingOverride != 0.92 {
+		t.Fatalf("account ceiling should beat pool: %+v", c)
+	}
+
+	// claude-code canonical harness vs claude provider/alias: claude-code beats claude.
+	cClaude := capacity.Candidate{Account: "claude-1", Provider: "claude"}
+	ApplyCapacityOverrides(&cClaude, "ui", "claude-code", []RouteOverride{
+		{Action: OverrideActionReserve, Target: "claude", Ceiling: new(0.60)},
+		{Action: OverrideActionReserve, Target: "claude-code", Ceiling: new(0.80)},
+	}, "claude")
+	if cClaude.CeilingOverride == nil || *cClaude.CeilingOverride != 0.80 {
+		t.Fatalf("canonical harness claude-code should beat provider claude: %+v", cClaude)
+	}
+
+	// Resolve honors --pin and --exclude targeting configured alias "cursor-agent".
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	exp := now.Add(time.Hour)
+	p := testRoutingProfile(false)
+	p.Capacity.Pools["mixed"] = config.CapacityPool{
+		Candidates: []config.CapacityCandidate{
+			{Harness: "codex", Model: "gpt-5.4", Account: "codex"},
+			{Harness: "cursor-agent", Model: "cursor-grok-4.6-high", Account: "cursor-1"},
+		},
+	}
+	p.RoutingPolicy.WorkTypes["mixed_work"] = config.WorkTypePolicy{Pools: []string{"mixed"}, TaskLength: "long"}
+
+	res, err := Resolve(ResolveRequest{Work: "mixed_work", State: "local_dirty", Mode: ResolveModeCLI}, p, nil, []RouteOverride{
+		{ID: "ov-pin", Action: OverrideActionPin, Target: "cursor-agent", ExpiresAt: &exp},
+	}, nil, now)
+	if err != nil || res.Account != "cursor-1" || res.Harness != "cursor" {
+		t.Fatalf("Resolve pin cursor-agent = %+v err=%v", res, err)
+	}
+
+	res, err = Resolve(ResolveRequest{Work: "mixed_work", State: "local_dirty", Mode: ResolveModeCLI}, p, nil, []RouteOverride{
+		{ID: "ov-excl", Action: OverrideActionExclude, Target: "cursor-agent", ExpiresAt: &exp},
+	}, nil, now)
+	if err != nil || res.Account != "codex" || len(res.Considered) != 1 {
+		t.Fatalf("Resolve exclude cursor-agent = %+v err=%v", res, err)
 	}
 }

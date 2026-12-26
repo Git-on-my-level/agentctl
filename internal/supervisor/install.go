@@ -256,6 +256,9 @@ func BuildSystemdInstallPlan(service ServicePlan, userConfigDir string) (Systemd
 	if strings.TrimSpace(service.Name) == "" {
 		return SystemdInstallPlan{}, fmt.Errorf("systemd unit name is required")
 	}
+	if strings.TrimSpace(service.Executable) == "" {
+		return SystemdInstallPlan{}, fmt.Errorf("systemd executable is required")
+	}
 	if userConfigDir == "" {
 		return SystemdInstallPlan{}, fmt.Errorf("systemd user config directory is required")
 	}
@@ -384,12 +387,15 @@ func plistKeyArray(e *xml.Encoder, key string, values []string) error {
 
 // validateLogPaths keeps a derived unit from silently discarding its output.
 func validateLogPaths(standardOut, standardError string) error {
-	for name, value := range map[string]string{"StandardOutPath": standardOut, "StandardErrorPath": standardError} {
-		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("service log directory is required to derive %s", name)
+	for _, item := range []struct{ name, value string }{
+		{"StandardOutPath", standardOut},
+		{"StandardErrorPath", standardError},
+	} {
+		if strings.TrimSpace(item.value) == "" {
+			return fmt.Errorf("service log directory is required to derive %s", item.name)
 		}
-		if !filepath.IsAbs(value) {
-			return fmt.Errorf("%s must be an absolute path", name)
+		if !filepath.IsAbs(item.value) {
+			return fmt.Errorf("%s must be an absolute path", item.name)
 		}
 	}
 	return nil

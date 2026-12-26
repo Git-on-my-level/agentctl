@@ -140,3 +140,17 @@ func TestRenderSystemdUnitQuotesEnvironmentAssignmentWithSpaces(t *testing.T) {
 		t.Fatalf("spaced env not quoted as whole assignment: %s", unit)
 	}
 }
+
+func TestValidateLogPathsDeterministicAndSystemdRequiresExecutable(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		err := validateLogPaths("", "")
+		if err == nil || !strings.Contains(err.Error(), "StandardOutPath") {
+			t.Fatalf("iter %d validateLogPaths error = %v, want deterministic StandardOutPath first", i, err)
+		}
+	}
+	service := testServicePlan()
+	service.Executable = "   "
+	if _, err := BuildSystemdInstallPlan(service, "/home/example/.config/systemd/user"); err == nil {
+		t.Fatal("BuildSystemdInstallPlan accepted empty executable")
+	}
+}

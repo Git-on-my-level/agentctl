@@ -542,8 +542,10 @@ func (e *Engine) applyObservedStateFromRevision(ctx context.Context, execution m
 	execution.Observation = observation
 	execution.Liveness = livenessForState(state, execution.Liveness)
 	if state.Terminal() {
-		at := observation.ObservedAt
-		execution.TerminalAt = &at
+		if execution.TerminalAt == nil {
+			at := observation.ObservedAt
+			execution.TerminalAt = &at
+		}
 		if execution.Liveness != model.LivenessUnreachable {
 			execution.Liveness = model.LivenessExited
 		}
@@ -610,11 +612,15 @@ func (e *Engine) updateCASFromRevision(ctx context.Context, desired model.Execut
 		if current.Launch != nil {
 			desired.Launch = current.Launch
 		}
-		if current.State.Terminal() && current.State != desired.State {
-			desired.State = current.State
-			desired.TerminalAt = current.TerminalAt
-			desired.Observation.Integrity = model.IntegrityConflicted
-			desired.Liveness = model.LivenessUnknown
+		if current.State.Terminal() {
+			if current.TerminalAt != nil {
+				desired.TerminalAt = current.TerminalAt
+			}
+			if current.State != desired.State {
+				desired.State = current.State
+				desired.Observation.Integrity = model.IntegrityConflicted
+				desired.Liveness = model.LivenessUnknown
+			}
 		}
 		updated, updateErr := e.journal.UpdateExecution(ctx, desired, current.Revision)
 		if updateErr == nil {

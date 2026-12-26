@@ -28,7 +28,13 @@ func lockStateDir(dir string) (*os.File, error) {
 		f.Close()
 		return nil, fmt.Errorf("%w: invalid supervisor lock", ErrInsecurePermissions)
 	}
-	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	for {
+		err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
 		f.Close()
 		if errors.Is(err, unix.EWOULDBLOCK) {
 			return nil, ErrAlreadyRunning

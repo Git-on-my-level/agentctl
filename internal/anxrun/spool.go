@@ -395,8 +395,35 @@ func (s *Spool) ListPending() ([]Entry, error) {
 	return s.listPending()
 }
 
+func readSpoolJSONPaths(dir string) ([]string, error) {
+	items, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	paths := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.IsDir() || !strings.HasSuffix(item.Name(), ".json") {
+			continue
+		}
+		paths = append(paths, filepath.Join(dir, item.Name()))
+	}
+	return paths, nil
+}
+
+func sortEntriesOldestFirst(entries []Entry) {
+	sort.Slice(entries, func(i, k int) bool {
+		if !entries[i].CreatedAt.Equal(entries[k].CreatedAt) {
+			return entries[i].CreatedAt.Before(entries[k].CreatedAt)
+		}
+		return entryKey(entries[i].ExecutionID, entries[i].Phase) < entryKey(entries[k].ExecutionID, entries[k].Phase)
+	})
+}
+
 func (s *Spool) listPending() ([]Entry, error) {
-	matches, err := filepath.Glob(filepath.Join(s.root, "pending", "*.json"))
+	matches, err := readSpoolJSONPaths(filepath.Join(s.root, "pending"))
 	if err != nil {
 		return nil, err
 	}
@@ -411,18 +438,13 @@ func (s *Spool) listPending() ([]Entry, error) {
 		}
 		entries = append(entries, entry)
 	}
-	sort.Slice(entries, func(i, k int) bool {
-		if !entries[i].CreatedAt.Equal(entries[k].CreatedAt) {
-			return entries[i].CreatedAt.Before(entries[k].CreatedAt)
-		}
-		return entries[i].ExecutionID < entries[k].ExecutionID
-	})
+	sortEntriesOldestFirst(entries)
 	return entries, nil
 }
 
 // ListDead returns dead-lettered entries oldest-first.
 func (s *Spool) ListDead() ([]Entry, error) {
-	matches, err := filepath.Glob(filepath.Join(s.root, "dead", "*.json"))
+	matches, err := readSpoolJSONPaths(filepath.Join(s.root, "dead"))
 	if err != nil {
 		return nil, err
 	}
@@ -437,9 +459,7 @@ func (s *Spool) ListDead() ([]Entry, error) {
 		}
 		entries = append(entries, entry)
 	}
-	sort.Slice(entries, func(i, k int) bool {
-		return entries[i].CreatedAt.Before(entries[k].CreatedAt)
-	})
+	sortEntriesOldestFirst(entries)
 	return entries, nil
 }
 
@@ -482,6 +502,9 @@ type FlushResult struct {
 // returned result reports what happened. Entries whose NextAttemptAt is in
 // the future are skipped.
 func (s *Spool) Flush(ctx context.Context, sender Sender, maxAttempts int) (FlushResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	result := FlushResult{}
 	flushUnlock, err := s.flushLock(ctx)
 	if err != nil {
@@ -566,9 +589,10 @@ func (s *Spool) Flush(ctx context.Context, sender Sender, maxAttempts int) (Flus
 					if indexErr == nil {
 						if alias := index.Workspaces[prepared.DurableID]; alias != "" {
 							prepared.WorkspaceAlias = alias
+						} else if prepared.WorkspaceAlias != "" {
+							index.Workspaces[prepared.DurableID] = prepared.WorkspaceAlias
+							indexErr = s.saveIndex(index)
 						}
-						index.Workspaces[prepared.DurableID] = prepared.WorkspaceAlias
-						indexErr = s.saveIndex(index)
 					}
 					if indexErr != nil {
 						unlock()
@@ -792,7 +816,7 @@ func (s *Spool) LinkedExecutions() ([]ids.ExecutionID, error) {
 		seen[id] = true
 	}
 	for _, dir := range []string{"pending", "dead"} {
-		paths, err := filepath.Glob(filepath.Join(s.root, dir, "*.json"))
+		paths, err := readSpoolJSONPaths(filepath.Join(s.root, dir))
 		if err != nil {
 			return nil, err
 		}

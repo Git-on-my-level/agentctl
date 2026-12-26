@@ -79,7 +79,7 @@ func (e *Engine) sessionBindings(execution model.Execution, spec AdapterSpec, se
 	}
 	value := ref.OpaqueID
 	// The configured Multica run binding already represents this exact source.
-	if execution.Authority == model.AuthorityMultica && ref.Kind == bindingMulticaRun && value == spec.Multica.Run {
+	if execution.Authority == model.AuthorityMultica && spec.Multica != nil && ref.Kind == bindingMulticaRun && value == spec.Multica.Run {
 		return bindings, nil
 	}
 	for _, existing := range execution.SourceBindings {

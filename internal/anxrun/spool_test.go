@@ -320,3 +320,73 @@ func TestFlushContinuesAfterPerEntryDeadlineExceeded(t *testing.T) {
 		t.Fatalf("unexpected flush result=%+v delivered=%v", result, delivered)
 	}
 }
+
+type emptyAliasPreparer struct {
+	sent int
+}
+
+func (p *emptyAliasPreparer) Prepare(_ context.Context, r Registration) (Registration, error) {
+	// Mutates a non-workspace field while leaving WorkspaceAlias empty.
+	r.ResultCollected = true
+	return r, nil
+}
+
+func (p *emptyAliasPreparer) Send(_ context.Context, _ Registration) error {
+	p.sent++
+	return nil
+}
+
+func TestSpoolFlushEmptyPreparedAliasDoesNotCorruptIndex(t *testing.T) {
+	spool := testSpool(t)
+	if _, err := spool.Enqueue(testRegistration("exec-prep", PhaseTerminal, 0)); err != nil {
+		t.Fatal(err)
+	}
+	sender := &emptyAliasPreparer{}
+	res, err := spool.Flush(context.Background(), sender, 0)
+	if err != nil || res.Delivered != 1 || sender.sent != 1 {
+		t.Fatalf("Flush failed: res=%+v err=%v", res, err)
+	}
+	// sequence-index.json must remain valid for subsequent operations.
+	if _, err := spool.LinkedExecutions(); err != nil {
+		t.Fatalf("sequence-index.json was corrupted by empty workspace alias: %v", err)
+	}
+	if _, err := spool.Enqueue(testRegistration("exec-next", PhaseStart, 0)); err != nil {
+		t.Fatalf("follow-up Enqueue failed after empty alias prepare: %v", err)
+	}
+}
+
+func TestSpoolGlobMetacharactersInRootAndDeterministicDeadOrder(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "spool[1]*?")
+	spool, err := OpenSpool(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	spool.now = func() time.Time { return fixed }
+
+	for _, name := range []string{"exec-c", "exec-a", "exec-b"} {
+		if _, err := spool.Enqueue(testRegistration(name, PhaseTerminal, 0)); err != nil {
+			t.Fatalf("Enqueue %s: %v", name, err)
+		}
+	}
+	pending, err := spool.ListPending()
+	if err != nil || len(pending) != 3 {
+		t.Fatalf("ListPending in glob-meta dir = %d err=%v", len(pending), err)
+	}
+	if _, err := spool.Flush(context.Background(), &recordingSender{failures: 10, fatalOnce: true}, 1); err != nil {
+		t.Fatal(err)
+	}
+	dead, err := spool.ListDead()
+	if err != nil || len(dead) != 3 {
+		t.Fatalf("ListDead in glob-meta dir = %d err=%v", len(dead), err)
+	}
+	for i := 1; i < len(dead); i++ {
+		if entryKey(dead[i-1].ExecutionID, dead[i-1].Phase) >= entryKey(dead[i].ExecutionID, dead[i].Phase) {
+			t.Fatalf("ListDead not deterministically ordered: %+v", dead)
+		}
+	}
+	links, err := spool.LinkedExecutions()
+	if err != nil || len(links) != 3 {
+		t.Fatalf("LinkedExecutions in glob-meta dir = %d err=%v", len(links), err)
+	}
+}

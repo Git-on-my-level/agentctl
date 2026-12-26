@@ -23,6 +23,9 @@ type RequeueResult struct {
 // Locks use Flush's order so concurrent workers cannot replay an entry twice.
 // A crash between pending write and dead removal is safe: pending wins.
 func (s *Spool) RequeueDead(ctx context.Context, dryRun bool) (RequeueResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	result := RequeueResult{DryRun: dryRun}
 	if !dryRun {
 		release, err := s.flushLock(ctx)

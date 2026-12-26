@@ -220,7 +220,9 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 			localBlocked := ""
 			if directives.isExcluded(host) {
 				localBlocked = "is excluded"
-			} else if caps, ok := capabilitiesOf(host, profile); ok && !hostSatisfies(caps, "", statePolicy.Requires) {
+			} else if caps, ok, capErr := capabilitiesOf(host, profile); capErr != nil {
+				return ResolveResult{}, capErr
+			} else if ok && !hostSatisfies(caps, "", statePolicy.Requires) {
 				localBlocked = fmt.Sprintf("lacks required capabilities %v", statePolicy.Requires)
 			}
 			linkedPinned := hasPinnedLinkedHost(ranked, directives)
@@ -298,7 +300,11 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 				continue
 			}
 			if thisHost != "" && len(statePolicy.Requires) > 0 {
-				if caps, hasHost := capabilitiesOf(thisHost, profile); hasHost && !hostSatisfies(caps, "", statePolicy.Requires) {
+				caps, hasHost, capErr := capabilitiesOf(thisHost, profile)
+				if capErr != nil {
+					return ResolveResult{}, capErr
+				}
+				if hasHost && !hostSatisfies(caps, "", statePolicy.Requires) {
 					continue
 				}
 			}
@@ -357,7 +363,11 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 		if directives.isExcluded(explicitHost) {
 			return ResolveResult{}, fmt.Errorf("requested host %q is excluded by an active override", explicitHost)
 		}
-		if caps, ok := capabilitiesOf(explicitHost, profile); ok && !hostSatisfies(caps, "", statePolicy.Requires) {
+		caps, ok, capErr := capabilitiesOf(explicitHost, profile)
+		if capErr != nil {
+			return ResolveResult{}, capErr
+		}
+		if ok && !hostSatisfies(caps, "", statePolicy.Requires) {
 			return ResolveResult{}, fmt.Errorf("host %q does not satisfy required capabilities %v for state %q", explicitHost, statePolicy.Requires, state)
 		}
 		res := baseResult
@@ -505,14 +515,45 @@ func (d overrideDirectives) limitsFor(account string, keys ...string) capacityLi
 	return limits
 }
 
+// overrideTargetKeys returns non-account override keys in target precedence
+// order: pool, then harness names distinct from provider, then provider (and
+// any harness name equal to provider).
+func overrideTargetKeys(pool, harness, provider string, harnessAliases ...string) []string {
+	normProvider := strings.ToLower(strings.TrimSpace(provider))
+	out := make([]string, 0, 3+len(harnessAliases))
+	add := func(k string) {
+		k = strings.ToLower(strings.TrimSpace(k))
+		if k == "" || slices.Contains(out, k) {
+			return
+		}
+		out = append(out, k)
+	}
+	add(pool)
+	harnesses := make([]string, 0, 1+len(harnessAliases))
+	harnesses = append(harnesses, harness)
+	harnesses = append(harnesses, harnessAliases...)
+	for _, h := range harnesses {
+		nh := strings.ToLower(strings.TrimSpace(h))
+		if nh != "" && nh != normProvider {
+			add(nh)
+		}
+	}
+	for _, h := range harnesses {
+		add(h)
+	}
+	add(normProvider)
+	return out
+}
+
 // ApplyCapacityOverrides uses the same target precedence as Resolve for
 // already scope-matched overrides. Reserve alone never enables explicit routing.
-func ApplyCapacityOverrides(c *capacity.Candidate, pool, harness string, overrides []RouteOverride) {
+func ApplyCapacityOverrides(c *capacity.Candidate, pool, harness string, overrides []RouteOverride, harnessAliases ...string) {
 	d := buildOverrideDirectives(overrides)
-	limits := d.limitsFor(c.Account, pool, harness, c.Provider)
+	keys := overrideTargetKeys(pool, harness, c.Provider, harnessAliases...)
+	limits := d.limitsFor(c.Account, keys...)
 	c.CeilingOverride, c.ReserveOverride = limits.ceiling, limits.reserve
-	pinned := d.isPinned(c.Account, pool, harness, c.Provider)
-	c.Preferred = !pinned && d.prefersCandidate(c.Account, pool, harness, c.Provider)
+	pinned := d.isPinned(c.Account) || d.isPinned(keys...)
+	c.Preferred = !pinned && d.prefersCandidate(c.Account, keys...)
 	c.AllowExplicit = c.AllowExplicit || pinned || c.Preferred
 }
 
@@ -573,7 +614,8 @@ func scorePoolSet(
 				harness = canonical
 			}
 			provider := capacity.EffectiveProvider(harness, cand.Account)
-			if directives.isExcluded(cand.Account, poolName, harness, provider) {
+			targetKeys := overrideTargetKeys(poolName, harness, provider, cand.Harness)
+			if directives.isExcluded(cand.Account) || directives.isExcluded(targetKeys...) {
 				continue
 			}
 			if isCloud && strings.TrimSpace(repo) != "" && launchrecipe.RequiresCloudEnvironment(harness) {
@@ -598,9 +640,9 @@ func scorePoolSet(
 					continue
 				}
 			}
-			pinned := directives.isPinned(cand.Account, poolName, harness, provider)
-			preferred := directives.prefersCandidate(cand.Account, poolName, harness, provider)
-			limits := directives.limitsFor(cand.Account, poolName, harness, provider)
+			pinned := directives.isPinned(cand.Account) || directives.isPinned(targetKeys...)
+			preferred := directives.prefersCandidate(cand.Account, targetKeys...)
+			limits := directives.limitsFor(cand.Account, targetKeys...)
 			routingMode := policy.AccountRoutingMode(cand.Account)
 			allowExpl := pinned || preferred
 
@@ -724,11 +766,12 @@ func appendOverriddenEntries(
 				continue
 			}
 			provider := capacity.EffectiveProvider(harness, cand.Account)
-			if directives.isExcluded(cand.Account, poolName, harness, provider) {
+			targetKeys := overrideTargetKeys(poolName, harness, provider, cand.Harness)
+			if directives.isExcluded(cand.Account) || directives.isExcluded(targetKeys...) {
 				continue
 			}
-			pinned := directives.isPinned(cand.Account, poolName, harness, provider)
-			preferred := directives.prefersCandidate(cand.Account, poolName, harness, provider)
+			pinned := directives.isPinned(cand.Account) || directives.isPinned(targetKeys...)
+			preferred := directives.prefersCandidate(cand.Account, targetKeys...)
 			if !pinned && !preferred {
 				continue
 			}
@@ -769,7 +812,7 @@ func appendOverriddenEntries(
 				t3InstanceID: t3Inst,
 				routingMode:  policy.AccountRoutingMode(cand.Account),
 				allowExpl:    true,
-				limits:       directives.limitsFor(cand.Account, poolName, harness, provider),
+				limits:       directives.limitsFor(cand.Account, targetKeys...),
 				pinned:       pinned,
 				preferred:    preferred,
 			})
@@ -960,11 +1003,19 @@ func matchingHostsForTier(
 	// In CLI mode, if thisHost itself satisfies the tier and no host override
 	// chose otherwise, keep it first to avoid unnecessary SSH hops.
 	if mode == ResolveModeCLI && len(preferred) == 0 && thisHost != "" {
+		idx := -1
 		for i, h := range ordered {
-			if strings.EqualFold(h, thisHost) && i > 0 {
-				ordered = append([]string{h}, append(ordered[:i], ordered[i+1:]...)...)
+			if h == thisHost {
+				idx = i
 				break
 			}
+			if idx < 0 && strings.EqualFold(h, thisHost) {
+				idx = i
+			}
+		}
+		if idx > 0 {
+			h := ordered[idx]
+			ordered = append([]string{h}, append(ordered[:idx], ordered[idx+1:]...)...)
 		}
 	}
 	return ordered

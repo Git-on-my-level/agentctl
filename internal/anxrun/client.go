@@ -314,6 +314,9 @@ func (s *CLISender) invoke(ctx context.Context, commandID string, params map[str
 }
 
 func (s *CLISender) invokeResult(ctx context.Context, commandID string, params map[string]string, body []byte) (json.RawMessage, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	options := s.options.normalized()
 	argv := []string{options.Executable, "--json"}
 	if options.BaseURL == "" && options.WorkspaceAlias != "" {
@@ -405,7 +408,7 @@ func processCode(err error) int {
 
 func knownANXCode(code string) string {
 	switch code {
-	case "auth_required", "invalid_token", "forbidden", "invalid_request", "not_found", "conflict", "host_revoked", "run_identity_conflict", "run_state_regression", "sessions_unavailable", "quota_exceeded":
+	case "auth_required", "invalid_token", "forbidden", "invalid_request", "not_found", "conflict", "host_revoked", "run_identity_conflict", "run_state_regression", "idempotency_conflict", "sessions_unavailable", "quota_exceeded":
 		return code
 	default:
 		return "unknown"
