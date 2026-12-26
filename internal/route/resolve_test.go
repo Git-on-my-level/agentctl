@@ -569,6 +569,10 @@ func TestResolveT3FallbackDoesNotRestoreExcludedAliasInstance(t *testing.T) {
 	if res, err := Resolve(ResolveRequest{Work: "codex_only_work", State: "code_only", Mode: ResolveModeT3, Instances: []string{"cursor"}}, p, nil, excl, nil, now); err == nil {
 		t.Fatalf("cross-pool excluded cursor instance was resurrected by T3 synthesis: %+v", res)
 	}
+	agyExcl := []RouteOverride{{ID: "ov-excl-agy", Action: OverrideActionExclude, Target: "antigravity-cloud", ExpiresAt: &exp}}
+	if res, err := Resolve(ResolveRequest{Work: "codex_only_work", State: "code_only", Mode: ResolveModeT3, Instances: []string{"antigravity"}}, p, nil, agyExcl, nil, now); err == nil {
+		t.Fatalf("excluded antigravity-cloud alias was resurrected by T3 synthesis: %+v", res)
+	}
 }
 
 func TestQualityStrictPoolOrderPreservedAfterPreferDedupReplacement(t *testing.T) {

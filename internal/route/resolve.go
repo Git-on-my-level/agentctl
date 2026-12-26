@@ -1177,8 +1177,8 @@ func t3SynthTargetKeys(acct, inst, provider string) []string {
 		aliases = append(aliases, "cursor-agent")
 	case "claude":
 		aliases = append(aliases, "claude-code")
-	case "antigravity":
-		aliases = append(aliases, "antigravity-cloud")
+	case "antigravity", "gemini":
+		aliases = append(aliases, "antigravity", "antigravity-cloud")
 	}
 	return aliases
 }
