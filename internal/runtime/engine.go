@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -808,7 +809,7 @@ func normalizeCapabilities(result adapter.ProbeResult) model.CapabilitySnapshot 
 			copy := bounded(capability.Reason, 512)
 			reason = &copy
 		}
-		items = append(items, model.CapabilityItem{Name: string(capability.Name), Status: status, Source: capability.Source, SemanticsVersion: capability.SemanticsVersion, Constraints: cloneMap(capability.Constraints), Reason: reason})
+		items = append(items, model.CapabilityItem{Name: string(capability.Name), Status: status, Source: capability.Source, SemanticsVersion: capability.SemanticsVersion, Constraints: maps.Clone(capability.Constraints), Reason: reason})
 	}
 	var backend *string
 	if result.BackendVersion != "" {
@@ -816,17 +817,6 @@ func normalizeCapabilities(result adapter.ProbeResult) model.CapabilitySnapshot 
 		backend = &copy
 	}
 	return model.CapabilitySnapshot{NegotiatedAt: result.ProbedAt, AdapterVersion: result.AdapterVersion, BackendVersion: backend, Items: items}
-}
-
-func cloneMap(input map[string]any) map[string]any {
-	if input == nil {
-		return nil
-	}
-	out := make(map[string]any, len(input))
-	for key, value := range input {
-		out[key] = value
-	}
-	return out
 }
 
 func mapState(state adapter.State) model.State {

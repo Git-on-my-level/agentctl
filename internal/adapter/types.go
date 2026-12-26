@@ -16,7 +16,6 @@ import (
 const (
 	ManifestSchemaVersion = 1
 	SemanticsVersion      = 1
-	AdapterAPIVersion     = "1.0.0"
 )
 
 // CapabilityName is one of the versioned adapter capabilities from the
@@ -333,9 +332,7 @@ type ExecutionContext struct {
 }
 
 type AttachRequest struct {
-	Ref      SourceRef
-	Poll     PollOptions
-	ReadOnly bool
+	Ref SourceRef
 }
 
 type SnapshotRequest struct {

@@ -3,6 +3,7 @@ package launchrecipe
 import (
 	"fmt"
 	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -476,7 +477,7 @@ func mergeBracketParams(bracket string, set map[string]string) (string, *Error) 
 	for key := range existing {
 		keys = append(keys, key)
 	}
-	sortStrings(keys)
+	slices.Sort(keys)
 	parts := make([]string, 0, len(keys))
 	for _, key := range keys {
 		parts = append(parts, key+"="+existing[key])
@@ -499,14 +500,6 @@ func cursorBracketCapable(model string) bool {
 func codexConfigOverride(key, value string) string {
 	// Codex exec -c accepts TOML assignment strings; Quote yields a safe argv element.
 	return key + "=" + strconv.Quote(value)
-}
-
-func sortStrings(values []string) {
-	for i := 1; i < len(values); i++ {
-		for j := i; j > 0 && values[j-1] > values[j]; j-- {
-			values[j-1], values[j] = values[j], values[j-1]
-		}
-	}
 }
 
 // Reject malformed parameters instead of silently dropping parts of an exact ID.

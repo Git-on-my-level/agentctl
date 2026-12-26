@@ -28,7 +28,7 @@ func TestOwnerSubcommand(t *testing.T) {
 
 func TestCountOwnerProcessesExcludesSelf(t *testing.T) {
 	ps := []byte("  101 /Users/x/.local/bin/agentctl delegate --wait\n  102 agentctl supervisor run\n  103 agentctl _delegate-worker\n  104 agentctl delegate --wait\n  junk\n")
-	if got := countOwnerProcesses(ps, 104, map[string]bool{"agentctl": true}); got != 2 {
+	if got := len(ownerProcessIDs(ps, 104, map[string]bool{"agentctl": true})); got != 2 {
 		t.Fatalf("count = %d, want 2 (101, 103; 104 is self)", got)
 	}
 }

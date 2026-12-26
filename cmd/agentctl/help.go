@@ -278,11 +278,8 @@ func helpTopics() map[string]commandHelp {
 	}
 }
 
-const (
-	// rootHelpLimit and topicHelpLimit bound the plain-text help ladder.
-	rootHelpLimit  = 2048
-	topicHelpLimit = 1500
-)
+// topicHelpLimit bounds the plain-text topic help ladder.
+const topicHelpLimit = 1500
 
 const rootHelp = `agentctl - start, track, and collect agent work
 

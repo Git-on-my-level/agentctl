@@ -38,12 +38,6 @@ const (
 	filePerm = 0o600
 )
 
-// Spool errors are wrapped with the entry id; registration payloads and
-// summaries never enter error strings.
-var (
-	ErrSpoolClosed = errors.New("anx spool closed")
-)
-
 // Entry is one durable pending registration.
 type Entry struct {
 	SchemaVersion int          `json:"schema_version"`

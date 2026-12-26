@@ -133,32 +133,10 @@ type AttemptStarter interface {
 }
 
 // Deliverer performs one callback attempt.  It must not mutate the outbox.
-// Delivery classification is done using DeliveryError or the helper marker
-// interfaces below.
+// Delivery classification is done using PermanentDeliveryError or
+// RetryableDeliveryError below.
 type Deliverer interface {
 	Deliver(context.Context, Delivery) error
-}
-
-// DeliveryError allows a callback adapter to classify HTTP/auth/destination
-// failures without making the supervisor depend on a particular transport.
-type DeliveryError struct {
-	Err       error
-	Retryable bool
-	Code      int
-}
-
-func (e *DeliveryError) Error() string {
-	if e == nil || e.Err == nil {
-		return "delivery failed"
-	}
-	return e.Err.Error()
-}
-
-func (e *DeliveryError) Unwrap() error {
-	if e == nil {
-		return nil
-	}
-	return e.Err
 }
 
 // PermanentDeliveryError marks a delivery failure that must be dead-lettered
@@ -367,7 +345,6 @@ type Config struct {
 	// at RecoveryBudget); with less left the pass defers to the next cycle.
 	RecoveryProbeFloor time.Duration
 	Clock              Clock
-	TailnetHook        TailnetHookConfig
 }
 
 // DefaultConfig returns conservative local-only defaults.  Tailnet HTTP is
@@ -385,9 +362,6 @@ func DefaultConfig() Config {
 		Clock:                 RealClock{},
 	}
 }
-
-// NewConfig is an alias kept for callers that prefer constructor naming.
-func NewConfig() Config { return DefaultConfig() }
 
 // MaintenanceFailure preserves the time of the actual failed pass across
 // cadence ticks that return its cached failure without running maintenance.

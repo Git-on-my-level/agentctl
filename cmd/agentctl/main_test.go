@@ -135,14 +135,20 @@ func TestSkillsCommandsDoNotStartInvocationUpdateWorker(t *testing.T) {
 
 func TestUpdateCheckStatePathIsGlobalAcrossSelectedJournals(t *testing.T) {
 	stateRoot := testutil.TempDir(t)
-	t.Setenv("XDG_STATE_HOME", stateRoot)
 	custom := filepath.Join(testutil.TempDir(t), "isolated", "journal.db")
-	path, err := updateCheckStatePath(common{journalPath: custom})
-	if err != nil {
-		t.Fatal(err)
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	a.getenv = func(name string) string {
+		if name == "XDG_STATE_HOME" {
+			return stateRoot
+		}
+		return ""
 	}
-	if want := filepath.Join(stateRoot, "agentctl", "update-state.json"); path != want {
-		t.Fatalf("path=%s want=%s", path, want)
+	if code := a.run(context.Background(), []string{"--journal", custom, "update", "status"}); code != 0 {
+		t.Fatalf("status exit=%d output=%s", code, stdout.String())
+	}
+	if want := filepath.Join(stateRoot, "agentctl", "update-state.json"); !strings.Contains(stdout.String(), want) {
+		t.Fatalf("output=%s want=%s", stdout.String(), want)
 	}
 }
 
@@ -1174,14 +1180,15 @@ func TestOMPResultModeFailsClosedBeforeProbeOrJournal(t *testing.T) {
 			t.Fatalf("rejected OMP mode created journal: %v", err)
 		}
 	}
+	ompManifest := adapter.NewOMP().Manifest()
 	for _, argv := range [][]string{{"omp", "-p", "--mode", "json", "review"}, {"omp", "--mode=JSON", "review"}, {"omp", "--mode", "text", "--mode=json", "review"}} {
-		if !ompJSONMode(argv) {
-			t.Fatalf("OMP JSON mode not recognized: %v", argv)
+		if cap := adapter.NegotiateInvocation(ompManifest, argv, adapter.CapabilityResultContent); cap.Status == adapter.CapabilityUnavailable {
+			t.Fatalf("OMP JSON mode not recognized: %v (%#v)", argv, cap)
 		}
 	}
 	for _, argv := range [][]string{{"omp", "--mode", "text", "review"}, {"omp", "--mode=json", "--mode", "text", "review"}, {"omp", "--", "--mode", "json"}} {
-		if ompJSONMode(argv) {
-			t.Fatalf("OMP non-JSON mode was accepted as reliable: %v", argv)
+		if cap := adapter.NegotiateInvocation(ompManifest, argv, adapter.CapabilityResultContent); cap.Status != adapter.CapabilityUnavailable {
+			t.Fatalf("OMP non-JSON mode was accepted as reliable: %v (%#v)", argv, cap)
 		}
 	}
 	opts, problem := parseRun([]string{"--allow-missing-result", "--", "omp", "-p", "review"})

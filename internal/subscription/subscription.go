@@ -7,11 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"reflect"
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Git-on-my-level/agentctl/internal/callback"
@@ -270,36 +268,4 @@ func Rotate(old Subscription, replacement Subscription, durable bool) (Subscript
 		return Subscription{}, Subscription{}, Rotation{}, err
 	}
 	return oldCopy, newCopy, rotation, nil
-}
-
-// Registry gives an in-memory idempotent reference implementation. The
-// journal/store integration can use the same semantics with transactions.
-type Registry struct {
-	mu    sync.Mutex
-	items map[string]Subscription
-}
-
-func NewRegistry() *Registry { return &Registry{items: make(map[string]Subscription)} }
-
-func (r *Registry) Put(s Subscription) error {
-	if r == nil {
-		return errors.New("nil subscription registry")
-	}
-	if err := s.Validate(time.Time{}); err != nil {
-		return err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if existing, ok := r.items[s.ID]; ok && !reflect.DeepEqual(existing, s) {
-		return fmt.Errorf("subscription %q already exists", s.ID)
-	}
-	r.items[s.ID] = s
-	return nil
-}
-
-func (r *Registry) Get(id string) (Subscription, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	s, ok := r.items[id]
-	return s, ok
 }

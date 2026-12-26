@@ -184,17 +184,6 @@ func anyCloudEnvironment(environments map[string]string, fallback string) string
 	return environments[keys[0]]
 }
 
-func cloneEnvironments(in map[string]string) map[string]string {
-	if in == nil {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for key, value := range in {
-		out[key] = value
-	}
-	return out
-}
-
 // CandidateCloudEnvironments returns the environments one pool candidate can
 // launch with. The candidate's own map wins. Without one, the adapter-level
 // environments apply only when every cloud candidate in the pool runs on one

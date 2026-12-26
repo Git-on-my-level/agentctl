@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"strings"
 	"sync"
@@ -396,7 +397,7 @@ func (c *acpSession) serve(p *processRecord, stdout io.Reader) {
 			configIndex++
 		}
 		if len(c.verified) != 0 {
-			p.ingestObservation(parsedObservation{Kind: "progress", SourceState: "acp.config", State: StateRunning, Data: map[string]any{"acp_config": cloneMap(c.verified)}})
+			p.ingestObservation(parsedObservation{Kind: "progress", SourceState: "acp.config", State: StateRunning, Data: map[string]any{"acp_config": maps.Clone(c.verified)}})
 		}
 		phase = acpPrompt
 		prompt := string(c.prompt)
@@ -723,7 +724,7 @@ func (c *acpSession) serve(p *processRecord, stdout io.Reader) {
 				data["failure_structured"] = true
 			}
 			if len(c.verified) != 0 {
-				data["acp_config"] = cloneMap(c.verified)
+				data["acp_config"] = maps.Clone(c.verified)
 			}
 			if c.profile.sessionURL != nil {
 				if url := c.profile.sessionURL(result.Meta); url != "" {

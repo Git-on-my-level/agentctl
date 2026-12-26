@@ -72,13 +72,6 @@ type SourceRegistration struct {
 	DefaultScope       map[string][]string `json:"default_scope,omitempty" yaml:"default_scope,omitempty"`
 }
 
-// Compatibility aliases keep the schema's terminology discoverable to callers
-// without introducing duplicate representations.
-type KnowledgeSource = SourceRegistration
-type Source = SourceRegistration
-type RemoteRegistration = Remote
-type IngestionPolicy = IngestPolicy
-
 // SourceRevision is the immutable pin emitted by a compile.
 type SourceRevision struct {
 	ID            string   `json:"id"`
@@ -140,9 +133,6 @@ type Manifest struct {
 	Features         []string          `json:"features,omitempty"`
 }
 
-type BundleManifest = Manifest
-type SourceLock = SourcesLock
-
 type SourcesLock struct {
 	SchemaVersion int              `json:"schema_version"`
 	Sources       []SourceRevision `json:"sources"`
@@ -158,9 +148,6 @@ type Bundle struct {
 }
 
 type CompileOptions struct {
-	// MaxChunkBytes defaults to 8192. It is intentionally a byte limit, not a
-	// character limit, so output is reproducible across runtimes.
-	MaxChunkBytes int
 	ReaderVersion string
 	CreatedAt     time.Time
 }

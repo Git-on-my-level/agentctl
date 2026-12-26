@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,8 +84,6 @@ type SendError struct {
 	Fatal bool
 	// Reason is the dead-letter reason when Fatal.
 	Reason string
-	// Detail is local-only legacy input; never persisted, printed or sent.
-	Detail string
 }
 
 func (e *SendError) Error() string {
@@ -324,7 +324,7 @@ func (s *CLISender) invokeResult(ctx context.Context, commandID string, params m
 	} else {
 		argv = append(argv, "api", commandID)
 	}
-	for _, key := range sortedKeys(params) {
+	for _, key := range slices.Sorted(maps.Keys(params)) {
 		argv = append(argv, "--param", key+"="+params[key])
 	}
 	if body != nil {
@@ -450,19 +450,6 @@ func reasonForCode(code string) string {
 	default:
 		return ReasonRejected
 	}
-}
-
-func sortedKeys(values map[string]string) []string {
-	keys := make([]string, 0, len(values))
-	for key := range values {
-		keys = append(keys, key)
-	}
-	for i := 1; i < len(keys); i++ {
-		for k := i; k > 0 && keys[k] < keys[k-1]; k-- {
-			keys[k], keys[k-1] = keys[k-1], keys[k]
-		}
-	}
-	return keys
 }
 
 // runAnxProcess executes the anx subprocess with the body on stdin.

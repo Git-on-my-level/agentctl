@@ -531,13 +531,6 @@ func ompAssistantText(value any) string {
 	}
 }
 
-type multicaParser struct{}
-
-func (multicaParser) Name() string { return "multica-json" }
-func (multicaParser) Parse(line []byte, stderr bool) parsedObservation {
-	return parseAgentJSON(line, stderr, "multica", []string{"run_id", "run", "id"}, []string{"completed", "failed", "cancelled", "error"})
-}
-
 // multicaPageParser handles the bounded `event list` JSON page. It expands
 // the page into structured observations without retaining the raw response.
 // Long-running `event watch` output is intentionally not accepted here.

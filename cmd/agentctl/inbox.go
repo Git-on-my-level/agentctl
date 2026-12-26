@@ -124,7 +124,7 @@ func (a *app) inbox(ctx context.Context, renderer output.Renderer, c common, arg
 	// the same held read-only handle and strict expiry decoder as Children.
 	var settledCandidates []ids.ExecutionID
 	for _, execution := range executions {
-		if (execution.ChildExitRecheck || execution.ChildExitGuard != nil) && !execution.RemoteForwarded() && !activeParents[execution.ID] && inboxFilterMatches(execution, opts) {
+		if (execution.ChildExitRecheck || execution.ChildExitGuard != nil) && !execution.RemoteForwarded() && !activeParents[execution.ID] && executionFilterMatches(execution, opts.adapter, opts.labels) {
 			settledCandidates = append(settledCandidates, execution.ID)
 		}
 	}
@@ -138,7 +138,7 @@ func (a *app) inbox(ctx context.Context, renderer output.Renderer, c common, arg
 	matched := 0
 	for i := len(executions) - 1; i >= 0; i-- {
 		execution := executions[i]
-		if !inboxFilterMatches(execution, opts) {
+		if !executionFilterMatches(execution, opts.adapter, opts.labels) {
 			continue
 		}
 		if (execution.ChildExitRecheck || execution.ChildExitGuard != nil) && !execution.RemoteForwarded() && !activeParents[execution.ID] && membershipErrors[execution.ID] == nil {
@@ -266,11 +266,11 @@ func parseInbox(args []string) (inboxOptions, *output.Error) {
 	return opts, nil
 }
 
-func inboxFilterMatches(execution model.Execution, opts inboxOptions) bool {
-	if opts.adapter != "" && execution.Adapter != opts.adapter {
+func executionFilterMatches(execution model.Execution, adapterName string, labels []string) bool {
+	if adapterName != "" && execution.Adapter != adapterName {
 		return false
 	}
-	for _, wanted := range opts.labels {
+	for _, wanted := range labels {
 		if !containsArg(execution.Labels, wanted) {
 			return false
 		}

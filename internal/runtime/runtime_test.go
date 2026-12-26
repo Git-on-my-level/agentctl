@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -67,7 +68,7 @@ func (f *fakeAdapter) Probe(context.Context, adapter.ProbeRequest) (adapter.Prob
 		if f.unavailable[name] {
 			status = adapter.CapabilityUnavailable
 		}
-		capabilities = append(capabilities, adapter.Capability{Name: name, Status: status, Source: "fixture", SemanticsVersion: adapter.SemanticsVersion, Constraints: cloneMap(f.constraints[name])})
+		capabilities = append(capabilities, adapter.Capability{Name: name, Status: status, Source: "fixture", SemanticsVersion: adapter.SemanticsVersion, Constraints: maps.Clone(f.constraints[name])})
 	}
 	return adapter.ProbeResult{AdapterVersion: "fixture-v1", BackendVersion: "backend-v1", ProbedAt: fixtureNow, Capabilities: capabilities}, nil
 }

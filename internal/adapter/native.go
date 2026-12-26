@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -758,7 +759,7 @@ func (p *processRecord) resultFromObservation(obs parsedObservation) *Result {
 			},
 		}
 	}
-	data := cloneMap(obs.Data)
+	data := maps.Clone(obs.Data)
 	if data == nil {
 		data = map[string]any{}
 	}
@@ -1959,7 +1960,7 @@ func (a *NativeAdapter) currentResult(record *processRecord) *Result {
 	}
 	v := *record.result
 	v.SessionRef = record.ref
-	v.Data = cloneMap(record.result.Data)
+	v.Data = maps.Clone(record.result.Data)
 	return &v
 }
 
@@ -2149,7 +2150,7 @@ func (a *NativeAdapter) Result(ctx context.Context, req ResultRequest) (Result, 
 		if record.resultReadyLocked() {
 			result := *record.result
 			result.SessionRef = record.ref
-			result.Data = cloneMap(record.result.Data)
+			result.Data = maps.Clone(record.result.Data)
 			return result, nil
 		}
 		return Result{Success: false, State: StateRunning, SessionRef: record.ref}, nil
@@ -2379,16 +2380,6 @@ func cloneInt(in *int) *int {
 	}
 	v := *in
 	return &v
-}
-func cloneMap(in map[string]any) map[string]any {
-	if in == nil {
-		return nil
-	}
-	out := make(map[string]any, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
 }
 
 // decodeLine is shared by the native parsers. Non-JSON lines are represented

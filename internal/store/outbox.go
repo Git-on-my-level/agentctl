@@ -92,11 +92,6 @@ type DeliveryRecord struct {
 	DeadLetterWhy   string           `json:"dead_letter_reason,omitempty"`
 }
 
-// OutboxDelivery is an alias for adapters that prefer the outbox terminology.
-type OutboxDelivery = DeliveryRecord
-type OutboxRequest = DeliveryRequest
-type Receipt = DeliveryReceipt
-
 // DeliveryReceipt contains only bounded acknowledgement metadata. Response
 // bodies are deliberately represented by a digest, never persisted verbatim.
 type DeliveryReceipt struct {
@@ -138,22 +133,6 @@ func (j *Journal) EnqueueDelivery(ctx context.Context, request DeliveryRequest) 
 		return txErr
 	})
 	return result, reused, err
-}
-
-// EnqueueCallback is an alias retained for callers that use callback rather
-// than delivery terminology.
-func (j *Journal) EnqueueCallback(ctx context.Context, request DeliveryRequest) (DeliveryRecord, bool, error) {
-	return j.EnqueueDelivery(ctx, request)
-}
-
-// EnqueueEventDelivery is a compact adapter for event producers that already
-// have the five durable projections separated rather than in a request value.
-func (j *Journal) EnqueueEventDelivery(ctx context.Context, subscriptionID, eventID, eventDedupeKey string, payload []byte, expiresAt time.Time) (DeliveryRecord, bool, error) {
-	return j.EnqueueDelivery(ctx, DeliveryRequest{SubscriptionID: subscriptionID, EventID: eventID, EventDedupeKey: eventDedupeKey, Payload: payload, ExpiresAt: expiresAt})
-}
-
-func (j *Journal) Enqueue(ctx context.Context, request DeliveryRequest) (DeliveryRecord, bool, error) {
-	return j.EnqueueDelivery(ctx, request)
 }
 
 // enqueueDeliveryTx is the transaction-level primitive shared by the public
@@ -284,21 +263,6 @@ func (j *Journal) ListPendingDeliveries(ctx context.Context) ([]DeliveryRecord, 
 	return j.listDeliveries(ctx, func(item DeliveryRecord) bool {
 		return item.State == callback.DeliveryPending || item.State == callback.DeliveryRetry
 	}, 0)
-}
-
-// ListPending is a short alias used by small adapters.
-func (j *Journal) ListPending(ctx context.Context) ([]DeliveryRecord, error) {
-	return j.ListPendingDeliveries(ctx)
-}
-
-// ListDuePending is the explicit pending spelling of ListDueDeliveries.
-func (j *Journal) ListDuePending(ctx context.Context, now time.Time, limit int) ([]DeliveryRecord, error) {
-	return j.ListDueDeliveries(ctx, now, limit)
-}
-
-// PendingDeliveries is a concise alias for ListPendingDeliveries.
-func (j *Journal) PendingDeliveries(ctx context.Context) ([]DeliveryRecord, error) {
-	return j.ListPendingDeliveries(ctx)
 }
 
 func (j *Journal) listDeliveries(ctx context.Context, include func(DeliveryRecord) bool, limit int) ([]DeliveryRecord, error) {
@@ -495,10 +459,6 @@ func (j *Journal) GetDeliveryReceipt(ctx context.Context, id string) (DeliveryRe
 	return receipt, err
 }
 
-func (j *Journal) GetReceipt(ctx context.Context, id string) (DeliveryReceipt, error) {
-	return j.GetDeliveryReceipt(ctx, id)
-}
-
 // RetryDelivery updates the durable attempt schedule. Repeating a retry with
 // the same schedule/reason is idempotent.
 func (j *Journal) RetryDelivery(ctx context.Context, id string, next time.Time, reason string) error {
@@ -657,10 +617,6 @@ func (j *Journal) PauseDelivery(ctx context.Context, id, reason string) error {
 		}
 		return tx.Bucket(bOutbox).Put([]byte(item.ID), encoded)
 	})
-}
-
-func (j *Journal) Pause(ctx context.Context, id, reason string) error {
-	return j.PauseDelivery(ctx, id, reason)
 }
 
 func (j *Journal) DeadLetterDelivery(ctx context.Context, id, reason string) error {

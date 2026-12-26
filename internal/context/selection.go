@@ -42,9 +42,6 @@ type Selection struct {
 	Matches        []SelectedRecord `json:"matches"`
 }
 
-type ContextSelection = Selection
-type ContextMatch = SelectedRecord
-
 // SelectContext applies only observable, exact predicates. A record with no
 // scope is advisory and is eligible only when its source/path/query is
 // explicitly selected; it does not become policy by accident.

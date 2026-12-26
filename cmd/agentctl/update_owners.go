@@ -85,7 +85,3 @@ func agentctlNames() map[string]bool {
 	}
 	return names
 }
-
-func countOwnerProcesses(out []byte, self int, names map[string]bool) int {
-	return len(ownerProcessIDs(out, self, names))
-}

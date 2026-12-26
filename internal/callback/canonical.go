@@ -222,12 +222,3 @@ func SemanticDedupeKey(adapter string, version uint32, projection any) (key stri
 	h.Write(canonical)
 	return "sha256:" + hex.EncodeToString(h.Sum(nil)), canonical, nil
 }
-
-// CanonicalizeJSON is a descriptive alias used by adapters and fixtures.
-func CanonicalizeJSON(v any) ([]byte, error) { return CanonicalJSON(v) }
-
-// DedupeKey is the key-only form of SemanticDedupeKey.
-func DedupeKey(adapter string, version uint32, projection any) (string, error) {
-	key, _, err := SemanticDedupeKey(adapter, version, projection)
-	return key, err
-}

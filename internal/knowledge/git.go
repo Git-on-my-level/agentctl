@@ -82,11 +82,6 @@ func SyncSource(ctx context.Context, reg SourceRegistration, checkoutDir string)
 	return SyncSourceWithGit(ctx, NativeGit{}, reg, checkoutDir)
 }
 
-// Sync is the explicit-write alias; no read path calls it implicitly.
-func Sync(ctx context.Context, reg SourceRegistration, checkoutDir string) (SyncResult, error) {
-	return SyncSource(ctx, reg, checkoutDir)
-}
-
 func SyncSourceWithGit(ctx context.Context, git GitRunner, reg SourceRegistration, checkoutDir string) (SyncResult, error) {
 	if git == nil {
 		return SyncResult{}, fmt.Errorf("nil git runner")

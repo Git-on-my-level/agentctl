@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -572,7 +573,7 @@ func line(lead string, fields map[string]any) string {
 	}
 	// Small local sort avoids depending on the executable's renderer and keeps
 	// this package usable by adapters which do not import internal/output.
-	sortStrings(keys)
+	slices.Sort(keys)
 	var b strings.Builder
 	b.WriteString(lead)
 	for _, key := range keys {
@@ -603,13 +604,5 @@ func textValue(v any) string {
 		return strconv.Itoa(x)
 	default:
 		return fmt.Sprint(v)
-	}
-}
-
-func sortStrings(xs []string) {
-	for i := 1; i < len(xs); i++ {
-		for j := i; j > 0 && xs[j] < xs[j-1]; j-- {
-			xs[j], xs[j-1] = xs[j-1], xs[j]
-		}
 	}
 }

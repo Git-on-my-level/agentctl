@@ -142,15 +142,6 @@ func ANXLiveness(liveness model.Liveness) string {
 	}
 }
 
-// SessionActivity maps run state onto the sessions/participation activity
-// enum: running -> active, terminal -> idle.
-func SessionActivity(state model.State) string {
-	if state.Terminal() {
-		return "idle"
-	}
-	return "active"
-}
-
 // BuildStart builds the PhaseStart registration for one execution.
 func BuildStart(execution model.Execution, now time.Time) Registration {
 	registration := Registration{
@@ -246,12 +237,4 @@ func delegationRequestKey(execution model.Execution) string {
 		return ""
 	}
 	return execution.Delegation.RequestKey
-}
-
-// delegationModel reports the resolved model the delegation actually ran.
-func delegationModel(execution model.Execution) string {
-	if execution.Delegation == nil {
-		return ""
-	}
-	return execution.Delegation.Resolved.Model
 }
