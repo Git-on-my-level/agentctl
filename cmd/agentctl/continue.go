@@ -16,6 +16,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
+	"github.com/Git-on-my-level/agentctl/internal/store"
 )
 
 // A follow-up launches the frozen delegated recipe with native resume by
@@ -185,6 +186,34 @@ func continuationRoot(all []model.Execution, source model.Execution) ids.Executi
 	return source.ID
 }
 
+// A failed Codex Cloud client can leave a live remote thread. Only an
+// explicit follow-up may reuse its receipt. Older journals kept the precise
+// diagnostic on the terminal event even when the outcome was generic.
+func incompleteCodexCloudSession(ctx context.Context, journal *store.Journal, source model.Execution) (string, error) {
+	receipt := source.CloudReceipt
+	if receipt == nil || !adapter.IsCodexCloudThreadID(receipt.SessionID) {
+		return "", nil
+	}
+	if bound := nativeSessionID(source); bound != "" && bound != receipt.SessionID {
+		return "", nil
+	}
+	event, found, err := journal.LatestEventOfKind(ctx, source.ID, model.EventTerminal)
+	if err != nil || !found || event.Payload["diagnostic_code"] != "cloud_turn_incomplete" {
+		return "", err
+	}
+	// Earlier launchers did not upgrade incomplete turns with auth stderr
+	// or EX_CONFIG to codex_cloud_auth_required.
+	outcome, err := journal.GetOutcome(ctx, source.ID)
+	if err != nil {
+		return "", err
+	}
+	if outcome.NativeExitCode != nil && *outcome.NativeExitCode == 78 ||
+		outcome.Failure != nil && outcome.Failure.Kind == "authentication" {
+		return "", nil
+	}
+	return receipt.SessionID, nil
+}
+
 func (a *app) continueCommand(ctx context.Context, renderer output.Renderer, c common, args []string) *output.Error {
 	ref, requestKey, opts, problem := parseContinue(args)
 	if problem != nil {
@@ -277,6 +306,11 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 			source, err = journal.GetExecution(ctx, id)
 		}
 	}
+	var cloudSession string
+	if err == nil && source.Adapter == "codex-cloud" && source.Authority == model.AuthorityNative &&
+		source.State == model.StateFailed && opts.continuationMode == "native" && automaticOf == nil && !opts.automaticRecovery {
+		cloudSession, err = incompleteCodexCloudSession(ctx, journal, source)
+	}
 	var all []model.Execution
 	if err == nil {
 		all, err = journal.ListExecutions(ctx, false)
@@ -366,7 +400,7 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 	}
 	plan := source.Delegation.NativePlan
 	recipe := plan.Recipe()
-	session := nativeSessionID(source)
+	session := firstNonEmptyString(cloudSession, nativeSessionID(source))
 	var argv []string
 	continuation := &model.FollowUpContinuation{Mode: opts.continuationMode, NativeSessionReused: opts.continuationMode == "native"}
 	if opts.continuationMode == "carry_forward" {
@@ -377,10 +411,11 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 		argv = append([]string(nil), recipe...)
 	} else {
 		// Report a missing route before a missing session id.
-		argv, err = adapter.ContinuationArgv(source.Adapter, recipe, plan.PromptDelivery, firstNonEmptyString(session, "unrecorded"))
-		if recovery {
-			argv, err = adapter.FailedContinuationArgv(source.Adapter, recipe, plan.PromptDelivery, firstNonEmptyString(session, "unrecorded"))
+		route := adapter.ContinuationArgv
+		if recovery && cloudSession == "" {
+			route = adapter.FailedContinuationArgv
 		}
+		argv, err = route(source.Adapter, recipe, plan.PromptDelivery, firstNonEmptyString(session, "unrecorded"))
 		if err != nil {
 			return mapAdapterError("this execution's native session cannot be continued", err).WithDetail("diagnostic_code", "continue_route_unavailable").WithDetail("execution_id", id.String()).WithDetail("adapter", source.Adapter).
 				WithActions(output.NextAction{Label: "Inspect explicit carry-forward rounds", Argv: []string{"agentctl", "help", "continue"}, SideEffectClass: output.ReadOnly, Preconditions: []string{"choose --mode carry_forward for a fresh session carrying the prior answer"}})

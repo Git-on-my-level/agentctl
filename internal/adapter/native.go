@@ -230,10 +230,10 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 	}
 	if stderr {
 		p.mu.Lock()
-		// A hook warning can precede Grok's actual failure. Prefer the first
-		// classified line, retaining only the original hash if none match.
-		if p.ref.Adapter == "grok" && p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "unclassified" {
-			if d := diagnostic.FromStderrLine(line, "grok"); d != nil && d.Code != "unclassified" {
+		// A launcher warning can precede Grok's actual failure or a Codex
+		// disconnect. Keep the original correlation unless we recognize one.
+		if h := p.ref.Adapter; (h == "grok" || h == "codex" || h == "codex-cloud") && p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "unclassified" {
+			if d := diagnostic.FromStderrLine(line, h); d != nil && (d.Code == "stream_disconnected" || h == "grok" && d.Code != "unclassified") {
 				p.stderrDiagnostic = d
 			}
 		}

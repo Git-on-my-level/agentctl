@@ -50,6 +50,7 @@ var messages = map[string]string{
 	"model_not_found":               "model not found",
 	"executable_not_found":          "executable not found",
 	"permission_denied":             "permission denied",
+	"stream_disconnected":           "Codex stream disconnected before completion. Check the session before retrying.",
 	"network":                       "network connection failed",
 	"invalid_arguments":             "invalid native command arguments",
 }
@@ -88,6 +89,10 @@ func FromStderrLine(line []byte, harnesses ...string) *Stderr {
 		code = "executable_not_found"
 	case harness == "grok" && (grokHTTP429.MatchString(text) || containsAny(text, "too many requests", "rate_limit", "rate-limit", "usage limit", "weekly limit", "resource_exhausted", "resource exhausted")):
 		code = "quota_exceeded"
+	case (harness == "codex" || harness == "codex-cloud") && containsAny(text,
+		"stream disconnected before completion", "idle timeout waiting for sse",
+		"idle timeout waiting for websocket", "stream closed before response.completed"):
+		code = "stream_disconnected"
 	case NetworkFailure(text):
 		code = "network"
 	case containsAny(text, "unknown flag", "unknown option", "unexpected argument", "unrecognized option"):

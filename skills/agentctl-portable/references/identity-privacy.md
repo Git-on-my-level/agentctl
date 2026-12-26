@@ -25,7 +25,8 @@ final-answer read path.
 Native failures expose only content-free `failure.stderr`: an allow-listed
 `code`, a `hash` containing the first 96 bits of SHA-256 (`sha256:` plus 24 hex
 characters), and `bytes` for the first nonempty scanner line without its newline.
-Only the first 4096 bytes are classified against fixed patterns; unknown lines
+A recognized Grok diagnostic or Codex stream disconnect can replace an
+unclassified warning. Only the first 4096 bytes are classified against fixed patterns; unknown lines
 are `unclassified`. Failure messages are fixed templates, never arbitrary or
 pattern-redacted stderr. Stderr is not an answer source. Legacy
 `message_source: stderr` markers do not authorize text and are omitted on reads;

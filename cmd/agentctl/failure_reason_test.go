@@ -533,3 +533,19 @@ func TestDelegateExecutionErrorReportsRecoveryChain(t *testing.T) {
 		t.Fatal("recovery_chain reported without recovery")
 	}
 }
+
+func TestCodexStreamFailureOutcome(t *testing.T) {
+	for _, harness := range []string{"codex", "codex-cloud"} {
+		metadata := diagnostic.FromStderrLine([]byte("idle timeout waiting for SSE: private-value"), harness)
+		result := adapter.Result{State: adapter.StateFailed, Error: metadata.Message(), Data: map[string]any{"stderr_diagnostic": metadata}}
+		execution := model.Execution{Adapter: harness, State: model.StateFailed}
+		got := buildOutcome(execution, result, time.Now(), false).Failure
+		if got == nil || got.Code != "stream_disconnected" || got.Kind != "network" || !got.Retryable || got.Message != metadata.Message() || got.Stderr != metadata {
+			t.Fatalf("%s: %+v", harness, got)
+		}
+		result.Error = "401 Unauthorized"
+		if got := buildOutcome(execution, result, time.Now(), false).Failure; got == nil || got.Code != "authentication_required" {
+			t.Fatalf("stderr masked authentication: %+v", got)
+		}
+	}
+}

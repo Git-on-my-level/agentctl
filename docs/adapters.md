@@ -860,9 +860,12 @@ requires a completion after the last turn start and the last message.
 thread with `codex exec resume --cloud --skip-git-repo-check --json
 THREAD -`. It reuses the frozen launcher, so a pooled turn stays on its
 account, and omits `--env` and `-m`, which Codex 0.176 and later refuse
-on resume: the thread keeps its environment and model. Steering and
-failed-turn recovery are unavailable, because interrupting the local
-client is not verified to stop or keep the remote turn. A completed local execution
+on resume because the thread keeps its environment and model. After a
+verified `cloud_turn_incomplete` with a cloud thread UUID, inspect the remote
+thread before explicitly continuing with a new key. The remote turn may
+still be running. Authentication failures, explicit turn failures and
+cancellations remain ineligible. Live steering is unavailable.
+A completed local execution
 means the launcher reported `turn.completed` and exited successfully.
 A failed, cancelled or interrupted launch still records the cloud
 thread ID when `thread.started` arrived. The thread can hold work, so
@@ -1199,8 +1202,8 @@ is still caught at runtime.
 **Runtime.** A Codex Cloud `error` or `turn.failed` event with a sign-in
 phrase (expired or revoked token, `refresh_token_reused`, `401
 Unauthorized`, ...) fails with `codex_cloud_auth_required`, even before
-`thread.started`; so does a `cloud_receipt_missing` or `cloud_turn_failed`
-run whose stderr names a sign-in problem or that exits 78. Claude Cloud's
+`thread.started`. The same applies to `cloud_receipt_missing`, `cloud_turn_failed`
+or `cloud_turn_incomplete` when stderr names a sign-in problem or the CLI exits 78. Claude Cloud's
 PTY and follow-up failures do the same with `claude_cloud_auth_required`.
 The result carries the same refresh fields, and local `delegate --wait` and
 `continue --wait` attach them and the next action to the

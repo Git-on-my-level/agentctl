@@ -219,7 +219,7 @@ func TestCodexCloudResumeArgv(t *testing.T) {
 			t.Errorf("%s: resumed", tc.name)
 		}
 	}
-	// Completed-turn continuation only: neither steering nor failed-turn recovery.
+	// A UUID alone cannot prove an incomplete turn. Generic recovery stays closed.
 	if _, err := FailedContinuationArgv("codex-cloud", base, PromptDeliveryStdin, cloudThreadFixture); err == nil {
 		t.Fatal("failed-turn recovery allowed")
 	}
