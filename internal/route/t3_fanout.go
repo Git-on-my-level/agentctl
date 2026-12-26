@@ -85,7 +85,10 @@ func rankLinkedHosts(linked []LinkedHost, thisHost string, requires []string, pr
 	seen := map[string]bool{strings.ToLower(thisHost): true}
 	out := make([]LinkedHost, 0, len(linked))
 	for _, entry := range linked {
-		host, ok := knownHost(entry.Host, profile)
+		host, ok, err := knownHost(entry.Host, profile)
+		if err != nil {
+			return nil, err
+		}
 		if !ok {
 			return nil, fmt.Errorf("unknown linked host %q (not in route.hosts or host_capabilities)", entry.Host)
 		}
@@ -94,7 +97,10 @@ func rankLinkedHosts(linked []LinkedHost, thisHost string, requires []string, pr
 		}
 		seen[strings.ToLower(host)] = true
 		entry.Host = host
-		caps, _ := capabilitiesOf(host, profile)
+		caps, _, err := capabilitiesOf(host, profile)
+		if err != nil {
+			return nil, err
+		}
 		switch {
 		case directives.isExcluded(host), !hostSatisfies(caps, "", requires):
 			entry.Status = LinkedHostExcluded
@@ -123,16 +129,31 @@ func rankLinkedHosts(linked []LinkedHost, thisHost string, requires []string, pr
 }
 
 // capabilitiesOf returns the configured capabilities of a host ID, and
-// whether the host has an entry.
-func capabilitiesOf(host string, profile config.Profile) ([]string, bool) {
-	if profile.RoutingPolicy != nil {
-		for id, caps := range profile.RoutingPolicy.HostCapabilities {
-			if strings.EqualFold(id, host) {
-				return caps, true
-			}
+// whether the host has an entry. Exact key matches take precedence over
+// case-folded fallback, which rejects ambiguous multi-matches deterministically.
+func capabilitiesOf(host string, profile config.Profile) ([]string, bool, error) {
+	if profile.RoutingPolicy == nil || len(profile.RoutingPolicy.HostCapabilities) == 0 {
+		return nil, false, nil
+	}
+	hostCaps := profile.RoutingPolicy.HostCapabilities
+	if caps, ok := hostCaps[host]; ok {
+		return caps, true, nil
+	}
+	var matches []string
+	for id := range hostCaps {
+		if strings.EqualFold(id, host) {
+			matches = append(matches, id)
 		}
 	}
-	return nil, false
+	switch len(matches) {
+	case 0:
+		return nil, false, nil
+	case 1:
+		return hostCaps[matches[0]], true, nil
+	default:
+		sort.Strings(matches)
+		return nil, false, fmt.Errorf("ambiguous host_capabilities entries for host %q: %s", host, strings.Join(matches, ", "))
+	}
 }
 
 // hasPinnedLinkedHost reports whether a usable linked host is pinned.
@@ -146,25 +167,68 @@ func hasPinnedLinkedHost(ranked []LinkedHost, directives overrideDirectives) boo
 }
 
 // knownHost returns the canonical host ID for a configured host or alias.
-func knownHost(name string, profile config.Profile) (string, bool) {
+// Exact matches take precedence over case-folded fallback, which rejects
+// ambiguous multi-matches deterministically.
+func knownHost(name string, profile config.Profile) (string, bool, error) {
 	if profile.Route != nil {
-		if strings.EqualFold(profile.Route.ThisHost, name) {
-			return profile.Route.ThisHost, true
+		if profile.Route.ThisHost != "" && strings.EqualFold(profile.Route.ThisHost, name) {
+			return profile.Route.ThisHost, true, nil
 		}
-		for alias, id := range profile.Route.Hosts {
+		if id, ok := profile.Route.Hosts[name]; ok {
+			return id, true, nil
+		}
+		aliases := make([]string, 0, len(profile.Route.Hosts))
+		for alias := range profile.Route.Hosts {
+			aliases = append(aliases, alias)
+		}
+		sort.Strings(aliases)
+		var exactID string
+		var foldedIDs []string
+		seenFolded := map[string]bool{}
+		for _, alias := range aliases {
+			id := profile.Route.Hosts[alias]
+			if id == name {
+				exactID = id
+			}
 			if strings.EqualFold(alias, name) || strings.EqualFold(id, name) {
-				return id, true
+				if !seenFolded[id] {
+					seenFolded[id] = true
+					foldedIDs = append(foldedIDs, id)
+				}
 			}
 		}
+		if exactID != "" {
+			return exactID, true, nil
+		}
+		if len(foldedIDs) == 1 {
+			return foldedIDs[0], true, nil
+		}
+		if len(foldedIDs) > 1 {
+			sort.Strings(foldedIDs)
+			return "", false, fmt.Errorf("ambiguous route.hosts entries for host %q: %s", name, strings.Join(foldedIDs, ", "))
+		}
 	}
-	if profile.RoutingPolicy != nil {
+	if profile.RoutingPolicy != nil && len(profile.RoutingPolicy.HostCapabilities) > 0 {
+		if _, ok := profile.RoutingPolicy.HostCapabilities[name]; ok {
+			return name, true, nil
+		}
+		var matches []string
 		for host := range profile.RoutingPolicy.HostCapabilities {
 			if strings.EqualFold(host, name) {
-				return host, true
+				matches = append(matches, host)
+			}
+		}
+		switch len(matches) {
+		case 1:
+			return matches[0], true, nil
+		default:
+			if len(matches) > 1 {
+				sort.Strings(matches)
+				return "", false, fmt.Errorf("ambiguous host_capabilities entries for host %q: %s", name, strings.Join(matches, ", "))
 			}
 		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 // linkedPlacement picks the linked host, if any, and the reason to spill to

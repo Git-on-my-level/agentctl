@@ -202,3 +202,68 @@ func TestUnchangedSnapshotSourceNormalizationDoesNotAdvanceProgress(t *testing.T
 		})
 	}
 }
+
+func TestRepeatTerminalObservationPreservesTerminalAtAndNilOutboxBridgeSafe(t *testing.T) {
+	ctx := context.Background()
+	session := fixtureSession("fixture", "fixture_session", "session-term", adapter.StateRunning)
+	fake := &fakeAdapter{name: "fixture", launch: adapter.LaunchResult{Session: session}}
+	registry := NewRegistry()
+	if err := registry.Register("fixture", func(AdapterSpec) (adapter.Adapter, error) { return fake, nil }); err != nil {
+		t.Fatal(err)
+	}
+	engine, journal, _ := testEngine(t, registry)
+	execution, err := engine.Launch(ctx, LaunchOptions{Adapter: AdapterSpec{Name: "fixture"}, Request: adapter.LaunchRequest{Argv: []string{"fixture"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completedAt := fixtureNow.Add(5 * time.Minute)
+	engine.clock = func() time.Time { return completedAt }
+	fake.result = adapter.Result{State: adapter.StateCompleted, Success: true, SessionRef: session.Ref}
+	execution, err = engine.Result(ctx, execution.ID, adapter.PollOptions{})
+	if err != nil || execution.TerminalAt == nil || !execution.TerminalAt.Equal(completedAt) {
+		t.Fatalf("initial terminal result = %+v err=%v", execution, err)
+	}
+	firstRev := execution.Revision
+
+	// Repeat Engine.Result at a later time must preserve original TerminalAt and avoid revision churn.
+	later := completedAt.Add(5 * time.Minute)
+	engine.clock = func() time.Time { return later }
+	again, err := engine.Result(ctx, execution.ID, adapter.PollOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.TerminalAt == nil || !again.TerminalAt.Equal(completedAt) || again.Revision != firstRev {
+		t.Fatalf("repeat Result drifted TerminalAt or churned revision: got=%+v want TerminalAt=%v rev=%d", again, completedAt, firstRev)
+	}
+
+	// Repeat ApplyProbe on terminal execution also preserves TerminalAt and SourceState when State is empty.
+	bridge := SupervisorExecutions{Engine: engine}
+	if err := bridge.ApplyProbe(ctx, execution.ID.String(), supervisor.ProbeResult{State: "", Liveness: "exited", Source: "status_api", ObservedAt: completedAt.Add(30 * time.Minute), Revision: again.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := journal.GetExecution(ctx, execution.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TerminalAt == nil || !got.TerminalAt.Equal(completedAt) || got.SourceState == nil || *got.SourceState != "completed" {
+		t.Fatalf("ApplyProbe drifted TerminalAt or cleared SourceState: %+v", got)
+	}
+
+	// Nil OutboxBridge methods return errors rather than panicking.
+	nilBridge := OutboxBridge{}
+	if _, err := nilBridge.Pending(ctx); err == nil {
+		t.Fatal("nil Pending succeeded")
+	}
+	if err := nilBridge.Ack(ctx, "d1"); err == nil {
+		t.Fatal("nil Ack succeeded")
+	}
+	if err := nilBridge.Retry(ctx, "d1", later, "err"); err == nil {
+		t.Fatal("nil Retry succeeded")
+	}
+	if err := nilBridge.DeadLetter(ctx, "d1", "err"); err == nil {
+		t.Fatal("nil DeadLetter succeeded")
+	}
+	if _, err := nilBridge.BeginAttempt(ctx, "d1"); err == nil {
+		t.Fatal("nil BeginAttempt succeeded")
+	}
+}

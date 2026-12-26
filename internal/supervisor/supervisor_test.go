@@ -810,3 +810,94 @@ func TestShutdownCancelsActivePeriodicCycle(t *testing.T) {
 		t.Fatalf("Shutdown did not cancel active periodic cycle: %v", err)
 	}
 }
+
+type cancelingReprober struct {
+	mu     sync.Mutex
+	calls  []string
+	cancel func()
+}
+
+func (r *cancelingReprober) Reprobe(ctx context.Context, execution Execution) (ProbeResult, error) {
+	r.mu.Lock()
+	r.calls = append(r.calls, execution.ID)
+	cancel := r.cancel
+	r.cancel = nil
+	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		return ProbeResult{}, ctx.Err()
+	}
+	return ProbeResult{State: "running"}, nil
+}
+
+func TestReprobeCycleCancelDoesNotPoisonProbeBackoff(t *testing.T) {
+	clock := &fakeClock{now: time.Unix(100, 0)}
+	executions := &fakeExecutions{
+		items:    []Execution{{ID: "exec-a", State: "running", Revision: 1}},
+		results:  map[string]ProbeResult{},
+		applyErr: map[string]error{},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	reprober := &cancelingReprober{cancel: cancel}
+	s, err := New(testConfig(t, clock), Dependencies{Executions: executions, Reprober: reprober})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RunOnce(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first RunOnce err = %v, want context.Canceled", err)
+	}
+	// The next cycle on the same clock tick must reprobe immediately (not backed off).
+	report, err := s.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Recovery.Probed != 1 || report.Recovery.Applied != 1 || len(report.Recovery.Failures) != 0 {
+		t.Fatalf("cancelled reprobe poisoned probe backoff: report=%+v calls=%v", report.Recovery, reprober.calls)
+	}
+	if got := s.Health().State; got == HealthDegraded {
+		t.Fatalf("health stayed degraded after clean follow-up cycle: %+v", s.Health())
+	}
+}
+
+type failingAckOutbox struct {
+	fakeOutbox
+	ackErr error
+}
+
+func (f *failingAckOutbox) Ack(ctx context.Context, id string) error {
+	if f.ackErr != nil {
+		return f.ackErr
+	}
+	return f.fakeOutbox.Ack(ctx, id)
+}
+
+func TestAckFailureKeepsDeliveryPendingAndMaintenanceFailureNilSafe(t *testing.T) {
+	clock := &fakeClock{now: time.Unix(100, 0)}
+	outbox := &failingAckOutbox{
+		fakeOutbox: fakeOutbox{entries: map[string]Delivery{"d-1": {ID: "d-1"}}},
+		ackErr:     errors.New("disk busy"),
+	}
+	s, err := New(testConfig(t, clock), Dependencies{Outbox: outbox, Deliverer: &fakeDeliverer{errors: map[string][]error{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := s.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Delivery.Failures) != 1 || report.Delivery.Failures[0].Action != "ack" {
+		t.Fatalf("expected ack failure: %+v", report.Delivery)
+	}
+	if h := s.Health(); h.PendingDeliveries != 1 || h.State != HealthDegraded {
+		t.Fatalf("unacked delivery dropped from PendingDeliveries: %+v", h)
+	}
+
+	var nilMF *MaintenanceFailure
+	if nilMF.Error() == "" || nilMF.Unwrap() != nil || !nilMF.MaintenanceErrorAt().IsZero() {
+		t.Fatalf("nil MaintenanceFailure behaved unexpectedly")
+	}
+	emptyMF := &MaintenanceFailure{}
+	if emptyMF.Error() == "" || emptyMF.Unwrap() != nil {
+		t.Fatalf("empty MaintenanceFailure behaved unexpectedly")
+	}
+}

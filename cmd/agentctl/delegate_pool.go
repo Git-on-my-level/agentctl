@@ -169,7 +169,7 @@ func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.P
 	}
 	viable = filterPoolCandidatesByOverrides(viable, selector.Pool, activeOverrides)
 	for _, item := range viable {
-		harness := item.resolution.Resolved.Harness
+		harness, configuredHarness := poolCandidateHarnesses(item)
 		cand := capacity.Candidate{
 			Account:   item.candidate.Account,
 			Provider:  capacity.EffectiveProvider(harness, item.candidate.Account),
@@ -181,7 +181,7 @@ func (a *app) selectDelegatePool(ctx context.Context, c common, profile config.P
 			cand.RoutingMode = profile.RoutingPolicy.AccountRoutingMode(item.candidate.Account)
 			cand.ReservePerDay = profile.RoutingPolicy.AccountReservePerDay(item.candidate.Account)
 		}
-		route.ApplyCapacityOverrides(&cand, selector.Pool, harness, activeOverrides)
+		route.ApplyCapacityOverrides(&cand, selector.Pool, harness, activeOverrides, configuredHarness)
 		input.Candidates = append(input.Candidates, cand)
 	}
 	choice := capacity.Select(input)
@@ -421,7 +421,19 @@ func poolCandidateRuns(candidate config.CapacityCandidate, entry delegation.Entr
 	return err == nil && harness == entry.Harness && strings.TrimSpace(candidate.Model) == strings.TrimSpace(entry.Model)
 }
 
-func overrideMatchesCandidate(ov route.RouteOverride, poolName, harness, account, provider string) bool {
+func poolCandidateHarnesses(item viablePoolCandidate) (canonical, configured string) {
+	canonical = strings.TrimSpace(item.resolution.Resolved.Harness)
+	configured = strings.TrimSpace(item.candidate.Harness)
+	if canonical == "" {
+		canonical = configured
+	}
+	return canonical, configured
+}
+
+func overrideMatchesCandidate(ov route.RouteOverride, poolName, harness, configuredHarness, account, provider string) bool {
+	if ov.AccountOnly {
+		return false
+	}
 	t := strings.ToLower(strings.TrimSpace(ov.Target))
 	if t == "" {
 		return false
@@ -429,6 +441,7 @@ func overrideMatchesCandidate(ov route.RouteOverride, poolName, harness, account
 	return t == strings.ToLower(strings.TrimSpace(account)) ||
 		t == strings.ToLower(strings.TrimSpace(poolName)) ||
 		t == strings.ToLower(strings.TrimSpace(harness)) ||
+		t == strings.ToLower(strings.TrimSpace(configuredHarness)) ||
 		t == strings.ToLower(strings.TrimSpace(provider))
 }
 
@@ -438,14 +451,11 @@ func filterPoolCandidatesByOverrides(viable []viablePoolCandidate, poolName stri
 	}
 	kept := make([]viablePoolCandidate, 0, len(viable))
 	for _, item := range viable {
-		harness := item.resolution.Resolved.Harness
-		if harness == "" {
-			harness = item.candidate.Harness
-		}
+		harness, configuredHarness := poolCandidateHarnesses(item)
 		provider := capacity.EffectiveProvider(harness, item.candidate.Account)
 		excluded := false
 		for _, ov := range overrides {
-			if strings.EqualFold(strings.TrimSpace(ov.Action), route.OverrideActionExclude) && overrideMatchesCandidate(ov, poolName, harness, item.candidate.Account, provider) {
+			if strings.EqualFold(strings.TrimSpace(ov.Action), route.OverrideActionExclude) && overrideMatchesCandidate(ov, poolName, harness, configuredHarness, item.candidate.Account, provider) {
 				excluded = true
 				break
 			}
@@ -459,13 +469,10 @@ func filterPoolCandidatesByOverrides(viable []viablePoolCandidate, poolName stri
 	}
 	var pinned []viablePoolCandidate
 	for _, item := range kept {
-		harness := item.resolution.Resolved.Harness
-		if harness == "" {
-			harness = item.candidate.Harness
-		}
+		harness, configuredHarness := poolCandidateHarnesses(item)
 		provider := capacity.EffectiveProvider(harness, item.candidate.Account)
 		for _, ov := range overrides {
-			if strings.EqualFold(strings.TrimSpace(ov.Action), route.OverrideActionPin) && overrideMatchesCandidate(ov, poolName, harness, item.candidate.Account, provider) {
+			if strings.EqualFold(strings.TrimSpace(ov.Action), route.OverrideActionPin) && overrideMatchesCandidate(ov, poolName, harness, configuredHarness, item.candidate.Account, provider) {
 				pinned = append(pinned, item)
 				break
 			}

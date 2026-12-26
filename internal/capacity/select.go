@@ -85,6 +85,10 @@ func DefaultScoringPolicy() ScoringPolicy {
 	}
 }
 
+func validFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 func normalizeScoring(in ScoringPolicy) ScoringPolicy {
 	if in.BaseCeilingLong == 0 && in.BaseCeilingShort == 0 && in.ShortWindowCeiling == 0 &&
 		in.FinalDrainHours == 0 && in.FinalDrainCeiling == 0 && in.BankedResetUnlockDays == 0 &&
@@ -94,23 +98,32 @@ func normalizeScoring(in ScoringPolicy) ScoringPolicy {
 		out.QualityStrict = in.QualityStrict
 		in = out
 	}
-	if in.BaseCeilingLong <= 0 {
+	if !validFinite(in.BaseCeilingLong) || in.BaseCeilingLong <= 0 {
 		in.BaseCeilingLong = DefaultBaseCeilingLong
 	}
-	if in.BaseCeilingShort <= 0 {
+	if !validFinite(in.BaseCeilingShort) || in.BaseCeilingShort <= 0 {
 		in.BaseCeilingShort = DefaultBaseCeilingShort
 	}
-	if in.ShortWindowCeiling <= 0 {
+	if !validFinite(in.ShortWindowCeiling) || in.ShortWindowCeiling <= 0 {
 		in.ShortWindowCeiling = DefaultShortWindowCeiling
 	}
-	if in.FinalDrainCeiling <= 0 {
+	if !validFinite(in.FinalDrainCeiling) || in.FinalDrainCeiling <= 0 {
 		in.FinalDrainCeiling = DefaultFinalDrainCeiling
 	}
-	if in.FinalDrainHours < 0 {
+	if !validFinite(in.FinalDrainHours) || in.FinalDrainHours < 0 {
 		in.FinalDrainHours = 0
 	}
-	if in.BankedResetUnlockDays < 0 {
+	if !validFinite(in.BankedResetUnlockDays) || in.BankedResetUnlockDays < 0 {
 		in.BankedResetUnlockDays = 0
+	}
+	if !validFinite(in.CoResetHours) || in.CoResetHours < 0 {
+		in.CoResetHours = 0
+	}
+	if !validFinite(in.LaunchDebitLong) || in.LaunchDebitLong < 0 {
+		in.LaunchDebitLong = 0
+	}
+	if !validFinite(in.LaunchDebitShort) || in.LaunchDebitShort < 0 {
+		in.LaunchDebitShort = 0
 	}
 	if strings.ToLower(strings.TrimSpace(in.TaskLength)) == TaskLengthShort {
 		in.TaskLength = TaskLengthShort
@@ -206,6 +219,9 @@ func Select(input Input) Choice {
 	if input.Policy == ModeSoonestReset || input.Facts == nil {
 		mode = ModeSoonestReset
 	}
+	if len(input.Candidates) == 0 {
+		return Choice{Index: -1, Mode: mode}
+	}
 	var coResetHours float64
 	if input.Scoring != nil {
 		scoring := normalizeScoring(*input.Scoring)
@@ -278,6 +294,9 @@ func Select(input Input) Choice {
 }
 
 func evaluateCandidates(input Input, mode string) []Evaluation {
+	if !validFinite(input.LaunchDebit) || input.LaunchDebit < 0 {
+		input.LaunchDebit = 0
+	}
 	var budget *drainBudget
 	var scoring *ScoringPolicy
 	if mode == ModeDrainBeforeReset {
@@ -351,16 +370,18 @@ func EffectiveProvider(provider, account string) string {
 		}
 	}
 	switch p {
-	case "antigravity", "antigravity-cloud", "neon", "gemini":
+	case "antigravity", "antigravity-cloud", "agy", "neon", "gemini":
 		return "gemini"
-	case "anthropic", "claude", "claude-cloud", "claudeagent":
+	case "anthropic", "claude", "claude-code", "claude-cloud", "claudeagent":
 		return "claude"
 	case "openai", "codex", "codex-cloud":
 		return "codex"
-	case "cursor", "cursor-cloud":
+	case "cursor", "cursor-agent", "cursor-cloud":
 		return "cursor"
 	case "devin", "devin-cloud":
 		return "devin"
+	case "omp", "oh-my-pi":
+		return "omp"
 	case "zcode", "zai":
 		return "zai"
 	case "xai", "grok":
@@ -382,10 +403,14 @@ func isExplicitOnlySkipped(candidate Candidate) bool {
 
 // EffectiveReservePerDay includes an explicit override, even a zero rate.
 func (c Candidate) EffectiveReservePerDay() float64 {
+	v := c.ReservePerDay
 	if c.ReserveOverride != nil {
-		return *c.ReserveOverride
+		v = *c.ReserveOverride
 	}
-	return c.ReservePerDay
+	if !validFinite(v) || v < 0 {
+		return 0
+	}
+	return v
 }
 
 // DynamicCeiling computes the ceiling without account-specific settings.
@@ -395,7 +420,7 @@ func DynamicCeiling(scoring ScoringPolicy, resetsAt *time.Time, creditsAvailable
 
 // DynamicCeiling releases the remaining reserve linearly during final drain.
 func (c Candidate) DynamicCeiling(scoring ScoringPolicy, resetsAt *time.Time, creditsAvailable float64, creditsExpiresAt *time.Time, now time.Time) (ceiling float64, bankedUnlocked bool) {
-	if c.CeilingOverride != nil {
+	if c.CeilingOverride != nil && validFinite(*c.CeilingOverride) && *c.CeilingOverride >= 0 {
 		return roundCeiling(*c.CeilingOverride), false
 	}
 	scoring = normalizeScoring(scoring)

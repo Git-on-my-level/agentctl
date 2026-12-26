@@ -78,6 +78,9 @@ func OriginRepository(ctx context.Context, cwd string) *Repository {
 	if cwd == "" {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	command := exec.CommandContext(ctx, "git", "-C", cwd, "config", "--local", "--no-includes", "--get", "remote.origin.url")

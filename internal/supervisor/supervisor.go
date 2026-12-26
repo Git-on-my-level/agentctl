@@ -648,6 +648,13 @@ func (s *Supervisor) recoverWith(ctx context.Context, deps Dependencies) Recover
 			break
 		}
 		if err != nil {
+			// Cycle cancellation/shutdown must not penalize healthy executions
+			// into probe backoff on the next cycle.
+			if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+				report.Failures = append(report.Failures, RecoveryFailure{ExecutionID: execution.ID, Error: boundedError(err)})
+				s.recordError(fmt.Errorf("reprobe execution %s: %w", execution.ID, err))
+				break
+			}
 			if retry.revision != execution.Revision {
 				retry = probeRetry{revision: execution.Revision}
 			}
@@ -692,6 +699,7 @@ func (s *Supervisor) drainOutboxWith(ctx context.Context, deps Dependencies) Del
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
 	report.Examined = len(entries)
+	acked := 0
 	now := s.cfg.Clock.Now()
 	for _, entry := range entries {
 		if ctx.Err() != nil {
@@ -751,6 +759,8 @@ func (s *Supervisor) drainOutboxWith(ctx context.Context, deps Dependencies) Del
 			if ackErr := deps.Outbox.Ack(ctx, entry.ID); ackErr != nil {
 				report.Failures = append(report.Failures, DeliveryFailure{DeliveryID: entry.ID, Attempt: attempt, Action: "ack", Error: boundedError(ackErr)})
 				s.recordError(ackErr)
+			} else {
+				acked++
 			}
 			continue
 		}
@@ -785,7 +795,7 @@ func (s *Supervisor) drainOutboxWith(ctx context.Context, deps Dependencies) Del
 		}
 	}
 	s.mu.Lock()
-	s.health.PendingDeliveries = report.Examined - report.Delivered - report.DeadLettered
+	s.health.PendingDeliveries = report.Examined - acked - report.DeadLettered
 	if s.health.PendingDeliveries < 0 {
 		s.health.PendingDeliveries = 0
 	}
@@ -1055,12 +1065,12 @@ func listenOwnerSocket(path string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	ln.(*net.UnixListener).SetUnlinkOnClose(false)
 	identity, err := os.Lstat(path)
 	if err != nil {
 		_ = ln.Close()
 		return nil, err
 	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
 	owned := &ownedListener{Listener: ln, path: path, identity: identity}
 	if err := os.Chmod(path, 0600); err != nil {
 		_ = owned.Close()

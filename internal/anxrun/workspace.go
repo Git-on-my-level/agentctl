@@ -11,6 +11,9 @@ import (
 // before Send so retries and dead-letter recovery retain the same workspace.
 // Legacy registrations recover cwd from the private journal when available.
 func (s *CLISender) Prepare(ctx context.Context, r Registration) (Registration, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// An explicit endpoint wins over all aliases, including a saved pin. Do not
 	// discover an alias: --workspace can override or conflict with --base-url.
 	if s.options.BaseURL != "" {

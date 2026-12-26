@@ -11,12 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Git-on-my-level/agentctl/internal/capacity"
 	"github.com/Git-on-my-level/agentctl/internal/config"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
 	"github.com/Git-on-my-level/agentctl/internal/delegation"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
+	"github.com/Git-on-my-level/agentctl/internal/route"
 	"github.com/Git-on-my-level/agentctl/internal/store"
 )
 
@@ -549,5 +551,120 @@ func TestInjectDelegateWorkFlagsPreservesMalformedJSON(t *testing.T) {
 	got, problem = injectDelegateWorkFlags(nonString, "coding", "")
 	if problem != nil || string(got) != string(nonString) {
 		t.Fatalf("non-string selector.work was overwritten: got=%q problem=%v", got, problem)
+	}
+}
+
+func TestPoolOverridesHonorConfiguredHarnessAlias(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	exp := now.Add(2 * time.Hour)
+	overridesPath := filepath.Join(t.TempDir(), "route-overrides.json")
+	t.Setenv("AGENTCTL_ROUTE_OVERRIDES", overridesPath)
+
+	baseProfile := func(candidates []config.CapacityCandidate, accounts map[string]config.AccountPolicy) config.Profile {
+		return config.Profile{
+			AgentPreferences: &config.AgentPreferences{
+				Mode: "advisory",
+				Preferred: []config.AgentPreference{
+					{Agent: "codex", Model: "gpt-5.4", Speed: "regular"},
+					{Agent: "cursor", Model: "cursor-grok-4.6-high", Speed: "regular"},
+				},
+			},
+			Capacity: &config.Capacity{
+				Pools: map[string]config.CapacityPool{
+					"work": {Candidates: candidates},
+				},
+			},
+			RoutingPolicy: &config.RoutingPolicy{
+				SchemaVersion: 1,
+				Accounts:      accounts,
+				WorkTypes: map[string]config.WorkTypePolicy{
+					"coding": {Pools: []string{"work"}, TaskLength: "long"},
+				},
+			},
+		}
+	}
+
+	codexCand := config.CapacityCandidate{Harness: "codex", Model: "gpt-5.4", Account: "codex-1"}
+	cursorAliasCand := config.CapacityCandidate{Harness: "cursor-agent", Model: "cursor-grok-4.6-high", Account: "cursor-1"}
+
+	runSelect := func(profile config.Profile, overrides []route.RouteOverride) (poolSelection, *output.Error) {
+		if _, err := route.SaveOverrides(overridesPath, overrides, nil, now); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		a := testApp(&stdout, &stderr)
+		a.now = func() time.Time { return now }
+		journalRoot, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.selectDelegatePool(
+			context.Background(),
+			common{journalPath: filepath.Join(journalRoot, "state", "journal.db")},
+			profile,
+			delegation.Selector{Pool: "work", Work: "coding"},
+			cloudEnvironmentRequest{},
+		)
+	}
+
+	// Without overrides or facts, configured order selects codex-1.
+	sel, problem := runSelect(baseProfile([]config.CapacityCandidate{codexCand, cursorAliasCand}, nil), nil)
+	if problem != nil || sel.capacity == nil || sel.capacity.Account != "codex-1" {
+		t.Fatalf("baseline selection = %+v problem=%v, want codex-1", sel, problem)
+	}
+
+	// Pinning the configured alias "cursor-agent" narrows the pool to cursor-1.
+	pinAlias := route.RouteOverride{ID: "ov-pin", Action: route.OverrideActionPin, Target: "cursor-agent", ExpiresAt: &exp}
+	sel, problem = runSelect(baseProfile([]config.CapacityCandidate{codexCand, cursorAliasCand}, nil), []route.RouteOverride{pinAlias})
+	if problem != nil || sel.capacity == nil || sel.capacity.Account != "cursor-1" || sel.resolution.Resolved.Harness != "cursor" {
+		t.Fatalf("pin cursor-agent selection = %+v problem=%v, want cursor-1 (cursor)", sel, problem)
+	}
+
+	// Pinning the configured alias also unlocks an explicit_only account during scoring.
+	explicitAccounts := map[string]config.AccountPolicy{
+		"cursor-1": {RoutingMode: capacity.RoutingModeExplicitOnly},
+	}
+	sel, problem = runSelect(baseProfile([]config.CapacityCandidate{codexCand, cursorAliasCand}, explicitAccounts), []route.RouteOverride{pinAlias})
+	if problem != nil || sel.capacity == nil || sel.capacity.Account != "cursor-1" {
+		t.Fatalf("pin cursor-agent on explicit_only = %+v problem=%v, want cursor-1", sel, problem)
+	}
+
+	// Excluding the configured alias "cursor-agent" drops cursor-1 even when listed first.
+	exclAlias := route.RouteOverride{ID: "ov-excl", Action: route.OverrideActionExclude, Target: "cursor-agent", ExpiresAt: &exp}
+	sel, problem = runSelect(baseProfile([]config.CapacityCandidate{cursorAliasCand, codexCand}, nil), []route.RouteOverride{exclAlias})
+	if problem != nil || sel.capacity == nil || sel.capacity.Account != "codex-1" {
+		t.Fatalf("exclude cursor-agent selection = %+v problem=%v, want codex-1", sel, problem)
+	}
+
+	// Scoring limits honor configured alias and preserve account > pool > alias > provider precedence.
+	factsPath := filepath.Join(t.TempDir(), "facts.json")
+	reset := now.Add(24 * time.Hour).Format(time.RFC3339)
+	factsBody := fmt.Sprintf(`{"schema_version":1,"generated_at":%q,"accounts":[{"id":"cursor-1","windows":[{"name":"weekly","used_ratio":0.70,"resets_at":%q}]}]}`, now.Format(time.RFC3339), reset)
+	if err := os.WriteFile(factsPath, []byte(factsBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+	singleProfile := baseProfile([]config.CapacityCandidate{cursorAliasCand}, nil)
+	singleProfile.Capacity.File = factsPath
+
+	// Provider ("cursor") ceiling=0.60 vs configured alias ("cursor-agent") ceiling=0.80 -> alias wins (eligible at 0.70).
+	ovProvider := route.RouteOverride{ID: "ov-prov", Action: route.OverrideActionReserve, Target: "cursor", Ceiling: new(0.60), ExpiresAt: &exp}
+	ovAlias := route.RouteOverride{ID: "ov-alias", Action: route.OverrideActionReserve, Target: "cursor-agent", Ceiling: new(0.80), ExpiresAt: &exp}
+	sel, problem = runSelect(singleProfile, []route.RouteOverride{ovProvider, ovAlias})
+	if problem != nil || sel.capacity == nil || len(sel.capacity.Considered) != 1 || sel.capacity.Considered[0].Threshold != 0.80 || !sel.capacity.Considered[0].Eligible {
+		t.Fatalf("alias ceiling precedence failed: sel=%+v warnings=%+v problem=%v", sel.capacity, sel.warnings, problem)
+	}
+
+	// Pool ("work") ceiling=0.65 overrides alias ceiling=0.80.
+	ovPool := route.RouteOverride{ID: "ov-pool", Action: route.OverrideActionReserve, Target: "work", Ceiling: new(0.65), ExpiresAt: &exp}
+	sel, problem = runSelect(singleProfile, []route.RouteOverride{ovProvider, ovAlias, ovPool})
+	if problem != nil || sel.capacity == nil || len(sel.capacity.Considered) != 1 || sel.capacity.Considered[0].Threshold != 0.65 || sel.capacity.Considered[0].Eligible {
+		t.Fatalf("pool ceiling precedence failed: sel=%+v problem=%v", sel.capacity, problem)
+	}
+
+	// Account ("cursor-1") ceiling=0.90 overrides pool ceiling=0.65.
+	ovAccount := route.RouteOverride{ID: "ov-acct", Action: route.OverrideActionReserve, Target: "cursor-1", Ceiling: new(0.90), ExpiresAt: &exp}
+	sel, problem = runSelect(singleProfile, []route.RouteOverride{ovProvider, ovAlias, ovPool, ovAccount})
+	if problem != nil || sel.capacity == nil || len(sel.capacity.Considered) != 1 || sel.capacity.Considered[0].Threshold != 0.90 || !sel.capacity.Considered[0].Eligible {
+		t.Fatalf("account ceiling precedence failed: sel=%+v problem=%v", sel.capacity, problem)
 	}
 }

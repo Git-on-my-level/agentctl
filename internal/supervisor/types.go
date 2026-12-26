@@ -370,6 +370,23 @@ type MaintenanceFailure struct {
 	OccurredAt time.Time
 }
 
-func (e *MaintenanceFailure) Error() string                 { return e.Err.Error() }
-func (e *MaintenanceFailure) Unwrap() error                 { return e.Err }
-func (e *MaintenanceFailure) MaintenanceErrorAt() time.Time { return e.OccurredAt }
+func (e *MaintenanceFailure) Error() string {
+	if e == nil || e.Err == nil {
+		return "maintenance failure"
+	}
+	return e.Err.Error()
+}
+
+func (e *MaintenanceFailure) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+func (e *MaintenanceFailure) MaintenanceErrorAt() time.Time {
+	if e == nil {
+		return time.Time{}
+	}
+	return e.OccurredAt
+}

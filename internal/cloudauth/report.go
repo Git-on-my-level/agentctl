@@ -2,6 +2,7 @@ package cloudauth
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"time"
 )
@@ -123,10 +124,11 @@ func Evaluate(ctx context.Context, targets []Target, now time.Time, probe ProbeF
 	}
 	sort.Strings(report.UnavailablePools)
 	for _, entry := range report.Targets {
-		if entry.Scope == ScopeAdapter && entry.Status == StatusAuthRequired && !healthyHarness[entry.Harness] {
+		if entry.Scope == ScopeAdapter && entry.Status == StatusAuthRequired && !healthyHarness[entry.Harness] && !slices.Contains(report.UnavailableAdapters, entry.Harness) {
 			report.UnavailableAdapters = append(report.UnavailableAdapters, entry.Harness)
 		}
 	}
+	sort.Strings(report.UnavailableAdapters)
 	switch {
 	case len(report.UnavailablePools) > 0 || len(report.UnavailableAdapters) > 0:
 		report.Status = ReportUnavailable

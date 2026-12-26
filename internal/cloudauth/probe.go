@@ -111,7 +111,7 @@ func ProbeInDir(ctx context.Context, harness, executable, dir string, now time.T
 	case CursorCloud:
 		var extra []string
 		executable, extra = CursorCloudInvocation(executable)
-		env = append(os.Environ(), extra...)
+		env = append(withoutEnvKey(os.Environ(), cursorcloud.RealEnv), extra...)
 	case CodexCloud:
 		// Match adapter.NativeAdapter.Launch: drop inherited CODEX_HOME so
 		// preflight checks the same account home that Launch will execute.
@@ -273,7 +273,7 @@ func classifyClaude(check Check, stdout []byte, exitCode int, now time.Time) Che
 }
 
 // decodeClaudeStatus reads one JSON object from stdout, tolerating a banner
-// line before it.
+// line before it (including notices that contain braces).
 func decodeClaudeStatus(stdout []byte) (claudeStatus, bool) {
 	var status claudeStatus
 	text := bytes.TrimSpace(stdout)
@@ -285,10 +285,20 @@ func decodeClaudeStatus(stdout []byte) (claudeStatus, bool) {
 		return claudeStatus{}, false
 	}
 	status = claudeStatus{}
-	if json.Unmarshal(text[start:end+1], &status) != nil {
-		return claudeStatus{}, false
+	if json.Unmarshal(text[start:end+1], &status) == nil {
+		return status, true
 	}
-	return status, true
+	for line := range bytes.SplitSeq(text, []byte("\n")) {
+		trimmed := bytes.TrimSpace(line)
+		if !bytes.HasPrefix(trimmed, []byte("{")) {
+			continue
+		}
+		var candidate claudeStatus
+		if json.Unmarshal(trimmed, &candidate) == nil {
+			return candidate, true
+		}
+	}
+	return claudeStatus{}, false
 }
 
 func classifyCodex(check Check, combined []byte, exitCode int) Check {

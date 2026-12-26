@@ -128,11 +128,15 @@ func claudeGuidance(exe string) Guidance {
 	}
 	if account := claudeLocalAccount(base); account != "" {
 		cloud := "claude-" + account + "-cloud"
-		if dir := filepath.Dir(exe); exe != base {
-			cloud = filepath.Join(dir, cloud)
+		found := false
+		if exe != base {
+			cloud = filepath.Join(filepath.Dir(exe), cloud)
+			found = executableFile(cloud)
+		} else {
+			found = onPath(cloud)
 		}
 		g := Guidance{IsolatedTarget: "~/.claude-" + account}
-		if executableFile(cloud) || (cloud == "claude-"+account+"-cloud" && onPath(cloud)) {
+		if found {
 			g.Argv = []string{cloud, "auth", "login", "--claudeai"}
 		} else {
 			g.Argv = []string{"env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", "-u", "ANTHROPIC_API_KEY", "-u", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR=" + homePath(".claude-"+account), "claude", "auth", "login", "--claudeai"}
