@@ -113,7 +113,10 @@ func (a *antigravityCloudAdapter) Launch(ctx context.Context, req LaunchRequest)
 		return LaunchResult{}, dependencyError("cannot create the agy log file", err)
 	}
 	path := log.Name()
-	_ = log.Close()
+	if err := log.Close(); err != nil {
+		_ = os.Remove(path)
+		return LaunchResult{}, dependencyError("cannot close the agy log file", err)
+	}
 	at := antigravityCloudPromptIndex(req.Argv)
 	argv := append([]string(nil), req.Argv[:at]...)
 	argv = append(argv, "--log-file", path)
@@ -195,6 +198,13 @@ type antigravityCloudLog struct {
 }
 
 func (l *antigravityCloudLog) poll() {
+	if l.path == "" {
+		return
+	}
+	info, err := os.Lstat(l.path)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
 	file, err := os.Open(l.path)
 	if err != nil {
 		return
@@ -429,8 +439,25 @@ func driveAntigravityCloudTerminal(ctx context.Context, terminal io.ReadWriter, 
 			}
 		case <-trustKey:
 			trustKey = nil
+			observe()
+			if log.launched() {
+				return receipt()
+			}
+			if log.quotaExhausted {
+				return fail(StateFailed, AntigravityCloudQuotaExhausted, AntigravityCloudQuotaMessage)
+			}
+			if log.started() {
+				continue
+			}
 			// "Yes, I trust this folder" is already highlighted.
 			if _, err := io.WriteString(terminal, "\r"); err != nil {
+				log.poll()
+				if log.launched() {
+					return receipt()
+				}
+				if log.quotaExhausted {
+					return fail(StateFailed, AntigravityCloudQuotaExhausted, AntigravityCloudQuotaMessage)
+				}
 				return fail(StateFailed, "cloud_receipt_missing", "antigravity-cloud: agy closed its terminal at the folder-trust prompt")
 			}
 			data["folder_trust"] = "accepted"

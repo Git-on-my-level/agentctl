@@ -470,18 +470,24 @@ func filterPoolCandidatesByOverrides(viable []viablePoolCandidate, poolName stri
 	if len(kept) == 0 {
 		return nil
 	}
-	var pinned []viablePoolCandidate
-	for _, item := range kept {
+	maxPinRank := 0
+	ranks := make([]int, len(kept))
+	for i, item := range kept {
 		harness, configuredHarness := poolCandidateHarnesses(item)
 		provider := capacity.EffectiveProvider(harness, item.candidate.Account)
-		for _, ov := range overrides {
-			if strings.EqualFold(strings.TrimSpace(ov.Action), route.OverrideActionPin) && overrideMatchesCandidate(ov, poolName, harness, configuredHarness, item.candidate.Account, provider) {
-				pinned = append(pinned, item)
-				break
-			}
+		rank := route.CandidatePinRank(overrides, item.candidate.Account, poolName, harness, provider, configuredHarness)
+		ranks[i] = rank
+		if rank > maxPinRank {
+			maxPinRank = rank
 		}
 	}
-	if len(pinned) > 0 {
+	if maxPinRank > 0 {
+		pinned := make([]viablePoolCandidate, 0, len(kept))
+		for i, item := range kept {
+			if ranks[i] == maxPinRank {
+				pinned = append(pinned, item)
+			}
+		}
 		return pinned
 	}
 	return kept

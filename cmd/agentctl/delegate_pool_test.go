@@ -708,3 +708,38 @@ func TestPoolOverridesHonorConfiguredHarnessAlias(t *testing.T) {
 		t.Fatalf("work-based pool re-selection after alias pin = %+v problem=%v, want pool-alias/cursor-1", sel, problem)
 	}
 }
+
+func TestFilterPoolCandidatesByOverridesPinSpecificity(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	exp := now.Add(time.Hour)
+	viable := []viablePoolCandidate{
+		{
+			candidate:  config.CapacityCandidate{Harness: "cursor", Model: "m1", Account: "cursor-1"},
+			resolution: delegation.Resolution{Resolved: delegation.Entry{Harness: "cursor", Model: "m1"}},
+		},
+		{
+			candidate:  config.CapacityCandidate{Harness: "cursor-agent", Model: "m1", Account: "cursor-2"},
+			resolution: delegation.Resolution{Resolved: delegation.Entry{Harness: "cursor", Model: "m1"}},
+		},
+	}
+
+	// Harness-specific pin ("cursor-agent") beats generic provider pin ("cursor").
+	got := filterPoolCandidatesByOverrides(viable, "work", []route.RouteOverride{
+		{ID: "ov-prov", Action: route.OverrideActionPin, Target: "cursor", ExpiresAt: &exp},
+		{ID: "ov-harn", Action: route.OverrideActionPin, Target: "cursor-agent", ExpiresAt: &exp},
+	})
+	if len(got) != 1 || got[0].candidate.Account != "cursor-2" {
+		t.Fatalf("harness pin should beat provider pin: got=%+v", got)
+	}
+
+	// Account pin ("cursor-1") beats pool + harness + provider pins.
+	got = filterPoolCandidatesByOverrides(viable, "work", []route.RouteOverride{
+		{ID: "ov-prov", Action: route.OverrideActionPin, Target: "cursor", ExpiresAt: &exp},
+		{ID: "ov-harn", Action: route.OverrideActionPin, Target: "cursor-agent", ExpiresAt: &exp},
+		{ID: "ov-pool", Action: route.OverrideActionPin, Target: "work", ExpiresAt: &exp},
+		{ID: "ov-acct", Action: route.OverrideActionPin, Target: "cursor-1", ExpiresAt: &exp},
+	})
+	if len(got) != 1 || got[0].candidate.Account != "cursor-1" {
+		t.Fatalf("account pin should beat pool/harness/provider pins: got=%+v", got)
+	}
+}

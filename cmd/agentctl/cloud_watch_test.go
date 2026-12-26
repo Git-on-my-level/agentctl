@@ -178,3 +178,64 @@ func TestCloudActionsIgnoreEmptyNativePlanRecipe(t *testing.T) {
 		t.Fatalf("remoteWatchActions = %+v", got)
 	}
 }
+
+func TestWriteScratchWatchRemoteConfigEnforces0600AndRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config")
+	if err := os.WriteFile(cfg, []byte("[core]\n\trepositoryformatversion = 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeScratchWatchRemoteConfig(cfg, "https://user:secret@example.test/org/repo.git", "ssh -i /tmp/key"); err != nil {
+		t.Fatalf("writeScratchWatchRemoteConfig: %v", err)
+	}
+	info, err := os.Lstat(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("scratch config mode = %#o, want 0600", info.Mode().Perm())
+	}
+
+	link := filepath.Join(dir, "config-link")
+	if err := os.Symlink(cfg, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeScratchWatchRemoteConfig(link, "https://example.test/org/repo.git", ""); err == nil {
+		t.Fatal("writeScratchWatchRemoteConfig followed symlink")
+	}
+}
+
+func TestRemoteWatchUpgradesInferredCorrelationOnSameBranch(t *testing.T) {
+	pollNum := 0
+	const ref = "refs/heads/antigravity/agentctl-abc12345"
+	w := remoteWatcher{
+		tag:       "abc12345",
+		inferable: true,
+		baseline:  map[string]string{},
+		commits:   map[string]remoteCommit{},
+		list: func(context.Context, string) (map[string]string, error) {
+			pollNum++
+			if pollNum == 1 {
+				return map[string]string{ref: "sha-1"}, nil
+			}
+			return map[string]string{ref: "sha-2"}, nil
+		},
+		inspect: func(_ context.Context, _, _, sha string) (remoteCommit, error) {
+			if sha == "sha-1" {
+				return remoteCommit{SHA: "sha-1", Subject: "Initial WIP", Runs: map[string]bool{}}, nil
+			}
+			return remoteCommit{SHA: "sha-2", Subject: "Finished", Run: "abc12345", Status: "done", Runs: map[string]bool{"abc12345": true}}, nil
+		},
+	}
+	ev1, err := w.poll(t.Context())
+	if err != nil || ev1 == nil || w.correlation != correlationInferredSingle {
+		t.Fatalf("poll 1: ev=%+v corr=%q err=%v", ev1, w.correlation, err)
+	}
+	ev2, err := w.poll(t.Context())
+	if err != nil || ev2 == nil || ev2.WatchState != watchDone || w.correlation != correlationTrailer {
+		t.Fatalf("poll 2 should upgrade correlation to trailer: ev=%+v corr=%q err=%v", ev2, w.correlation, err)
+	}
+}

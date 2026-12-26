@@ -142,9 +142,16 @@ func sequenceScope(registration Registration) string {
 // Independent file locks serialize local state mutations and entire flush
 // passes. Network I/O never holds the state lock used by enqueue.
 func (s *Spool) lock(name string, nonblocking bool) (func(), error) {
-	f, err := os.OpenFile(filepath.Join(s.root, name+".lock"), os.O_CREATE|os.O_RDWR, filePerm)
+	f, err := os.OpenFile(filepath.Join(s.root, name+".lock"), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, filePerm)
 	if err != nil {
 		return nil, err
+	}
+	if info, statErr := f.Stat(); statErr != nil {
+		_ = f.Close()
+		return nil, statErr
+	} else if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("spool lock must be a regular non-symlink file")
 	}
 	flags := unix.LOCK_EX
 	if nonblocking {
@@ -178,7 +185,7 @@ func (s *Spool) lockContext(ctx context.Context, name string) (func(), error) {
 		if err == nil {
 			return unlock, nil
 		}
-		if !errors.Is(err, unix.EWOULDBLOCK) {
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
 			return nil, err
 		}
 		timer := time.NewTimer(10 * time.Millisecond)
@@ -787,6 +794,13 @@ func writeFileAtomic(path string, data []byte) error {
 	}
 	if err := temp.Close(); err != nil {
 		return err
+	}
+	if info, statErr := os.Lstat(path); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("spool destination must be a regular non-symlink file")
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
 	}
 	return os.Rename(name, path)
 }

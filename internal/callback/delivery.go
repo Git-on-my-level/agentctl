@@ -390,8 +390,17 @@ func SendUnixUnacknowledged(ctx context.Context, path string, body []byte) error
 		return err
 	}
 	defer conn.Close()
-	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	deadline := time.Now().Add(10 * time.Second)
+	if until, ok := ctx.Deadline(); ok && until.Before(deadline) {
+		deadline = until
+	}
+	_ = conn.SetWriteDeadline(deadline)
 	_, err = conn.Write(body)
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	return err
 }
 
@@ -414,16 +423,24 @@ func SendUnixWithAcknowledgement(ctx context.Context, path string, body []byte, 
 		return Acknowledgement{}, err
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	deadline := time.Now().Add(10 * time.Second)
 	if until, ok := ctx.Deadline(); ok && until.Before(deadline) {
 		deadline = until
 	}
 	_ = conn.SetDeadline(deadline)
 	if _, err := conn.Write(body); err != nil {
+		if ctx.Err() != nil {
+			return Acknowledgement{}, ctx.Err()
+		}
 		return Acknowledgement{}, err
 	}
 	ackBody, err := io.ReadAll(io.LimitReader(conn, maxAckBody+1))
 	if err != nil {
+		if ctx.Err() != nil {
+			return Acknowledgement{}, ctx.Err()
+		}
 		return Acknowledgement{}, err
 	}
 	if len(ackBody) > maxAckBody {
@@ -437,9 +454,6 @@ func SendUnixWithAcknowledgement(ctx context.Context, path string, body []byte, 
 func ClassifyUnixSend(err error, acknowledged bool) RetryClass {
 	if err == nil && acknowledged {
 		return RetryAcknowledged
-	}
-	if err != nil {
-		return RetryTransient
 	}
 	return RetryTransient
 }

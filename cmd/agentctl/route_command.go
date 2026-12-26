@@ -258,8 +258,7 @@ func (a *app) routeStatusCommand(renderer output.Renderer, c common, args []stri
 			var resetsAt *time.Time
 			for i := range acct.Windows {
 				w := &acct.Windows[i]
-				lower := strings.ToLower(strings.TrimSpace(w.Name))
-				if lower != "5h" && !strings.HasSuffix(lower, "-5h") {
+				if !capacity.IsShortWindow(w.Name) {
 					if w.ResetsAt != nil && w.ResetsAt.After(now) && (resetsAt == nil || w.ResetsAt.After(*resetsAt)) {
 						resetsAt = w.ResetsAt
 					}

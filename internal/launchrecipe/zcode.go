@@ -26,7 +26,7 @@ var ZCodeReadOnlyDisallowedTools = []string{
 // read_only uses plan mode, which alone is not enforcement (Bash still runs in
 // it), plus the explicit tool denylist and the adapter's read-only project
 // config. The flag cannot remove plugin MCP tools; only the project config can.
-func buildZCode(executable, model, speed, effort, access string) (Recipe, error) {
+func buildZCode(executable, model, speed, access string) (Recipe, error) {
 	exe, err := resolveExecutable("zcode", executable)
 	if err != nil {
 		return Recipe{}, err

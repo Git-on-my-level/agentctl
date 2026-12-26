@@ -370,3 +370,98 @@ sleep 30`)
 		}
 	})
 }
+
+func TestAntigravityCloudQuotaInPartialLogLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agy.log")
+	const partialQuota = "E0101 10:00:00.200 1 x.go:3] SendUserMessage failed: resource_exhausted: daily limit"
+	if err := os.WriteFile(path, []byte(partialQuota), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := &antigravityCloudLog{path: path, prompt: "task"}
+	l.poll()
+	if !l.quotaExhausted {
+		t.Fatal("partial log line without trailing newline did not detect quota exhaustion")
+	}
+}
+
+func TestAntigravityCloudTrustSettleRaceWithQuotaAndLaunch(t *testing.T) {
+	t.Run("quota arrives during trust settle delay", func(t *testing.T) {
+		shortenAgyTimers(t)
+		antigravityCloudTrustSettleDelay = 250 * time.Millisecond
+		answers := filepath.Join(t.TempDir(), "answers")
+		bin := writeFakeAgy(t, `stty raw -echo
+printf 'Do you trust the contents of this project?\r\nYes, I trust this folder\r\n'
+dd bs=1 count=1 of='`+answers+`' 2>/dev/null &
+reader=$!
+sleep 0.05
+printf 'E0101 10:00:00.100 1 x.go:1] SendUserMessage failed: resource_exhausted: allowance\n' >> "$log"
+sleep 0.35
+kill "$reader" 2>/dev/null || true
+sleep 30`)
+		result := launchAgy(t, bin, "task")
+		if result.Success || result.State != StateFailed || result.Data["diagnostic_code"] != AntigravityCloudQuotaExhausted {
+			t.Fatalf("result = %+v, want quota exhausted", result)
+		}
+		if body, _ := os.ReadFile(answers); len(body) != 0 {
+			t.Fatalf("sent trust keystroke despite quota failure: %q", body)
+		}
+	})
+
+	t.Run("launch completes during trust settle delay without stray enter", func(t *testing.T) {
+		shortenAgyTimers(t)
+		antigravityCloudTrustSettleDelay = 250 * time.Millisecond
+		answers := filepath.Join(t.TempDir(), "answers")
+		bin := writeFakeAgy(t, `stty raw -echo
+printf 'Do you trust the contents of this project?\r\nYes, I trust this folder\r\n'
+dd bs=1 count=1 of='`+answers+`' 2>/dev/null &
+reader=$!
+sleep 0.05
+`+agyLaunchLines+`
+sleep 0.35
+kill "$reader" 2>/dev/null || true
+sleep 30`)
+		result := launchAgy(t, bin, "task")
+		if !result.Success || result.Data["uvm_id"] != agyVMFixture {
+			t.Fatalf("result = %+v, want launched receipt", result)
+		}
+		if result.Data["folder_trust"] != nil {
+			t.Fatalf("accepted trust after launch already completed: %+v", result.Data)
+		}
+		if body, _ := os.ReadFile(answers); len(body) != 0 {
+			t.Fatalf("sent stray enter after launch completed: %q", body)
+		}
+	})
+}
+
+func TestAntigravityCloudStartOnlyCancelReapsStuckChild(t *testing.T) {
+	shortenAgyTimers(t)
+	t.Setenv("TMPDIR", t.TempDir())
+	bin := writeFakeAgy(t, "trap '' HUP\nprintf 'starting...\\r\\n'\nsleep 30")
+	a := NewAntigravityCloud()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	launched, err := a.Launch(ctx, LaunchRequest{
+		Argv:            []string{bin, "--remote-agent", "--model", "gemini-4-neon-high", "-i", "task"},
+		PromptDelivery:  PromptDeliveryArgv,
+		PromptArgs:      1,
+		StartOnly:       true,
+		DiscoveryWindow: 100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("StartOnly launch: %v", err)
+	}
+	started := time.Now()
+	if err := a.Cancel(ctx, CancelRequest{Ref: launched.Session.Ref, Signal: "term", Grace: 500 * time.Millisecond}); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("Cancel took too long to reap stuck agy: %s", elapsed)
+	}
+	res, err := a.Result(ctx, ResultRequest{Ref: launched.Session.Ref})
+	if err != nil {
+		t.Fatalf("Result: %v", err)
+	}
+	if res.Success || res.State != StateCancelled {
+		t.Fatalf("cancelled StartOnly result = %+v, want StateCancelled", res)
+	}
+}

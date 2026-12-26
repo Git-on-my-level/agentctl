@@ -916,14 +916,40 @@ func (p *processRecord) finish(err error) {
 		}
 	}
 	if p.result == nil && p.resultPath != "" {
-		if data, readErr := os.ReadFile(p.resultPath); readErr == nil && len(data) <= p.maxOutput {
-			obs := p.parser.Parse(bytes.TrimSpace(data), false)
-			if obs.Terminal {
-				p.result = p.resultFromObservation(obs)
-				p.result.ExitCode = p.exitCode
+		limit := p.maxOutput
+		if limit <= 0 {
+			limit = defaultOutputLimit
+		}
+		info, statErr := os.Lstat(p.resultPath)
+		switch {
+		case statErr != nil:
+			if !os.IsNotExist(statErr) {
+				p.addParseWarningLocked(diagnosticResultFileUnreadable)
 			}
-		} else if readErr != nil && !os.IsNotExist(readErr) {
+		case info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular():
 			p.addParseWarningLocked(diagnosticResultFileUnreadable)
+		case info.Size() > int64(limit):
+			p.addParseWarningLocked(diagnosticStreamLimitExceeded)
+		default:
+			if f, openErr := os.Open(p.resultPath); openErr != nil {
+				if !os.IsNotExist(openErr) {
+					p.addParseWarningLocked(diagnosticResultFileUnreadable)
+				}
+			} else {
+				data, readErr := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+				_ = f.Close()
+				if readErr != nil {
+					p.addParseWarningLocked(diagnosticResultFileUnreadable)
+				} else if len(data) > limit {
+					p.addParseWarningLocked(diagnosticStreamLimitExceeded)
+				} else {
+					obs := p.parser.Parse(bytes.TrimSpace(data), false)
+					if obs.Terminal {
+						p.result = p.resultFromObservation(obs)
+						p.result.ExitCode = p.exitCode
+					}
+				}
+			}
 		}
 	}
 	if p.parser != nil && p.parser.Name() == "zcode-json" && !p.cancelled && (p.result != nil && p.result.State == StateFailed || p.result == nil && p.exitCode != nil && *p.exitCode != 0) {

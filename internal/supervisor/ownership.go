@@ -36,7 +36,7 @@ func lockStateDir(dir string) (*os.File, error) {
 	}
 	if err != nil {
 		f.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) {
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
 			return nil, ErrAlreadyRunning
 		}
 		return nil, err

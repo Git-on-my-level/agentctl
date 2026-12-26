@@ -626,3 +626,31 @@ func TestQueueResumesAdaptiveWindowAfterLockTimeout(t *testing.T) {
 		t.Fatalf("adaptive window did not recover: %#v %v", d, err)
 	}
 }
+
+func TestWriteJSONRefusesSymlinkAndSets0600(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeJSON(dir, "state.json", map[string]int{"ok": 1}); err != nil {
+		t.Fatalf("writeJSON: %v", err)
+	}
+	info, err := os.Lstat(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %#o, want 0600", info.Mode().Perm())
+	}
+
+	victim := filepath.Join(dir, "victim.json")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(dir, "link.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(dir, "link.json", map[string]int{"bad": 1}); err == nil {
+		t.Fatal("writeJSON overwrote symlink target")
+	}
+	if got, err := os.ReadFile(victim); err != nil || string(got) != "keep" {
+		t.Fatalf("victim = %q err=%v", got, err)
+	}
+}

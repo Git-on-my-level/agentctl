@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -234,25 +235,40 @@ func LoadOverrides(path string) ([]RouteOverride, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil
 	}
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("stat route overrides: %w", err)
 	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("route overrides path must be a regular file")
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, errors.New("route overrides path must be a regular non-symlink file")
 	}
 	if info.Size() > maxOverrideFileBytes {
 		return nil, errors.New("route overrides file exceeds size limit")
 	}
-	raw, err := os.ReadFile(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("read route overrides: %w", err)
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat open route overrides: %w", err)
+	}
+	if !opened.Mode().IsRegular() {
+		return nil, errors.New("route overrides path must be a regular non-symlink file")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxOverrideFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read route overrides: %w", err)
+	}
+	if len(raw) > maxOverrideFileBytes {
+		return nil, errors.New("route overrides file exceeds size limit")
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -327,6 +343,13 @@ func SaveOverrides(path string, overrides []RouteOverride, facts *capacity.Facts
 	}
 	if err := tmp.Close(); err != nil {
 		return 0, fmt.Errorf("close temp route overrides: %w", err)
+	}
+	if info, statErr := os.Lstat(path); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return 0, errors.New("route overrides destination must be a regular non-symlink file")
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return 0, fmt.Errorf("inspect route overrides destination: %w", statErr)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		return 0, fmt.Errorf("rename route overrides: %w", err)
@@ -416,11 +439,19 @@ func withOverridesLock(path string, fn func() error) error {
 		return fmt.Errorf("create route overrides dir: %w", err)
 	}
 	lockPath := path + ".lock"
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return fmt.Errorf("open route overrides lock: %w", err)
 	}
 	defer f.Close()
+	if info, statErr := f.Stat(); statErr != nil {
+		return fmt.Errorf("stat route overrides lock: %w", statErr)
+	} else if !info.Mode().IsRegular() {
+		return errors.New("route overrides lock must be a regular non-symlink file")
+	}
+	if err := f.Chmod(0o600); err != nil {
+		return fmt.Errorf("chmod route overrides lock: %w", err)
+	}
 	for {
 		if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
 			if errors.Is(err, unix.EINTR) {

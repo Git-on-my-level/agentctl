@@ -2,6 +2,7 @@ package route
 
 import (
 	"math"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -216,5 +217,39 @@ func TestOverridesValidationOverflowAndConcurrentWrites(t *testing.T) {
 	loaded, err := LoadOverrides(concPath)
 	if err != nil || len(loaded) != 8 {
 		t.Fatalf("concurrent AddOverride lost writes: len=%d err=%v", len(loaded), err)
+	}
+}
+
+func TestOverridesRejectSymlinkLoadSaveAndLock(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	exp := now.Add(time.Hour)
+	dir := t.TempDir()
+
+	target := filepath.Join(dir, "real.json")
+	if err := os.WriteFile(target, []byte(`{"schema_version":1,"overrides":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "overrides.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOverrides(link); err == nil {
+		t.Fatal("LoadOverrides followed symlink")
+	}
+	if _, err := SaveOverrides(link, []RouteOverride{{ID: "ov-1", Action: OverrideActionPin, Target: "codex", ExpiresAt: &exp}}, nil, now); err == nil {
+		t.Fatal("SaveOverrides overwrote symlink destination")
+	}
+
+	// Symlink at lock file path must be rejected rather than followed.
+	guarded := filepath.Join(dir, "guarded.json")
+	lockTarget := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(lockTarget, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(lockTarget, guarded+".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := AddOverride(guarded, RouteOverride{ID: "ov-1", Action: OverrideActionPin, Target: "codex", ExpiresAt: &exp}, nil, now); err == nil {
+		t.Fatal("AddOverride followed symlink lock file")
 	}
 }

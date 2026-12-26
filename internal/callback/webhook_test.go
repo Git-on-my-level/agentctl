@@ -326,3 +326,49 @@ func TestReplayGuardCheckEnvelopeEnforcesWindowAndAppendRejectsSymlinkParent(t *
 		t.Fatalf("AppendOwnerOnlyFile created subdirectory through symlink before rejecting: %v", statErr)
 	}
 }
+
+func TestSendUnixWithAcknowledgementCancelsPromptlyOnContextCancel(t *testing.T) {
+	sockDir := testutil.SocketDir(t)
+	sockPath := filepath.Join(sockDir, "cb.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := os.Chmod(sockPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			accepted <- conn
+		}
+	}()
+	defer func() {
+		select {
+		case c := <-accepted:
+			_ = c.Close()
+		default:
+		}
+	}()
+
+	env := testEnvelope(t)
+	body, err := env.CanonicalBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	started := time.Now()
+	_, err = SendUnixWithAcknowledgement(ctx, sockPath, body, env, env.SentAt)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("SendUnixWithAcknowledgement did not cancel promptly: %s", elapsed)
+	}
+}

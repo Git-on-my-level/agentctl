@@ -467,6 +467,9 @@ func (a *app) steerCommand(ctx context.Context, renderer output.Renderer, c comm
 	inboxGone := func() *output.Error {
 		var problem *output.Error
 		for attempt := 0; attempt < 20; attempt++ {
+			if err := ctx.Err(); err != nil {
+				return withID(output.Wrap(output.CodeTimeout, "timed out waiting for steering outcome", true, err))
+			}
 			var outcome map[string]any
 			if outcome, problem = a.findSteerOutcome(ctx, c, id, 0, requestID); outcome != nil {
 				return writeSteerOutcome(renderer, execution, outcome, route, true)
@@ -478,7 +481,13 @@ func (a *app) steerCommand(ctx context.Context, renderer output.Renderer, c comm
 					break
 				}
 			}
-			time.Sleep(steerPollEvery)
+			timer := time.NewTimer(steerPollEvery)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return withID(output.Wrap(output.CodeTimeout, "timed out waiting for steering outcome", true, ctx.Err()))
+			case <-timer.C:
+			}
 		}
 		if problem != nil {
 			return problem.WithDetail("execution_id", id.String())
@@ -493,7 +502,13 @@ func (a *app) steerCommand(ctx context.Context, renderer output.Renderer, c comm
 		if info, err := os.Lstat(dir); err == nil && info.IsDir() {
 			break
 		}
-		time.Sleep(steerPollEvery)
+		timer := time.NewTimer(steerPollEvery)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return withID(output.Wrap(output.CodeTimeout, "timed out waiting for steering inbox", true, ctx.Err()))
+		case <-timer.C:
+		}
 		if latest, _, problem := a.readSteerState(ctx, c, id); problem == nil {
 			execution = latest
 		}
@@ -517,17 +532,52 @@ func (a *app) steerCommand(ctx context.Context, renderer output.Renderer, c comm
 	name := strconv.FormatInt(now.UnixNano(), 10) + "-" + strings.TrimPrefix(requestID, "sha256:")[:16] + "-" + hex.EncodeToString(unique)
 	pending := filepath.Join(dir, name+steerRequestSuffix)
 	staged := filepath.Join(dir, name+".tmp")
-	queueErr := os.WriteFile(staged, body, 0o600)
-	if queueErr == nil {
-		if queueErr = os.Rename(staged, pending); queueErr != nil {
-			_ = os.Remove(staged)
-		}
-	}
+	queueErr := writePrivateExclusiveAtomic(staged, pending, body)
 	if queueErr != nil {
 		return inboxGone()
 	}
 	c.noteWrite()
 	return a.awaitSteerOutcome(ctx, renderer, c, execution, baseline, requestID, pending, now.Add(opts.timeout), route, false)
+}
+
+func writePrivateExclusiveAtomic(staged, target string, body []byte) error {
+	f, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(staged)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(body); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if info, statErr := os.Lstat(target); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return errors.New("steer request target must be a regular non-symlink file")
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
+	if err := os.Rename(staged, target); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // awaitSteerOutcome waits for the owner to settle one request. pending is the

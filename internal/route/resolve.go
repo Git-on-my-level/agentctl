@@ -515,6 +515,47 @@ func (d overrideDirectives) limitsFor(account string, keys ...string) capacityLi
 	return limits
 }
 
+// pinRank returns the specificity of the strongest pin matching a candidate:
+// 4 = account distinct from provider, 3 = pool/instance distinct from provider,
+// 2 = harness/alias distinct from provider, 1 = generic provider (or key equal
+// to provider), 0 = not pinned. Keeping account==provider at rank 1 preserves
+// provider-wide pins like `--pin codex` across codex and codex-2.
+func (d overrideDirectives) pinRank(account, scope, provider string, harnesses ...string) int {
+	normProvider := strings.ToLower(strings.TrimSpace(provider))
+	best := 0
+	check := func(key string, distinctRank int) {
+		nk := strings.ToLower(strings.TrimSpace(key))
+		if nk == "" || !d.pinned[nk] {
+			return
+		}
+		rank := distinctRank
+		if nk == normProvider {
+			rank = 1
+		}
+		if rank > best {
+			best = rank
+		}
+	}
+	check(account, 4)
+	check(scope, 3)
+	for _, h := range harnesses {
+		check(h, 2)
+	}
+	check(normProvider, 1)
+	return best
+}
+
+// CandidatePinRank reports the highest pin specificity matching a candidate
+// against scope-matched overrides: account (4) > pool (3) > harness distinct
+// from provider (2) > generic provider (1) > unpinned (0).
+func CandidatePinRank(overrides []RouteOverride, account, pool, harness, provider string, harnessAliases ...string) int {
+	d := buildOverrideDirectives(overrides)
+	harnesses := make([]string, 0, 1+len(harnessAliases))
+	harnesses = append(harnesses, harness)
+	harnesses = append(harnesses, harnessAliases...)
+	return d.pinRank(account, pool, provider, harnesses...)
+}
+
 // overrideTargetKeys returns non-account override keys in target precedence
 // order: pool, then harness names distinct from provider, then provider (and
 // any harness name equal to provider).
@@ -566,6 +607,7 @@ type scoredCandidateEntry struct {
 	routingMode  string
 	allowExpl    bool
 	limits       capacityLimits
+	pinRank      int
 	pinned       bool
 	preferred    bool
 }
@@ -579,9 +621,9 @@ type poolScoreOutcome struct {
 	pinnedMatch bool
 }
 
-func overrideEntryRank(pinned, preferred bool) int {
-	if pinned {
-		return 2
+func overrideEntryRank(pinRank int, preferred bool) int {
+	if pinRank > 0 {
+		return 1 + pinRank
 	}
 	if preferred {
 		return 1
@@ -666,7 +708,8 @@ func scorePoolSet(
 					continue
 				}
 			}
-			pinned := directives.isPinned(cand.Account) || directives.isPinned(targetKeys...)
+			pinRank := directives.pinRank(cand.Account, poolName, provider, harness, cand.Harness)
+			pinned := pinRank > 0
 			preferred := directives.prefersCandidate(cand.Account, targetKeys...)
 			limits := directives.limitsFor(cand.Account, targetKeys...)
 			routingMode := policy.AccountRoutingMode(cand.Account)
@@ -683,13 +726,14 @@ func scorePoolSet(
 				routingMode:  routingMode,
 				allowExpl:    allowExpl,
 				limits:       limits,
+				pinRank:      pinRank,
 				pinned:       pinned,
 				preferred:    preferred,
 			}
 			dedupKey := strings.Join([]string{harness, cand.Model, cand.Effort, cand.Account}, "\x00")
 			if existingIdx, dup := seen[dedupKey]; dup {
 				existing := &allEntries[existingIdx]
-				if overrideEntryRank(pinned, preferred) > overrideEntryRank(existing.pinned, existing.preferred) {
+				if overrideEntryRank(pinRank, preferred) > overrideEntryRank(existing.pinRank, existing.preferred) {
 					// Preserve the pool whose candidate actually matched the stronger
 					// override (e.g. an alias or pool-targeted pin) so pool-scoped
 					// delegation sees the same match, while retaining any limit
@@ -716,14 +760,19 @@ func scorePoolSet(
 	// In T3 mode with explicit --instances and no matching configured pools,
 	// synthesize candidates directly from the provided instances so fleet-pick-account
 	// fallback stays functional even on minimal configs. First scan all configured
-	// pools for candidate-level (account/harness/alias/provider) exclusions so an
-	// alias exclusion defined in another pool is never resurrected by synthesis.
+	// local pools for candidate-level (account/harness/alias/provider) exclusions so
+	// an alias exclusion defined in another local pool is never resurrected by
+	// synthesis, while cloud-only harness exclusions (e.g. antigravity-cloud) never
+	// exclude local T3 instances.
 	if len(allEntries) == 0 && t3Mode && len(instanceMap) > 0 {
 		for _, pool := range pools {
 			for _, cand := range pool.Candidates {
 				harness := cand.Harness
 				if canonical, err := launchrecipe.CanonicalHarness(harness); err == nil {
 					harness = canonical
+				}
+				if launchrecipe.CloudLaunch(harness) || harness == "devin-cloud" {
+					continue
 				}
 				provider := capacity.EffectiveProvider(harness, cand.Account)
 				targetKeys := overrideTargetKeys("", harness, provider, cand.Harness)
@@ -739,11 +788,17 @@ func scorePoolSet(
 		return poolScoreOutcome{}, fmt.Errorf("no matching candidates in pools %v", poolNames)
 	}
 
-	// Apply pin directive if any candidate matched a pin override.
-	pinnedEntries := filterEntries(allEntries, func(e scoredCandidateEntry) bool { return e.pinned })
+	// Apply pin directive if any candidate matched a pin override, keeping the
+	// strongest pin specificity (account > pool/instance > harness > provider).
+	maxPinRank := 0
+	for _, e := range allEntries {
+		if e.pinRank > maxPinRank {
+			maxPinRank = e.pinRank
+		}
+	}
 	pinnedMatch := false
-	if len(pinnedEntries) > 0 {
-		allEntries = pinnedEntries
+	if maxPinRank > 0 {
+		allEntries = filterEntries(allEntries, func(e scoredCandidateEntry) bool { return e.pinRank == maxPinRank })
 		pinnedMatch = true
 	}
 
@@ -814,7 +869,8 @@ func appendOverriddenEntries(
 			if directives.isExcluded(cand.Account) || directives.isExcluded(targetKeys...) {
 				continue
 			}
-			pinned := directives.isPinned(cand.Account) || directives.isPinned(targetKeys...)
+			pinRank := directives.pinRank(cand.Account, poolName, provider, harness, cand.Harness)
+			pinned := pinRank > 0
 			preferred := directives.prefersCandidate(cand.Account, targetKeys...)
 			if !pinned && !preferred {
 				continue
@@ -853,13 +909,17 @@ func appendOverriddenEntries(
 				routingMode:  policy.AccountRoutingMode(cand.Account),
 				allowExpl:    true,
 				limits:       directives.limitsFor(cand.Account, targetKeys...),
+				pinRank:      pinRank,
 				pinned:       pinned,
 				preferred:    preferred,
 			}
 			if existingIdx, dup := seen[dedupKey]; dup {
 				existing := &entries[existingIdx]
-				if overrideEntryRank(pinned, preferred) > overrideEntryRank(existing.pinned, existing.preferred) {
+				if overrideEntryRank(pinRank, preferred) > overrideEntryRank(existing.pinRank, existing.preferred) {
+					entry.limits.fillMissing(existing.limits)
 					*existing = entry
+				} else {
+					existing.limits.fillMissing(entry.limits)
 				}
 				continue
 			}
@@ -880,19 +940,26 @@ func synthesizeT3Entries(instanceMap map[string]string, excludedInstances map[st
 	for _, acct := range accounts {
 		inst := instanceMap[acct]
 		provider := capacity.EffectiveProvider("", acct)
+		harnesses := t3SynthHarnesses(provider)
 		targetKeys := t3SynthTargetKeys(acct, inst, provider)
 		if excludedInstances[inst] || directives.isExcluded(targetKeys...) {
 			continue
 		}
-		pinned := directives.isPinned(targetKeys...)
+		pinRank := directives.pinRank(acct, inst, provider, harnesses...)
+		pinned := pinRank > 0
 		preferred := !pinned && directives.prefersCandidate(acct, targetKeys...)
+		harness := provider
+		if provider == "gemini" {
+			harness = "antigravity"
+		}
 		out = append(out, scoredCandidateEntry{
-			candidate:    config.CapacityCandidate{Harness: provider, Account: acct},
+			candidate:    config.CapacityCandidate{Harness: harness, Account: acct},
 			provider:     provider,
 			t3InstanceID: inst,
 			routingMode:  policy.AccountRoutingMode(acct),
 			allowExpl:    pinned || preferred,
 			limits:       directives.limitsFor(acct, targetKeys...),
+			pinRank:      pinRank,
 			pinned:       pinned,
 			preferred:    preferred,
 		})
@@ -1170,17 +1237,46 @@ func filterEntries(entries []scoredCandidateEntry, keep func(scoredCandidateEntr
 	return out
 }
 
-func t3SynthTargetKeys(acct, inst, provider string) []string {
-	aliases := []string{acct, inst, provider}
+func t3SynthHarnesses(provider string) []string {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "cursor":
-		aliases = append(aliases, "cursor-agent")
+		return []string{"cursor-agent"}
 	case "claude":
-		aliases = append(aliases, "claude-code")
+		return []string{"claude-code"}
 	case "antigravity", "gemini":
-		aliases = append(aliases, "antigravity", "antigravity-cloud")
+		return []string{"antigravity", "agy"}
+	default:
+		return nil
 	}
-	return aliases
+}
+
+// t3SynthTargetKeys returns override lookup keys for a synthesized local T3
+// instance in precedence order: account, instance ID distinct from provider,
+// local harness names/aliases distinct from provider, then provider (and any
+// instance ID equal to provider). Cloud/remote harnesses (e.g. antigravity-cloud)
+// are never included so cloud overrides do not target local T3 instances.
+func t3SynthTargetKeys(acct, inst, provider string) []string {
+	normProvider := strings.ToLower(strings.TrimSpace(provider))
+	out := make([]string, 0, 5)
+	add := func(k string) {
+		k = strings.ToLower(strings.TrimSpace(k))
+		if k == "" || slices.Contains(out, k) {
+			return
+		}
+		out = append(out, k)
+	}
+	add(acct)
+	if normInst := strings.ToLower(strings.TrimSpace(inst)); normInst != "" && normInst != normProvider {
+		add(normInst)
+	}
+	for _, h := range t3SynthHarnesses(normProvider) {
+		if h != normProvider {
+			add(h)
+		}
+	}
+	add(inst)
+	add(normProvider)
+	return out
 }
 
 func groupEntriesByPoolOrder(entries []scoredCandidateEntry) [][]scoredCandidateEntry {

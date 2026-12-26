@@ -476,3 +476,62 @@ func TestClaudeCloudSettingsGuardIdempotentReleaseAndSerializedRestore(t *testin
 		t.Fatalf("restore did not repair defaultMode while preserving theme: %s", gotAfter)
 	}
 }
+
+func TestWriteFileAtomicClampsModeAndRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(path, []byte(`{"a":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Existing 0600 mode must not widen when ceiling is 0644.
+	if err := writeFileAtomic(path, []byte(`{"a":2}`), 0o644); err != nil {
+		t.Fatalf("writeFileAtomic: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %#o, want 0600", info.Mode().Perm())
+	}
+
+	// Symlink target must be rejected without modifying the linked file.
+	victim := filepath.Join(dir, "victim.json")
+	if err := os.WriteFile(victim, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink(victim, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(link, []byte("evil"), 0o600); err == nil {
+		t.Fatal("writeFileAtomic wrote to symlink destination")
+	}
+	gotVictim, err := os.ReadFile(victim)
+	if err != nil || string(gotVictim) != "untouched" {
+		t.Fatalf("victim = %q err=%v", gotVictim, err)
+	}
+
+	// settingsGuard.restore must refuse if the guarded path was swapped for a symlink.
+	guarded := filepath.Join(dir, "guarded.json")
+	if err := os.WriteFile(guarded, []byte(`{"permissions":{"defaultMode":"plan"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release, ok := acquireSettingsGuard(guarded)
+	if !ok {
+		t.Fatal("acquireSettingsGuard failed")
+	}
+	if err := os.Remove(guarded); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, guarded); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if cur, err := os.Lstat(guarded); err != nil || cur.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("restore replaced symlink: stat=%v err=%v", cur, err)
+	}
+	if gotVictim, _ := os.ReadFile(victim); string(gotVictim) != "untouched" {
+		t.Fatalf("restore modified symlink target: %q", gotVictim)
+	}
+}
