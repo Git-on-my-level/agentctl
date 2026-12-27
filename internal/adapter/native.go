@@ -253,6 +253,12 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 			}
 			if diagnostic.AuthenticationRequired(string(prefix)) {
 				p.stderrAuthRequired = true
+				if p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "stream_disconnected" {
+					harness := firstNonEmpty(p.ref.Adapter, strings.TrimSuffix(p.parser.Name(), "-json"))
+					if authDiag := diagnostic.FromStderrLine(line, harness); authDiag != nil {
+						p.stderrDiagnostic = authDiag
+					}
+				}
 			}
 		}
 		if p.parser != nil && p.parser.Name() == "zcode-json" {
