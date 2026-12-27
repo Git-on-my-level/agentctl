@@ -286,13 +286,14 @@ func TestDelegateInlineRequestValidationAndRepair(t *testing.T) {
 			t.Errorf("accepted %v: %v", args, err)
 		}
 	}
+	// Repair argv can legitimately contain macOS's /private/var prefix.
 	for _, tc := range []struct{ body, violation string }{
 		{strings.Repeat("x", delegation.MaxRequestBytes+1), "size_limit"},
-		{`{"schema_version":1,"request_key":"private","selector":{"family":"grok"},"prompt":"private"}`, "unknown_field"},
-		{`{"schema_version":1,"request_key":"private","selector":{"family":"grok"},"labels":["private"]}`, "unknown_field"},
+		{`{"schema_version":1,"request_key":"private-fixture-value","selector":{"family":"grok"},"prompt":"private-fixture-value"}`, "unknown_field"},
+		{`{"schema_version":1,"request_key":"private-fixture-value","selector":{"family":"grok"},"labels":["private-fixture-value"]}`, "unknown_field"},
 	} {
-		code, out := f.command(t, "private prompt", "delegate", "--request-json", tc.body, "--prompt-stdin", "--plan")
-		if code != 2 || strings.Contains(out, "private") || len(out) > 4096 {
+		code, out := f.command(t, "private-fixture-value prompt", "delegate", "--request-json", tc.body, "--prompt-stdin", "--plan")
+		if code != 2 || strings.Contains(out, "private-fixture-value") || len(out) > 4096 {
 			t.Fatalf("invalid request exit %d: %.500s", code, out)
 		}
 		issue := decodeDelegateDiagnostic(t, out)

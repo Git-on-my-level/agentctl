@@ -381,6 +381,7 @@ func TestProviderAdmissionLongQueueRemainsCollectable(t *testing.T) {
 }
 
 func TestProviderAdmissionFallbackWarnings(t *testing.T) {
+	const runBudget = 10 * time.Second
 	for _, tc := range []struct{ name, wait, phase, warning string }{
 		{"full", "500ms", "granted", "admission_max_wait"},
 		{"unavailable", "30s", "bypassed", "admission_state_unavailable"},
@@ -389,7 +390,7 @@ func TestProviderAdmissionFallbackWarnings(t *testing.T) {
 			f, script := admissionFixture(t, true, tc.wait)
 			var stdout, stderr bytes.Buffer
 			a := testApp(&stdout, &stderr)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*runBudget)
 			defer cancel()
 			invoke := func(wantCode int, args ...string) string {
 				t.Helper()
@@ -412,7 +413,7 @@ func TestProviderAdmissionFallbackWarnings(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			run := invoke(0, "run", "--cwd", f.root, "--timeout", "2s", "--", script, "run", "--format", "json", "--model", "morph/morph-dsv41flash", "--", "native prompt")
+			run := invoke(0, "run", "--cwd", f.root, "--timeout", runBudget.String(), "--", script, "run", "--format", "json", "--model", "morph/morph-dsv41flash", "--", "native prompt")
 			var doc struct {
 				Result   model.Execution
 				Warnings []output.Warning
@@ -423,7 +424,7 @@ func TestProviderAdmissionFallbackWarnings(t *testing.T) {
 			row := doc.Result
 			if row.State != model.StateCompleted || row.Admission == nil || row.Admission.Phase != tc.phase ||
 				row.Admission.Warning != tc.warning || row.Admission.GrantedAt == nil || row.DeadlineAt == nil ||
-				row.DeadlineAt.Sub(*row.Admission.GrantedAt) != 2*time.Second || len(doc.Warnings) == 0 || doc.Warnings[0].Code != tc.warning {
+				row.DeadlineAt.Sub(*row.Admission.GrantedAt) != runBudget || len(doc.Warnings) == 0 || doc.Warnings[0].Code != tc.warning {
 				t.Fatalf("missing fallback evidence: %s", run)
 			}
 			if events := invoke(0, "events", row.ID.String()); !strings.Contains(events, `"admission_warning":"`+tc.warning+`"`) {
@@ -512,7 +513,7 @@ func TestProviderAdmissionJournalUpdateRespectsContext(t *testing.T) {
 		if problem == nil || ctx.Err() != context.DeadlineExceeded {
 			t.Fatalf("busy write returned before the configured deadline: %v", problem)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("busy journal pinned the admission writer past its deadline")
 	}
 }

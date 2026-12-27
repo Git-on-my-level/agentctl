@@ -4,8 +4,10 @@ package adapter
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -34,9 +36,9 @@ func TestClaudeCloudStaleSessionURL(t *testing.T) {
 
 func TestCodexCloudDroppedTurnBoundary(t *testing.T) {
 	first := cloudJSONL(cloudStarted, cloudTurn, cloudAnswer, cloudCompleted)
-	stream := readCloudStream(strings.NewReader(first+"\n"+cloudJSONL(cloudTurn, cloudAgentMessage("unfinished"))), len(first)+1)
+	stream := readCloudStream(strings.NewReader(first+"\n"+cloudJSONL(cloudTurn, cloudAgentMessage("unfinished"))), len(cloudJSONL(cloudStarted, cloudTurn, cloudCompleted))+1)
 	got := (cloudReceiptParser{id: codexCloudThreadID}).parseStream(stream)
-	if got.Success || got.Content != "" || got.Data["diagnostic_code"] != "cloud_turn_incomplete" || got.Data["session_id"] != cloudThreadFixture {
+	if got.Success || got.Content != "" || got.Data["diagnostic_code"] != "cloud_lifecycle_dropped" || got.Data["session_id"] != cloudThreadFixture {
 		t.Fatalf("missing turn boundary must not confirm an answer: %+v", got)
 	}
 }
@@ -52,15 +54,15 @@ func TestClaudeCloudPreviousURLOnly(t *testing.T) {
 func TestCodexCloudUnconfirmedEvidenceAfterCompletion(t *testing.T) {
 	first := cloudJSONL(cloudStarted, cloudTurn, cloudAnswer, cloudCompleted)
 	oversizedFailure := `{"type":"turn.failed","message":"` + strings.Repeat("x", cloudAnswerLineLimit) + `"}`
-	for _, tc := range []struct{ name, suffix string }{
-		{"missing start", cloudAgentMessage("new answer without a terminal event")},
-		{"oversized failure", oversizedFailure},
-		{"dropped start", cloudJSONL(`{"type":"turn.started","padding":"`+strings.Repeat("x", cloudLifecycleLineLimit)+`"}`, cloudAgentMessage("unfinished"))},
+	for _, tc := range []struct{ name, suffix, diagnostic string }{
+		{"missing start", cloudAgentMessage("new answer without a terminal event"), "cloud_turn_incomplete"},
+		{"oversized failure", oversizedFailure, "cloud_lifecycle_dropped"},
+		{"dropped start", cloudJSONL(`{"type":"turn.started","padding":"`+strings.Repeat("x", cloudLifecycleLineLimit)+`"}`, cloudAgentMessage("unfinished")), "cloud_lifecycle_dropped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := readCloudStream(strings.NewReader(cloudJSONL(first, tc.suffix)), 1<<20)
 			got := (cloudReceiptParser{id: codexCloudThreadID}).parseStream(stream)
-			if got.Success || got.Content != "" || got.Data["diagnostic_code"] != "cloud_turn_incomplete" || got.Data["session_id"] != cloudThreadFixture {
+			if got.Success || got.Content != "" || got.Data["diagnostic_code"] != tc.diagnostic || got.Data["session_id"] != cloudThreadFixture {
 				t.Fatalf("missing follow-up evidence: %+v", got)
 			}
 		})
@@ -129,9 +131,38 @@ func TestCodexCloudOversizedRecordsUseEventType(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := readCloudStream(strings.NewReader(cloudJSONL(cloudStarted, cloudTurn, cloudAgentMessage("verified"), cloudCompleted, tc.line)), 1<<20)
 			got := (cloudReceiptParser{id: codexCloudThreadID}).parseStream(stream)
-			if got.Success != tc.success || tc.success && got.Content != "verified" || !tc.success && (got.Content != "" || got.Data["diagnostic_code"] != "cloud_turn_incomplete") {
+			if got.Success != tc.success || tc.success && got.Content != "verified" || !tc.success && (got.Content != "" || got.Data["diagnostic_code"] != "cloud_lifecycle_dropped") {
 				t.Fatalf("unexpected classification: %+v", got)
 			}
 		})
+	}
+}
+
+func TestCodexCloudLifecycleLossPreservesReceipt(t *testing.T) {
+	padding := strings.Repeat("x", cloudLifecycleLineLimit)
+	receipt := func(padding string) string {
+		return `{"padding":"` + padding + `","type":"thread.started","thread_id":"` + cloudThreadFixture + `"}`
+	}
+	for _, tc := range []struct{ name, stream, diagnostic string }{
+		{"clean EOF", cloudJSONL(cloudStarted, cloudTurn), "cloud_turn_incomplete"},
+		{"oversized receipt", cloudJSONL(receipt(padding), cloudTurn), "cloud_lifecycle_dropped"},
+		{"receipt beyond answer buffer", receipt(strings.Repeat("x", cloudAnswerLineLimit)), "cloud_lifecycle_dropped"},
+		{"oversized completion", cloudJSONL(cloudStarted, cloudTurn, cloudAnswer, `{"type":"turn.completed","padding":"`+padding+`"}`), "cloud_lifecycle_dropped"},
+		{"later receipt", cloudJSONL(`{"type":"turn.failed","message":"`+padding+`"}`, cloudStarted, cloudCompleted), "cloud_lifecycle_dropped"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := (cloudReceiptParser{id: codexCloudThreadID}).parseSubmission(strings.NewReader(tc.stream), 1<<20)
+			if got.Success || got.Content != "" || got.Data["diagnostic_code"] != tc.diagnostic || got.Data["session_id"] != cloudThreadFixture {
+				t.Fatalf("unexpected cloud receipt: %+v", got)
+			}
+		})
+	}
+}
+
+func TestCodexCloudReadErrorIsNotCleanEOF(t *testing.T) {
+	r := io.MultiReader(strings.NewReader(cloudJSONL(cloudStarted, cloudTurn)), iotest.ErrReader(io.ErrUnexpectedEOF))
+	got := (cloudReceiptParser{id: codexCloudThreadID}).parseSubmission(r, 1<<20)
+	if got.Success || got.Data["diagnostic_code"] != "cloud_lifecycle_dropped" || got.Data["session_id"] != cloudThreadFixture {
+		t.Fatalf("read failure allowed recovery or lost the thread: %+v", got)
 	}
 }

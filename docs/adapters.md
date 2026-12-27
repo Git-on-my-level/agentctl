@@ -852,8 +852,10 @@ account. The adapter keeps the JSONL lifecycle lines (`thread.started`,
 `turn.*`, `error`) and the text of the last `agent_message` of the last
 turn, cut to 1 MiB; it drains everything else. A long turn's command
 output never reaches the journal or the output limit. Item lines longer
-than 4 MiB are drained without retaining their payload. Lost lifecycle
-evidence or an unclassified oversized line prevents success. The answer
+than 4 MiB are drained without retaining their payload. A lifecycle record
+over 64 KiB, exhausted lifecycle storage or an unclassified oversized line
+yields `cloud_lifecycle_dropped`. The launcher keeps a verified thread UUID
+for inspection, but lost evidence cannot authorize native resume. The answer
 requires a completion after the last turn start and the last message.
 
 `agentctl continue <id>` resumes a completed Codex Cloud turn on the same

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Git-on-my-level/agentctl/internal/testutil"
 )
 
 func TestCodexStructuredFailureKeepsReasonAndDropsAnswer(t *testing.T) {
@@ -287,7 +289,7 @@ func TestCodexUnrelatedToolOutputQuotingDenialDoesNotFail(t *testing.T) {
 
 func TestLatestCodexRolloutSkipsUnreadableSibling(t *testing.T) {
 	threadID := "550e8400-e29b-41d4-a716-446655440099"
-	home := t.TempDir()
+	home := testutil.TempDir(t)
 	bad := filepath.Join(home, "sessions", "2020", "01", "01")
 	if err := os.MkdirAll(bad, 0o700); err != nil {
 		t.Fatal(err)

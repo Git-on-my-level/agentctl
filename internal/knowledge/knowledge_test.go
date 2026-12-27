@@ -522,7 +522,7 @@ func TestHeadingSectionsGlobZeroLengthAndYAMLTabRejection(t *testing.T) {
 }
 
 func TestSecureWriteFileAtomicModeAndSymlinkRejection(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.TempDir(t)
 	path := filepath.Join(dir, "doc.txt")
 	if err := secureWriteFile(path, []byte("hello")); err != nil {
 		t.Fatalf("secureWriteFile: %v", err)

@@ -359,7 +359,7 @@ func TestCloudDelegateMaintenanceOnlyRunsForLaunch(t *testing.T) {
 }
 
 func TestConfigSetProfileCodexCloudEnvironment(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
+	path := filepath.Join(testutil.TempDir(t), "config.json")
 	for _, step := range []struct {
 		args []string
 		want config.Adapter
@@ -385,7 +385,7 @@ func TestConfigSetProfileCodexCloudEnvironment(t *testing.T) {
 }
 
 func TestConfigSetProfileCodexCloudEnvironmentPreservesProfile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
+	path := filepath.Join(testutil.TempDir(t), "config.json")
 	raw := `{
   "schema_version": 1,
   "default_profile": "work",

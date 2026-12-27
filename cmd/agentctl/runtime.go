@@ -2641,6 +2641,8 @@ func allowlistedFailureMessage(failure model.OutcomeFailure) string {
 		return "Native command approval remained unresolved for 10 minutes; the execution was cancelled."
 	case nativeCommandDeclinedDiagnostic:
 		return "Codex declined a command because headless approval is disabled; the execution was cancelled."
+	case "cloud_lifecycle_dropped":
+		return "Codex Cloud lifecycle evidence was lost. Inspect the remote thread before starting new work."
 	case "codex_rollout_evidence_unavailable":
 		return "Codex completed a turn, but its current rollout could not be verified."
 	case "native_event_write_failed":
@@ -2787,8 +2789,8 @@ func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, provid
 		return nativeApprovalWaitDiagnostic, "timeout", "permission", false
 	case nativeCommandDeclinedDiagnostic:
 		return nativeCommandDeclinedDiagnostic, "permission", "permission", false
-	case "codex_rollout_evidence_unavailable":
-		return "codex_rollout_evidence_unavailable", "observation", "", false
+	case "codex_rollout_evidence_unavailable", "cloud_lifecycle_dropped":
+		return diagnosticCode, "observation", "", false
 	case "opencode_provider_invalid_request":
 		return diagnosticCode, "provider", "provider", false
 	case "native_event_write_failed", "native_owner_failed", "detached_worker_start_failed":
