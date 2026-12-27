@@ -2679,7 +2679,7 @@ func allowlistedFailureMessage(failure model.OutcomeFailure) string {
 		return failureMessageApproval
 	case "quota_exceeded":
 		return failureMessageQuota
-	case "codex_git_repo_check_required", "model_not_found", "executable_not_found", "permission_denied", "network", "invalid_arguments":
+	case "codex_git_repo_check_required", "model_not_found", "executable_not_found", "permission_denied", "network", "stream_disconnected", "invalid_arguments":
 		return (&diagnostic.Stderr{Code: failure.Code}).Message()
 	case "result_extraction_failed":
 		return failureMessageUnextracted
@@ -2845,6 +2845,8 @@ func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, provid
 		return "executable_not_found", "configuration", "", false
 	case strings.Contains(lower, "permission denied"):
 		return "permission_denied", "permission", "", false
+	case (harness == "codex" || harness == "codex-cloud") && diagnosticCode == "stream_disconnected":
+		return diagnosticCode, "network", "", true
 	case diagnostic.NetworkFailure(message):
 		return "network", "network", "", true
 	case strings.Contains(lower, "invalid native command arguments"):

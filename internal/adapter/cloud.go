@@ -75,7 +75,7 @@ func codexCloudArgv(argv []string) bool {
 	return false
 }
 
-// codexCloudResumeArgv continues a completed cloud thread with
+// codexCloudResumeArgv continues a recorded cloud thread with
 // `codex exec resume --cloud`. Codex 0.176+ refuses --env and -m on resume:
 // the thread keeps its saved environment and model. The prompt arrives on
 // stdin, as for the first turn.

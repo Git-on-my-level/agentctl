@@ -90,3 +90,35 @@ func TestAuthenticationRequiredCloudPhrases(t *testing.T) {
 		t.Fatal("capacity text classified as authentication")
 	}
 }
+
+func TestCodexStreamDisconnects(t *testing.T) {
+	for _, harness := range []string{"codex", "codex-cloud"} {
+		for _, phrase := range []string{
+			"Stream disconnected before completion: error sending request for url",
+			"idle timeout waiting for SSE",
+			"stream closed before response.completed",
+			"idle timeout waiting for WebSocket",
+		} {
+			line := []byte("ERROR: " + phrase + " private-value")
+			got := FromStderrLine(line, harness)
+			if got.Code != "stream_disconnected" || got.Validate() != nil || got.Bytes != len(line) ||
+				!strings.Contains(got.Message(), "retrying") || strings.Contains(got.Message(), "private-value") {
+				t.Errorf("%s %q: %#v %s", harness, phrase, got, got.Message())
+			}
+		}
+		for line, want := range map[string]string{
+			"stream disconnected before completion: 401 Unauthorized": "authentication_required",
+			"stream closed": "unclassified",
+			strings.Repeat("x", 4096) + "idle timeout waiting for SSE": "unclassified",
+		} {
+			if got := FromStderrLine([]byte(line), harness); got.Code != want {
+				t.Errorf("%s: %#v, want %s", harness, got, want)
+			}
+		}
+	}
+	for _, harness := range []string{"", "generic-process", "cursor-cloud", "claude-code"} {
+		if got := FromStderrLine([]byte("stream disconnected before completion"), harness); got.Code != "unclassified" {
+			t.Errorf("%s: unexpected %s", harness, got.Code)
+		}
+	}
+}

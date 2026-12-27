@@ -394,8 +394,9 @@ compatibility guarantee.
 Native failures record content-free `failure.stderr` correlation metadata for
 the first nonempty stderr scanner line: an allow-listed `code`, `hash` (the
 first 96 bits of SHA-256, prefixed `sha256:`), and full `bytes` length excluding
-the newline. For Grok, a classified line supersedes leading unclassified hook
-warnings. Classification examines at most 4096 bytes against fixed patterns
+the newline. A classified Grok line or a Codex `stream_disconnected` line
+supersedes leading unclassified warnings. Codex SSE and WebSocket disconnects
+are retryable network failures. Classification examines at most 4096 bytes against fixed patterns
 for capacity, authentication, workspace trust, approval, quota, missing model,
 missing executable, permission denial, network and invalid arguments; other
 lines are `unclassified`. `failure.message` is always a fixed diagnostic template.
