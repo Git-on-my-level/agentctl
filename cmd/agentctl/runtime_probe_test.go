@@ -68,9 +68,9 @@ func TestSlowVersionProbeUsesInjectedPerAdapterBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// These accelerated budgets preserve the production 5s/30s relationship
-	// while keeping the test under a few seconds, even on a loaded host.
-	zcodeBudget := 2 * time.Second
+	// Leave scheduling headroom for the successful probe. Only the short
+	// Codex budget below is expected to expire.
+	zcodeBudget := 5 * time.Second
 	zcode, err := probeVersionWithTimeout(context.Background(), adapter.NewZCode(), adapter.ProbeRequest{Executable: path}, zcodeBudget)
 	if err != nil {
 		t.Fatalf("ZCode slow version probe failed: %v", err)

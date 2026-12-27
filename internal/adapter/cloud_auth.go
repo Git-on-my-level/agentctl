@@ -31,6 +31,7 @@ var cloudAuthUpgradable = map[string]bool{
 	"":                              true,
 	"cloud_receipt_missing":         true,
 	"cloud_turn_failed":             true,
+	"cloud_lifecycle_dropped":       true,
 	"claude_cloud_follow_up_failed": true,
 }
 

@@ -17,6 +17,7 @@ const incompleteCloudStart = `printf '%s\n' '{"type":"thread.started","thread_id
 
 func TestCodexCloudExplicitIncompleteRecovery(t *testing.T) {
 	for _, tc := range []struct{ name, stderr, code string }{
+		{"clean EOF", "exit 0", "native_execution_failed"},
 		{"legacy generic failure", "echo 'opaque warning' >&2", "native_execution_failed"},
 		{"stream loss", "echo 'opaque warning' >&2\necho 'stream disconnected before completion: private-value' >&2", "stream_disconnected"},
 	} {
@@ -115,5 +116,24 @@ func TestCodexCloudRecoveryChecksReceiptAndLogin(t *testing.T) {
 	}
 	if code, out := f.command(t, "more", "continue", id.String(), "--request-key", "follow", "--prompt-stdin"); code != 7 || !strings.Contains(out, "codex_cloud_auth_required") || f.launches(t) != 1 {
 		t.Fatalf("signed out: %d %s", code, out)
+	}
+}
+
+func TestCodexCloudDroppedLifecycleCannotContinue(t *testing.T) {
+	body := `printf '%s\n' '{"type":"thread.started","thread_id":"` + codexCloudThread + `","padding":"` + strings.Repeat("x", 65<<10) + `"}' '{"type":"turn.started"}'
+echo 'stream disconnected before completion' >&2
+exit 1`
+	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", body, false)
+	code, failure := f.invoke("original", "--wait")
+	if code != 11 || !strings.Contains(failure, `"code":"cloud_lifecycle_dropped"`) {
+		t.Fatalf("delegate %d: %s", code, failure)
+	}
+	id := failureExecutionIDFromOutput(t, failure)
+	if code, status := f.command(t, "", "status", id); code != 0 || !strings.Contains(status, `"cloud_receipt":{"session_id":"`+codexCloudThread+`"`) ||
+		!strings.Contains(status, `"kind":"observation"`) || !strings.Contains(status, `"retryable":false`) {
+		t.Fatalf("status %d: %s", code, status)
+	}
+	if code, out := f.command(t, "more", "continue", id, "--request-key", "follow", "--prompt-stdin"); code != 5 || !strings.Contains(out, "continue_route_unavailable") || f.launches(t) != 1 {
+		t.Fatalf("continue %d: %s", code, out)
 	}
 }

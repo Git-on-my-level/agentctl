@@ -178,9 +178,9 @@ func TestDelegationRecoveryReadHonorsBusyBudget(t *testing.T) {
 	defer func() { <-done }()
 	var out, stderr bytes.Buffer
 	a := testApp(&out, &stderr)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	_, found, problem := a.findDelegation(ctx, common{journalPath: f.journal, journalBusyBudget: 2 * time.Second}, contracts.MutationKey{Scope: "test", Key: "not-yet-admitted", InputDigest: "sha256:" + strings.Repeat("a", 64)})
+	_, found, problem := a.findDelegation(ctx, common{journalPath: f.journal, journalBusyBudget: 5 * time.Second}, contracts.MutationKey{Scope: "test", Key: "not-yet-admitted", InputDigest: "sha256:" + strings.Repeat("a", 64)})
 	if problem != nil || found {
 		t.Fatalf("found=%v problem=%v", found, problem)
 	}

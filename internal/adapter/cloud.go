@@ -18,8 +18,8 @@ import (
 // turn.completed or turn.failed ends it.
 var codexCloudThreadID = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
 
-// cloudLifecycleLineLimit bounds one retained JSONL line. Lifecycle events are
-// small; longer lines carry item output and are skipped.
+// cloudLifecycleLineLimit bounds one retained JSONL lifecycle record.
+// Dropping lifecycle evidence precludes both success and incomplete-turn recovery.
 const cloudLifecycleLineLimit = 64 << 10
 
 // cloudAnswerLineLimit bounds the one JSONL line buffered to read the final
@@ -111,7 +111,7 @@ func (p cloudReceiptParser) Parse(document []byte, stderr bool) parsedObservatio
 	if stderr {
 		return parsedObservation{}
 	}
-	return p.parseStream(cloudStream{lifecycle: document})
+	return p.parseSubmission(bytes.NewReader(document), len(document)+1)
 }
 
 // parseStream reads the retained lifecycle lines and attaches the turn's last
@@ -119,7 +119,7 @@ func (p cloudReceiptParser) Parse(document []byte, stderr bool) parsedObservatio
 func (p cloudReceiptParser) parseStream(stream cloudStream) parsedObservation {
 	document := stream.lifecycle
 	data := map[string]any{"terminal_source_state": "cloud_turn"}
-	id, completed, failure := "", false, ""
+	id, completed, failure := stream.codexThreadID, false, ""
 	for line := range bytes.SplitSeq(document, []byte("\n")) {
 		var event cloudEvent
 		if json.Unmarshal(bytes.TrimSpace(line), &event) != nil {
@@ -141,26 +141,31 @@ func (p cloudReceiptParser) parseStream(stream cloudStream) parsedObservation {
 			completed, failure = false, firstNonEmpty(message, strings.TrimSpace(event.Message), "cloud turn failed")
 		}
 	}
+	if id != "" {
+		data["session_id"] = id
+	}
 	if failure != "" && diagnostic.AuthenticationRequired(failure) {
 		// An expired or revoked login fails before or during the turn,
 		// often before thread.started. The launcher's scoped sign-in
 		// command joins the result when the process finishes.
-		if id != "" {
-			data["session_id"] = id
-		}
 		data["diagnostic_code"] = CodexCloudAuthRequired
 		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: "codex-cloud needs a fresh ChatGPT login for this launcher's account", Data: data}
+	}
+	if stream.lifecycleDropped {
+		// A missing record could itself be a completion or failure. Only
+		// an intact stream ending before completion qualifies for resume.
+		data["diagnostic_code"] = "cloud_lifecycle_dropped"
+		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: "cloud launcher lifecycle evidence was lost", Data: data}
 	}
 	if id == "" {
 		data["diagnostic_code"] = "cloud_receipt_missing"
 		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: "cloud launcher returned no recognized cloud thread", Data: data}
 	}
-	data["session_id"] = id
 	switch {
 	case failure != "":
 		data["diagnostic_code"] = "cloud_turn_failed"
 		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: boundedString(strings.TrimSpace(failure), 1024), Data: data}
-	case !completed || stream.lifecycleDropped || stream.answerPending:
+	case !completed || stream.answerPending:
 		data["diagnostic_code"] = "cloud_turn_incomplete"
 		return parsedObservation{Kind: "result", Terminal: true, State: StateFailed, Error: "cloud launcher exited before the cloud turn completed", Data: data}
 	}
@@ -175,6 +180,7 @@ func (p cloudReceiptParser) parseStream(stream cloudStream) parsedObservation {
 // lifecycle lines and the last agent_message of the last turn.
 type cloudStream struct {
 	lifecycle        []byte
+	codexThreadID    string // the first valid receipt survives lifecycle retention limits
 	lifecycleDropped bool
 	answerPending    bool // an agent_message still needs a subsequent turn.completed
 	answer           string
@@ -199,7 +205,13 @@ func readCloudStreamObserved(r io.Reader, limit int, observe func([]byte)) cloud
 	var line []byte
 	var large *cloudEventShape
 	for {
-		chunk, partial, err := reader.ReadLine()
+		// ReadLine hides a read error returned with a final fragment. Only
+		// EOF is evidence that we drained the launcher normally.
+		chunk, err := reader.ReadSlice('\n')
+		partial := err == bufio.ErrBufferFull
+		if err == nil {
+			chunk = bytes.TrimSuffix(chunk[:len(chunk)-1], []byte("\r"))
+		}
 		if large == nil && len(line)+len(chunk) <= cloudAnswerLineLimit {
 			line = append(line, chunk...)
 		} else {
@@ -221,7 +233,10 @@ func readCloudStreamObserved(r io.Reader, limit int, observe func([]byte)) cloud
 				line = line[:0]
 			}
 		}
-		if err != nil {
+		if err != nil && !partial {
+			if err != io.EOF {
+				stream.lifecycleDropped = true
+			}
 			stream.lifecycle = kept.Bytes()
 			return stream
 		}
@@ -267,6 +282,18 @@ func (s *cloudEventShape) feed(chunk []byte) {
 	}
 }
 
+func (s *cloudStream) rememberCodexThread(line []byte) {
+	if s.codexThreadID != "" {
+		return
+	}
+	var receipt struct {
+		ThreadID string `json:"thread_id"`
+	}
+	if json.Unmarshal(line, &receipt) == nil && IsCodexCloudThreadID(receipt.ThreadID) {
+		s.codexThreadID = receipt.ThreadID
+	}
+}
+
 func (s *cloudStream) observeOversized(shape []byte) {
 	var event struct {
 		Type string `json:"type"`
@@ -279,6 +306,9 @@ func (s *cloudStream) observeOversized(shape []byte) {
 		return
 	}
 	switch event.Type {
+	case "thread.started":
+		s.rememberCodexThread(shape)
+		s.lifecycleDropped = true
 	case "item.started", "item.updated":
 		// Command output never supplies a terminal event or final answer.
 	case "item.completed":
@@ -304,9 +334,14 @@ func (s *cloudStream) observe(line []byte, kept *bytes.Buffer, limit int) bool {
 		} `json:"item"`
 	}
 	if json.Unmarshal(line, &event) != nil {
+		if len(line) > cloudLifecycleLineLimit {
+			s.lifecycleDropped = true
+		}
 		return false
 	}
 	switch event.Type {
+	case "thread.started":
+		s.rememberCodexThread(line)
 	case "turn.started":
 		// An answer belongs to the turn that produced it.
 		s.answer, s.answerTruncated = "", false
