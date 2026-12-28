@@ -28,6 +28,51 @@ child `cwd` is resolved from the manifest directory. agentctl never creates,
 locks, or merges worktrees for a batch. Use separate existing worktrees for
 parallel writers; the included example asks for independent read-only reviews.
 
+## Host load and portable work
+
+Before a local launch on macOS or Linux, `delegate`, `run` and each `fanout`
+child check the kernel's five-minute load average divided by logical CPUs.
+At 1.0 or higher, local work waits in the existing admission queue. A host-only
+wait reports `admission.bucket: host-load` and `phase: queued`. A matched
+provider bucket keeps its name and limits. The execution timeout starts at
+grant. Foreground commands continue to own and collect their runs. Use
+`delegate --detach` for a parent-independent owner. Cancellation still works
+while queued. A missing kernel reading preserves previous launch behavior.
+
+For a batch of portable agent tasks, use
+`agentctl fanout --state code_only --work coding --manifest batch.json`.
+The manifest and individual children also accept `work` and `state` strings.
+Child values take precedence over manifest defaults. A conflicting CLI state
+fails validation. For `run` and `fanout`, only explicit `code_only` opts into
+automatic cloud placement. The work type defaults to `coding` for this case.
+Structured `delegate --work` retains its default state of `code_only`.
+Use a host-specific state for live GitHub or Google Cloud operations, Xcode,
+desktop tests and other tasks requiring local credentials or state.
+
+At saturation, portable tasks prefer the work type's configured cloud pools.
+For a native agent invocation the cloud recipe replaces local argv and uses
+the separate task prompt. Generic processes stay local. Raw runs without
+a suitable pool or separate prompt, or with a stream, context handle or local
+task contract, fail closed. Automatic offload requires a clean checkout with
+HEAD matching the branch's local origin tracking ref. Refresh stale refs
+before retrying. Plans never fetch. Cloud environments still own their refs.
+Each child keeps its execution ID and reports the selected adapter. As with
+an explicit cloud invocation, an asynchronous receipt proves submission only.
+
+Use `--keep-local "reason"` to pin a native launch and bypass host pressure.
+The journal retains `keep_local_reason` (one line, 1–256 bytes). Keep secrets
+out of the reason. Provider limits still apply. Keyed replays keep their
+original placement. No running process is throttled or stopped.
+
+For T3 placement advice, `route resolve --work coding --mode t3` reads
+`~/.local/state/capacity/host-load.json` when the profile names this host.
+The v1 file contains a UTC `generated_at` timestamp and a `hosts` map of
+`{ "load5": 5.22, "cores": 10 }` samples. Only configured peers are candidates.
+Set `routing_policy.linked_hosts` to a list of canonical IDs to narrow them.
+An explicit `--linked-hosts` replaces file input. Missing, malformed, future
+or older-than-15-minute snapshots are ignored. Host pins, non-code states
+and other routing modes do not consult the file.
+
 ## Manifest v1
 
 The normative shape is [fanout-manifest.schema.json](../schemas/fanout-manifest.schema.json).

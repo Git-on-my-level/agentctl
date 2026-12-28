@@ -420,6 +420,7 @@
       }
     },
     "token_usage": {"$ref": "#/$defs/token_usage"},
+    "keep_local_reason": {"type":"string", "minLength":1, "maxLength":256},
     "admission": {"$ref": "#/$defs/provider_admission"},
     "rate_limit": {"$ref": "#/$defs/native_rate_limit"},
     "created_at": {"type": "string", "format": "date-time"},

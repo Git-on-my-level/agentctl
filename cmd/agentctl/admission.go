@@ -108,12 +108,11 @@ func (a *app) waitProviderAdmission(ctx context.Context, c common, execution mod
 		ctx, cancel = context.WithDeadline(ctx, claimDeadline)
 		defer cancel()
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, b.Wait())
-	defer cancel()
+	var waitCtx context.Context
 	meta := *execution.Admission
 	slots, stateErr := a.admissionStore(c)
 	var queue *admission.Queue
-	if stateErr == nil {
+	if stateErr == nil && b.Harness != "" {
 		pid := os.Getpid()
 		start, err := admissionProcessStart(pid)
 		if err != nil || start == "" {
@@ -130,11 +129,44 @@ func (a *app) waitProviderAdmission(ctx context.Context, c common, execution mod
 		}
 	}()
 	var adjustment *admission.Adjustment
-	stateUnavailable := queue == nil
-	for !stateUnavailable {
+	// Host pressure never consumes a provider slot or inherits the provider's
+	// max-wait bypass. Service the existing cancel spool and renew the same lease.
+	for {
 		a.serviceCancelInbox(inbox, interrupt)
 		if ctx.Err() != nil {
 			break
+		}
+		if execution.KeepLocalReason == "" && a.hostBusy() {
+			if a.now().Sub(execution.Observation.ObservedAt) >= nativeRunnerHeartbeatEvery {
+				refresh, stop := context.WithTimeout(ctx, admission.PollInterval)
+				updated, problem := a.updateProviderAdmission(refresh, c, execution, meta, false, nil)
+				expired := refresh.Err() != nil
+				stop()
+				if problem == nil {
+					execution = updated
+				} else if !expired && !problem.Retryable {
+					return execution, nil, problem
+				}
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(admission.PollInterval):
+			}
+			continue
+		}
+		if b.Harness == "" {
+			now := a.now().UTC()
+			meta.Phase, meta.GrantedAt = "granted", &now
+			break
+		}
+		if queue == nil {
+			break
+		}
+		if waitCtx == nil {
+			// The provider wait budget begins when the host can actually compete for a slot.
+			var cancel context.CancelFunc
+			waitCtx, cancel = context.WithTimeout(ctx, b.Wait())
+			defer cancel()
 		}
 		attemptCtx := waitCtx
 		afterMaxWait := waitCtx.Err() != nil
@@ -170,7 +202,8 @@ func (a *app) waitProviderAdmission(ctx context.Context, c common, execution mod
 				return execution, nil, delegateError(output.CodeConflict, "admission_holder_conflict", "provider admission is owned by another process").
 					WithDetail("execution_id", execution.ID.String()).WithDetail("native_launch_started", false)
 			case !errors.Is(err, admission.ErrLockBusy):
-				stateUnavailable = true
+				queue.Close()
+				queue = nil
 				continue
 			}
 		}

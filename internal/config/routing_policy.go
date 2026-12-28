@@ -32,6 +32,7 @@ type RoutingPolicy struct {
 	Accounts         map[string]AccountPolicy   `json:"accounts,omitempty"`
 	WorkTypes        map[string]WorkTypePolicy  `json:"work_types,omitempty"`
 	StatePools       map[string]StatePoolPolicy `json:"state_pools,omitempty"`
+	LinkedHosts      []string                   `json:"linked_hosts,omitempty"`
 	HostCapabilities map[string][]string        `json:"host_capabilities,omitempty"`
 }
 
@@ -234,6 +235,14 @@ func (p RoutingPolicy) Validate() error {
 			}
 		}
 	}
+	if len(p.LinkedHosts) > maxRoutingListEntries {
+		return fmt.Errorf("routing_policy.linked_hosts exceeds %d entries", maxRoutingListEntries)
+	}
+	for _, host := range p.LinkedHosts {
+		if strings.TrimSpace(host) == "" || len(host) > 128 || strings.IndexFunc(host, unicode.IsControl) >= 0 {
+			return fmt.Errorf("routing_policy.linked_hosts contains invalid host %q", host)
+		}
+	}
 	if len(p.HostCapabilities) > maxRoutingHostCapabilities {
 		return fmt.Errorf("routing_policy.host_capabilities allows at most %d entries", maxRoutingHostCapabilities)
 	}
@@ -333,6 +342,7 @@ func cloneRoutingPolicy(in *RoutingPolicy) *RoutingPolicy {
 			out.StatePools[k] = v
 		}
 	}
+	out.LinkedHosts = slices.Clone(in.LinkedHosts)
 	if in.HostCapabilities != nil {
 		out.HostCapabilities = make(map[string][]string, len(in.HostCapabilities))
 		for k, v := range in.HostCapabilities {

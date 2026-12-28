@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -45,11 +46,25 @@ type fanoutResult struct {
 }
 
 func (a *app) fanout(ctx context.Context, renderer output.Renderer, c common, args []string) *output.Error {
-	var manifestPath string
+	var manifestPath, work, state, keepLocal string
 	plan, failFast := false, false
 	concurrencyOverride := 0
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--work", "--state", "--keep-local":
+			flag := args[i]
+			i++
+			if i >= len(args) || strings.TrimSpace(args[i]) == "" {
+				return output.NewError(output.CodeUsage, flag+" requires a value", false)
+			}
+			switch flag {
+			case "--work":
+				work = args[i]
+			case "--state":
+				state = args[i]
+			case "--keep-local":
+				keepLocal = args[i]
+			}
 		case "--manifest":
 			i++
 			if i >= len(args) {
@@ -98,6 +113,21 @@ func (a *app) fanout(ctx context.Context, renderer output.Renderer, c common, ar
 		if child.CWD != "" && !filepath.IsAbs(child.CWD) {
 			child.CWD = filepath.Join(manifestRoot, child.CWD)
 		}
+		if child.State == "" {
+			child.State = manifest.State
+		}
+		if child.Work == "" {
+			child.Work = manifest.Work
+		}
+		if work != "" {
+			child.Work = work
+		}
+		if state != "" {
+			if child.State != "" && !strings.EqualFold(child.State, state) {
+				return output.NewError(output.CodeUsage, "--state conflicts with fanout child state", false).WithDetail("child", i)
+			}
+			child.State = state
+		}
 		child.Labels = fanout.MergeLabels(manifest.Labels, child.Labels)
 		id, err := fanoutExecutionID(child.ExecutionID)
 		if err != nil {
@@ -110,6 +140,9 @@ func (a *app) fanout(ctx context.Context, renderer output.Renderer, c common, ar
 		}
 		child.Adapter = opts.adapter
 		childArgs[i] = fanoutRunArgs(child, id, prompts[i])
+		if keepLocal != "" {
+			childArgs[i] = append([]string{"--keep-local", keepLocal}, childArgs[i]...)
+		}
 		results[i] = fanoutChildResult{Name: child.Name, ExecutionID: id.String(), Adapter: opts.adapter, Labels: child.Labels, Prompt: promptSummary(prompts[i])}
 	}
 	result := fanoutResult{SchemaVersion: 1, Manifest: absoluteManifest, Concurrency: manifest.Concurrency, Planned: plan, Children: results}
@@ -126,7 +159,20 @@ func (a *app) fanout(ctx context.Context, renderer output.Renderer, c common, ar
 			continue
 		}
 		childApp := a.fanoutChildApp(prompts[i])
-		results[i].Error = childApp.runNative(ctx, output.Renderer{Mode: output.JSON, Writer: io.Discard}, c, append([]string{"--plan"}, childArgs[i]...))
+		var planOutput bytes.Buffer
+		results[i].Error = childApp.runNative(ctx, output.Renderer{Mode: output.JSON, Writer: &planOutput}, c, append([]string{"--plan"}, childArgs[i]...))
+		if results[i].Error == nil {
+			var preview struct {
+				Result struct {
+					Adapter string `json:"adapter"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(planOutput.Bytes(), &preview); err != nil || preview.Result.Adapter == "" {
+				results[i].Error = output.NewError(output.CodeInternal, "missing fanout preflight adapter", false)
+			} else {
+				results[i].Adapter = preview.Result.Adapter
+			}
+		}
 	}
 	if ctx.Err() == nil {
 		if problem := a.observeFanout(ctx, c, results, true); problem != nil {
@@ -212,6 +258,9 @@ func (a *app) observeFanout(ctx context.Context, c common, results []fanoutChild
 			return mapStoreError("read fanout child", err)
 		}
 		results[i].Recorded, results[i].State = true, execution.State
+		if !rejectExisting {
+			results[i].Adapter = execution.Adapter
+		}
 		if rejectExisting && results[i].Error == nil {
 			results[i].Error = output.NewError(output.CodeConflict, "fanout execution ID already exists; fanout does not replay or resume work", false)
 		}
@@ -309,6 +358,12 @@ func fanoutRunArgs(child fanoutChild, id ids.ExecutionID, prompt *promptPayload)
 		delivery = prompt.Delivery
 	}
 	args := []string{"--execution-id", id.String(), "--prompt-stdin", "--prompt-delivery", delivery}
+	if child.State != "" {
+		args = append(args, "--state", child.State)
+	}
+	if child.Work != "" {
+		args = append(args, "--work", child.Work)
+	}
 	for _, label := range child.Labels {
 		args = append(args, "--label", label)
 	}

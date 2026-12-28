@@ -835,3 +835,25 @@ func TestKnownHostExactPrecedenceOverCaseFoldedThisHost(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveLoadPreferenceOnlyAffectsPortableCLI(t *testing.T) {
+	profile := testRoutingProfile(true)
+	profile.RoutingPolicy.StatePools["code_only"] = config.StatePoolPolicy{Priority: []string{"local", "cloud"}}
+	for _, tc := range []struct {
+		mode, state, host string
+		busy              bool
+		want              string
+	}{
+		{"cli", "code_only", "", false, "local"},
+		{"cli", "code_only", "", true, "cloud"},
+		{"cli", "code_only", "local", true, "local"},
+		{"cli", "local_dirty", "", true, "local"},
+		{"multica", "code_only", "", true, "local"},
+		{"t3", "code_only", "", true, "local"},
+	} {
+		res, err := Resolve(ResolveRequest{Work: "coding", Repo: "owner/repo", Mode: tc.mode, State: tc.state, Host: tc.host, PreferCloud: tc.busy}, profile, nil, nil, nil, time.Unix(1, 0))
+		if err != nil || res.Placement != tc.want {
+			t.Fatalf("%+v: got %s, err %v", tc, res.Placement, err)
+		}
+	}
+}

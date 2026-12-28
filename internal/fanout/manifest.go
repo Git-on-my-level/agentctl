@@ -23,6 +23,8 @@ const (
 )
 
 type Manifest struct {
+	Work           string   `json:"work,omitempty"`
+	State          string   `json:"state,omitempty"`
 	SchemaVersion  int      `json:"schema_version"`
 	PromptFile     string   `json:"prompt_file,omitempty"`
 	PromptDelivery string   `json:"prompt_delivery,omitempty"`
@@ -32,6 +34,8 @@ type Manifest struct {
 }
 
 type Child struct {
+	Work                  string   `json:"work,omitempty"`
+	State                 string   `json:"state,omitempty"`
 	Name                  string   `json:"name,omitempty"`
 	ExecutionID           string   `json:"execution_id,omitempty"`
 	Adapter               string   `json:"adapter,omitempty"`

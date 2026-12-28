@@ -33,6 +33,8 @@ type ResolveRequest struct {
 	Host                string
 	FactsStatus         string
 	RequireRoutableHost bool
+	// PreferCloud gives portable work first access to its cloud pools at local saturation.
+	PreferCloud bool
 	// Fanout and LinkedHosts opt a T3 code_only resolve into the fan-out
 	// ladder: linked hosts, then cloud, then this host.
 	Fanout      int
@@ -178,7 +180,7 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 
 	// T3 mode selects a T3 provider instance from work_type.pools (filtered to
 	// --instances when supplied). It stays on this host unless the caller
-	// passes --fanout or --linked-hosts.
+	// supplies a fan-out size or linked host candidates.
 	if mode == ResolveModeT3 {
 		host := explicitHost
 		if host == "" {
@@ -258,6 +260,9 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 	}
 
 	// CLI and Multica modes walk state_pools[state].priority in declared order.
+	if req.PreferCloud && mode == ResolveModeCLI && state == DefaultResolveState && explicitHost == "" {
+		statePolicy.Priority = append([]string{"cloud"}, statePolicy.Priority...)
+	}
 	var cloudFallback *poolScoreOutcome
 	for _, rawTier := range statePolicy.Priority {
 		tier := strings.ToLower(strings.TrimSpace(rawTier))

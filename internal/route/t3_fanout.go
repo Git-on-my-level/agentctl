@@ -17,7 +17,7 @@ const (
 	// FanoutCloudThreshold is the worker count that sends a whole T3 fan-out
 	// to cloud instead of the linked hosts.
 	FanoutCloudThreshold = 4
-	// BusyLoadPerCPU is the 1-minute load per CPU at which a linked host
+	// BusyLoadPerCPU is the 5-minute load per CPU at which a linked host
 	// takes no more fan-out work.
 	BusyLoadPerCPU = 1.0
 
