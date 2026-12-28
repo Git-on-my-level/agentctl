@@ -29,6 +29,8 @@ import (
 )
 
 type delegateOptions struct {
+	keepLocal                               string
+	spill                                   *runOptions
 	parentID                                *ids.ExecutionID
 	callerIdentity                          *model.CallerIdentity
 	caller                                  *model.ExecutionCaller
@@ -75,7 +77,7 @@ func parseDelegate(args []string) (delegateOptions, *output.Error) {
 			opts.contentOnly = true
 		case "--prompt-stdin":
 			opts.promptStdin = true
-		case "--request-file", "--request-json", "--prompt-file", "--cwd", "--authority", "--timeout", "--label", "--anx-card", "--require-result-source", "--min-result-bytes", "--work", "--state":
+		case "--request-file", "--request-json", "--prompt-file", "--cwd", "--authority", "--timeout", "--label", "--anx-card", "--require-result-source", "--min-result-bytes", "--work", "--state", "--keep-local":
 			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
 				return opts, delegateError(output.CodeUsage, "delegate_missing_flag_value", "delegate flag requires a nonempty value").WithDetail("flag", flag)
 			}
@@ -86,6 +88,12 @@ func parseDelegate(args []string) (delegateOptions, *output.Error) {
 				opts.requestFile = value
 			case "--request-json":
 				opts.requestJSON = value
+			case "--keep-local":
+				reason, problem := keepReason(value)
+				if problem != nil {
+					return opts, problem
+				}
+				opts.keepLocal = reason
 			case "--work":
 				opts.work = value
 			case "--state":
@@ -461,12 +469,21 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	if prompt == nil || len(bytes.TrimSpace(prompt.Bytes)) == 0 {
 		return delegateError(output.CodeUsage, "delegate_empty_prompt", "delegate requires a nonempty task prompt")
 	}
+	return a.executeDelegate(ctx, renderer, c, args, opts, request, requestBody, prompt)
+}
+
+func (a *app) executeDelegate(ctx context.Context, renderer output.Renderer, c common, args []string, opts delegateOptions, request delegation.Request, requestBody []byte, prompt *promptPayload) *output.Error {
+	cwd := opts.cwd
 	profileName, profile, problem := a.resolveProfile(c)
 	if problem != nil {
 		return problem
 	}
-	inputDigest, err := digestJSON(map[string]any{"selector": canonicalDelegateSelector(request.Selector), "prompt_sha256": prompt.Digest,
-		"cwd": cwd, "authority": opts.authority, "timeout": opts.timeout.String(), "labels": opts.labels})
+	inputs := map[string]any{"selector": canonicalDelegateSelector(request.Selector), "prompt_sha256": prompt.Digest,
+		"cwd": cwd, "authority": opts.authority, "timeout": opts.timeout.String(), "labels": opts.labels}
+	if opts.keepLocal != "" {
+		inputs["keep_local_reason"] = opts.keepLocal
+	}
+	inputDigest, err := digestJSON(inputs)
 	if err != nil {
 		return output.Wrap(output.CodeInternal, "digest delegate inputs", false, err)
 	}
@@ -477,7 +494,7 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	mutation := contracts.MutationKey{Scope: "execution:delegate", Key: key, InputDigest: inputDigest}
 	var previous model.Execution
 	var found bool
-	if !opts.sshCheckRoute {
+	if !opts.sshCheckRoute && opts.spill == nil {
 		previous, found, problem = a.findDelegation(ctx, c, mutation)
 		if problem != nil {
 			return problem
@@ -504,7 +521,7 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	// Admission can race our first read. A local preflight failure must not
 	// hide work another caller already reserved under this same semantic key.
 	recoverAdmission := func(original *output.Error) *output.Error {
-		if opts.sshCheckRoute {
+		if opts.sshCheckRoute || opts.spill != nil {
 			return original
 		}
 		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -528,6 +545,15 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		return a.collectDelegation(ctx, renderer, c, previous, opts, true)
 	}
 	resolvedWorkPool := ""
+	cloudPlacement := false
+	targetHost := request.Selector.Host
+	if opts.keepLocal != "" {
+		current, local, problem := resolveDelegateHost(targetHost, profile)
+		if problem != nil || !local {
+			return output.NewError(output.CodeUsage, "--keep-local conflicts with a remote host", false)
+		}
+		targetHost = current
+	}
 	if strings.TrimSpace(request.Selector.Work) != "" {
 		workRepo := ""
 		if cr, crProblem := resolveCloudEnvironmentRequest(cwd, request.Selector.Settings); crProblem == nil {
@@ -550,17 +576,47 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 				recent = launches
 			}
 		}
-		resolved, resolveErr := route.Resolve(route.ResolveRequest{
+		state := strings.ToLower(strings.TrimSpace(request.Selector.State))
+		if state == "" {
+			state = route.DefaultResolveState
+		}
+		// Raw runs have already passed the load gate. Structured delegation
+		// first honors the configured placement, including custom cloud states.
+		placement := route.ResolveRequest{
+			PreferCloud:         opts.spill != nil,
 			Work:                request.Selector.Work,
 			State:               request.Selector.State,
 			Mode:                route.ResolveModeCLI,
 			Repo:                workRepo,
-			Host:                request.Selector.Host,
+			Host:                targetHost,
 			FactsStatus:         factsStatus,
 			RequireRoutableHost: true,
-		}, profile, usableFacts, overrides, recent, now)
+		}
+		resolved, resolveErr := route.Resolve(placement, profile, usableFacts, overrides, recent, now)
+		candidateHost := resolved.Host
+		if rejected, ok := resolveErr.(*route.HostPoolRejection); ok {
+			candidateHost = rejected.Host
+		}
+		if candidateHost != "" && opts.spill == nil && targetHost == "" && portableWork(request.Selector.Work, state) && a.hostBusy() {
+			// Only an otherwise local launch is eligible for load offload.
+			_, local, problem := resolveDelegateHost(candidateHost, profile)
+			if problem != nil {
+				return recoverAdmission(problem)
+			}
+			if local {
+				placement.PreferCloud = true
+				resolved, resolveErr = route.Resolve(placement, profile, usableFacts, overrides, recent, now)
+			}
+		}
 		if resolveErr != nil {
 			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_route_resolve_failed", resolveErr.Error()))
+		}
+		cloudPlacement = resolved.Placement == "cloud"
+		if opts.spill != nil && !cloudPlacement {
+			return delegateError(output.CodeCapabilityUnavailable, "load_cloud_unavailable", "no eligible cloud pool for this work; use --keep-local <reason> to run locally")
+		}
+		if cloudPlacement && (hostBound(request.Selector.Work) || hostBound(state)) {
+			return delegateError(output.CodeCapabilityUnavailable, "load_state_requires_host", "this work requires a host and cannot use a cloud pool")
 		}
 		if resolved.Pool == "" {
 			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_route_no_pool", "routing policy resolved no capacity pool for selector.work"))
@@ -573,6 +629,13 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	host, local, problem := resolveDelegateHost(request.Selector.Host, profile)
 	if problem != nil {
 		return recoverAdmission(problem)
+	}
+	// A capability tier can select this very host. Check the actual destination
+	// before forwarding, regardless of the tier's name.
+	if cloudPlacement || (resolvedWorkPool != "" && targetHost == "" && !local) {
+		if problem := checkPublishedCheckout(ctx, cwd); problem != nil {
+			return recoverAdmission(problem)
+		}
 	}
 	if !local && opts.authority == "multica" {
 		return recoverAdmission(multicaDelegationUnavailable(host))
@@ -657,6 +720,12 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 		return recoverAdmission(multicaDelegationUnavailable(host))
 	}
 	selected := resolution.Resolved
+	if cloudAdapter(selected.Harness) && (opts.keepLocal != "" || resolvedWorkPool != "" && !cloudPlacement) {
+		return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "load_cloud_conflict", "a cloud adapter cannot satisfy the requested local or host placement"))
+	}
+	if cloudPlacement && !cloudAdapter(selected.Harness) {
+		return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "load_cloud_pool_invalid", "cloud placement selected a non-cloud adapter"))
+	}
 	if problem := validateDelegateRoute(selected.Harness, opts); problem != nil {
 		return recoverAdmission(problem)
 	}
@@ -830,8 +899,11 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 			return recoverAdmission(problem)
 		}
 		renderer = renderer.WithWarnings(warnings...)
-		defer a.resumePendingUpdate(c)
-		renderer = a.startAutomaticMaintenance(ctx, renderer, c)
+		if opts.spill == nil {
+			// run and fanout already started maintenance at their command boundary.
+			defer a.resumePendingUpdate(c)
+			renderer = a.startAutomaticMaintenance(ctx, renderer, c)
+		}
 		if asyncCloudSession(selected.Harness) && cloud != nil {
 			// Best effort and read-only: the origin's claude/* tips before the
 			// session exists, so await --watch-remote can tell its pushes apart.
@@ -841,8 +913,14 @@ func (a *app) delegateCommand(ctx context.Context, renderer output.Renderer, c c
 	prompt.Delivery = recipe.PromptDelivery
 	admissionReused := false
 	admissionRecorded := false
-	run := runOptions{collectionWaiter: opts.wait, env: append([]string(nil), recipe.Env...), adapter: selected.Harness, cwd: cwd, argv: append([]string(nil), recipe.Argv...), preparedPrompt: prompt,
+	run := runOptions{keepLocal: opts.keepLocal, collectionWaiter: opts.wait, env: append([]string(nil), recipe.Env...), adapter: selected.Harness, cwd: cwd, argv: append([]string(nil), recipe.Argv...), preparedPrompt: prompt,
 		plan: opts.plan, timeout: opts.timeout, labels: opts.labels, delegation: binding, mutationOverride: &mutation, admissionReused: &admissionReused, admissionRecorded: &admissionRecorded}
+	if raw := opts.spill; raw != nil {
+		// Preserve run/fanout identity and output. Only the launch recipe changes.
+		run.executionID, run.mutationOverride, run.noStoreResult = raw.executionID, raw.mutationOverride, raw.noStoreResult
+		run.timeoutSet, run.noTimeoutSet = raw.timeoutSet, raw.noTimeoutSet
+		return a.runNativeOptions(ctx, renderer, c, nil, run)
+	}
 	if opts.detach && !opts.plan {
 		detachedCommon := c
 		detachedCommon.profile = profileName

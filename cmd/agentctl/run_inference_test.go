@@ -183,16 +183,22 @@ func TestRunConfiguredClaudeExecutableStoresNativeResult(t *testing.T) {
 	if err := os.WriteFile(manifest, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	stdout.Reset()
-	if code := a.run(context.Background(), []string{"--config", configPath, "--journal", journal, "fanout", "--manifest", manifest, "--plan"}); code != 0 {
-		t.Fatalf("fanout exit=%d output=%s", code, stdout.String())
-	}
-	var fanoutDoc struct{ Result fanoutResult }
-	if err := json.Unmarshal(stdout.Bytes(), &fanoutDoc); err != nil {
-		t.Fatal(err)
-	}
-	if len(fanoutDoc.Result.Children) != 1 || fanoutDoc.Result.Children[0].Adapter != "claude" {
-		t.Fatalf("fanout=%s", stdout.String())
+	for _, plan := range []bool{true, false} {
+		stdout.Reset()
+		args := []string{"--config", configPath, "--journal", journal, "fanout", "--manifest", manifest}
+		if plan {
+			args = append(args, "--plan")
+		}
+		if code := a.run(context.Background(), args); code != 0 {
+			t.Fatalf("fanout exit=%d output=%s", code, stdout.String())
+		}
+		var fanoutDoc struct{ Result fanoutResult }
+		if err := json.Unmarshal(stdout.Bytes(), &fanoutDoc); err != nil {
+			t.Fatal(err)
+		}
+		if len(fanoutDoc.Result.Children) != 1 || fanoutDoc.Result.Children[0].Adapter != "claude" || fanoutDoc.Result.Children[0].Recorded == plan {
+			t.Fatalf("fanout=%s", stdout.String())
+		}
 	}
 	stdout.Reset()
 	if code := a.run(context.Background(), []string{"--journal", journal, "result", doc.Result.ID.String(), "--content"}); code != 0 || stdout.String() != "verified answer" {

@@ -33,6 +33,7 @@ import (
 )
 
 type runOptions struct {
+	work, state, keepLocal  string
 	automaticContinuationOf *ids.ExecutionID
 	retryOf                 *ids.ExecutionID
 	recoveryLaunched        *bool
@@ -131,6 +132,32 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			WithDetail("adapter", "multica").
 			WithActions(output.NextAction{Label: "Review promotion into Multica authority", Argv: []string{"agentctl", "help", "promote"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
 	}
+	if opts.idempotencyKey != "" && (opts.state != "" || opts.work != "" || opts.keepLocal != "") {
+		opts.mutationOverride, problem = loadRunMutation(opts, prompt, taskContract)
+		if problem != nil {
+			return problem
+		}
+		if !opts.plan {
+			previous, found, problem := a.findDelegation(ctx, c, *opts.mutationOverride)
+			if problem != nil {
+				return problem
+			}
+			if found {
+				return writeExecution(renderer, previous, "run")
+			}
+		}
+	}
+	local := opts.adapter != "multica" && !cloudAdapter(opts.adapter)
+	if cloudAdapter(opts.adapter) && opts.state != "" && !portableWork(opts.work, opts.state) {
+		return delegateError(output.CodeCapabilityUnavailable, "load_state_requires_host", "this state cannot run on a cloud adapter")
+	}
+	if !local && opts.keepLocal != "" {
+		return output.NewError(output.CodeUsage, "--keep-local requires a local native adapter", false)
+	}
+	busy := local && opts.keepLocal == "" && a.hostBusy()
+	if busy && rawLoadEligible(opts) {
+		return a.spillRun(ctx, renderer, c, opts, *launchCWD, prompt)
+	}
 	// promptDelivery and promptArgs record how agentctl attached the prompt,
 	// which is what lets a later steering message use the same channel.
 	promptDelivery, promptArgs, inlinePromptFlag := "", 0, ""
@@ -188,6 +215,9 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	meta, bucket, admissionProblem := a.nativeAdmission(c, runtime.Name(), opts.argv)
 	if admissionProblem != nil {
 		return admissionProblem
+	}
+	if busy && meta == nil {
+		meta = hostAdmission()
 	}
 	operationCtx := ctx
 	var operationCancel context.CancelFunc
@@ -262,6 +292,9 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	}
 	if opts.plan {
 		result := map[string]any{"adapter": runtime.Name(), "executable": opts.argv[0], "argument_count": len(opts.argv) - 1, "profile": profileName, "side_effect_class": output.ExternalSideEffect, "probe": probe, "writes_local_state": true, "stores_result": !opts.noStoreResult, "timeout": timeoutDescription(opts), "labels": opts.labels}
+		if opts.keepLocal != "" {
+			result["keep_local_reason"] = opts.keepLocal
+		}
 		if meta != nil {
 			result["admission"] = meta
 		}
@@ -320,7 +353,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 		// runs here, so the execution must never own this worktree.
 		workspace = nil
 	}
-	execution := model.Execution{ID: opts.executionID, Authority: model.AuthorityNative, Adapter: runtime.Name(), Mode: model.ModeDirect, Acquisition: model.AcquisitionLaunched, State: model.StateStarting, Liveness: model.LivenessUnknown, SourceBindings: []model.SourceBinding{}, Capabilities: capabilitySnapshot(probe), Labels: append([]string(nil), opts.labels...), CWD: launchCWD, Repository: repository, Workspace: workspace, Supersedes: append([]ids.ExecutionID{}, opts.supersedes...), TaskContract: taskContractValue(taskContract), DeadlineAt: deadlineAt, Observation: model.Observation{Source: model.ObservationUnknown, Integrity: model.IntegrityUnknown, ObservedAt: now, FreshForSeconds: &fresh}}
+	execution := model.Execution{KeepLocalReason: opts.keepLocal, ID: opts.executionID, Authority: model.AuthorityNative, Adapter: runtime.Name(), Mode: model.ModeDirect, Acquisition: model.AcquisitionLaunched, State: model.StateStarting, Liveness: model.LivenessUnknown, SourceBindings: []model.SourceBinding{}, Capabilities: capabilitySnapshot(probe), Labels: append([]string(nil), opts.labels...), CWD: launchCWD, Repository: repository, Workspace: workspace, Supersedes: append([]ids.ExecutionID{}, opts.supersedes...), TaskContract: taskContractValue(taskContract), DeadlineAt: deadlineAt, Observation: model.Observation{Source: model.ObservationUnknown, Integrity: model.IntegrityUnknown, ObservedAt: now, FreshForSeconds: &fresh}}
 	if meta != nil {
 		meta.Phase = "queued"
 		execution.Admission, execution.DeadlineAt = meta, nil
@@ -338,7 +371,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	if opts.retryOf != nil {
 		retainNativeOwner(&execution)
 	}
-	if opts.idempotencyKey != "" {
+	if opts.idempotencyKey != "" && opts.mutationOverride == nil {
 		digest, dErr := mutationDigest(runtime.Name(), opts.cwd, opts.argv, opts.labels, opts.noStoreResult, prompt, taskContract)
 		if dErr != nil {
 			journal.Close()
@@ -393,6 +426,14 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 				execution.SourceState = stringPointer("admission_wait")
 				retainNativeOwner(&execution)
 				execution.Observation.ObservedAt = now
+				if execution.Admission.Bucket == hostLoadBucket && meta == nil {
+					meta = hostAdmission()
+				}
+				if busy && meta != nil && meta.Bucket != execution.Admission.Bucket {
+					// A provider configuration change must not clear the host load gate.
+					meta.Phase = "queued"
+					execution.Admission = meta
+				}
 				if meta == nil || meta.Bucket != execution.Admission.Bucket {
 					changed := *execution.Admission
 					changed.Phase, changed.GrantedAt = "disabled", &now
@@ -404,6 +445,13 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 					execution.SourceState = &claim
 					meta = nil
 				}
+			} else if busy && meta != nil {
+				// Pressure can rise between reservation and detached worker startup.
+				meta.Phase = "queued"
+				execution.Admission = meta
+				execution.SourceState = stringPointer("admission_wait")
+				retainNativeOwner(&execution)
+				execution.Observation.ObservedAt = now
 			} else {
 				// A previous-release parent already fixed its deadline and
 				// did not advertise a provider queue.
@@ -493,7 +541,9 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 				runProblem.Warnings = append(runProblem.Warnings, warnings...)
 			}
 		}()
-		slots, _ = a.admissionStore(c)
+		if slot != nil {
+			slots, _ = a.admissionStore(c)
+		}
 	}
 	if execution.Admission != nil {
 		operationCtx = ownerCtx
@@ -1018,6 +1068,25 @@ func parseRun(args []string) (runOptions, *output.Error) {
 	}
 	for i := 0; i < delimiter; i++ {
 		switch args[i] {
+		case "--keep-local", "--work", "--state":
+			flag := args[i]
+			if i+1 >= delimiter || strings.TrimSpace(args[i+1]) == "" {
+				return o, output.NewError(output.CodeUsage, flag+" requires a value", false)
+			}
+			i++
+			value := strings.TrimSpace(args[i])
+			switch flag {
+			case "--keep-local":
+				reason, problem := keepReason(value)
+				if problem != nil {
+					return o, problem
+				}
+				o.keepLocal = reason
+			case "--state":
+				o.state = value
+			case "--work":
+				o.work = value
+			}
 		case "--adapter":
 			if i+1 >= delimiter {
 				return o, output.NewError(output.CodeUsage, "--adapter requires a value", false)

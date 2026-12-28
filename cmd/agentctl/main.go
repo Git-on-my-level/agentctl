@@ -38,6 +38,7 @@ const (
 )
 
 type app struct {
+	load5 func() float64
 	// Tests inject worker creation/receipt faults without launching a native CLI.
 	startDetachedWorker func(*exec.Cmd) error
 	// cursorSnapshot reads a cursor-cloud run for await --watch-remote; nil
@@ -102,7 +103,7 @@ func main() {
 	os.Exit(newApp().run(ctx, os.Args[1:]))
 }
 func newApp() *app {
-	a := &app{stdout: os.Stdout, stderr: os.Stderr, stdin: os.Stdin, stdinIsTerminal: func() bool {
+	a := &app{load5: localLoad5, stdout: os.Stdout, stderr: os.Stderr, stdin: os.Stdin, stdinIsTerminal: func() bool {
 		info, err := os.Stdin.Stat()
 		return err == nil && info.Mode()&os.ModeCharDevice != 0
 	}, getenv: os.Getenv, now: time.Now}

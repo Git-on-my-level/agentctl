@@ -148,3 +148,23 @@ func TestEventRejectsRawContentAndAcceptsReferences(t *testing.T) {
 		t.Fatal("raw transcript payload accepted")
 	}
 }
+
+func TestExecutionKeepLocalReason(t *testing.T) {
+	e := fixtureExecution(t)
+	e.KeepLocalReason = "local build"
+	if err := e.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	next := e
+	next.Revision++
+	next.KeepLocalReason = "other"
+	if err := ValidateTransition(e, next); err == nil {
+		t.Fatal("mutable keep_local_reason")
+	}
+	for _, invalid := range []string{"  ", "line\nbreak", strings.Repeat("x", 257)} {
+		e.KeepLocalReason = invalid
+		if err := e.Validate(); err == nil {
+			t.Fatal("invalid keep_local_reason accepted")
+		}
+	}
+}

@@ -108,33 +108,81 @@ func (a *app) waitProviderAdmission(ctx context.Context, c common, execution mod
 		ctx, cancel = context.WithDeadline(ctx, claimDeadline)
 		defer cancel()
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, b.Wait())
-	defer cancel()
 	meta := *execution.Admission
 	slots, stateErr := a.admissionStore(c)
 	var queue *admission.Queue
-	if stateErr == nil {
+	var owner admission.Owner
+	if stateErr == nil && b.Harness != "" {
 		pid := os.Getpid()
 		start, err := admissionProcessStart(pid)
 		if err != nil || start == "" {
 			return execution, nil, delegateError(output.CodeDependencyUnavailable, "admission_identity_unavailable", "could not establish the native admission owner").
 				WithDetail("execution_id", execution.ID.String()).WithDetail("native_launch_started", false)
 		}
-		owner := admission.Owner{PID: pid, Start: start}
-		queue = slots.Queue(meta.Bucket, b, execution.ID.String(), meta.Priority, owner, owner, false)
+		owner = admission.Owner{PID: pid, Start: start}
+	}
+	var waitCtx context.Context
+	var stopWait context.CancelFunc
+	join := func() (*admission.Queue, context.Context, context.CancelFunc) {
+		ticket := slots.Queue(meta.Bucket, b, execution.ID.String(), meta.Priority, owner, owner, false)
+		wait, stop := context.WithTimeout(ctx, b.Wait())
+		return ticket, wait, stop
 	}
 	keep := false
 	defer func() {
+		if stopWait != nil {
+			stopWait()
+		}
 		if queue != nil && !keep {
 			queue.Close()
 		}
 	}()
 	var adjustment *admission.Adjustment
-	stateUnavailable := queue == nil
-	for !stateUnavailable {
+	// Host pressure never consumes a provider slot or inherits the provider's
+	// max-wait bypass. Service the existing cancel spool and renew the same lease.
+	for {
 		a.serviceCancelInbox(inbox, interrupt)
 		if ctx.Err() != nil {
 			break
+		}
+		if execution.KeepLocalReason == "" && a.hostBusy() {
+			// An ineligible waiter at the front of the provider FIFO would
+			// block other callers even after a slot becomes free. Rejoin at
+			// the tail with a fresh provider wait budget when the host clears.
+			if queue != nil {
+				queue.Close()
+				queue = nil
+				stopWait()
+				stopWait = nil
+				meta.Position = 0
+			}
+			if meta.Position != execution.Admission.Position || a.now().Sub(execution.Observation.ObservedAt) >= nativeRunnerHeartbeatEvery {
+				refresh, stop := context.WithTimeout(ctx, admission.PollInterval)
+				updated, problem := a.updateProviderAdmission(refresh, c, execution, meta, false, nil)
+				expired := refresh.Err() != nil
+				stop()
+				if problem == nil {
+					execution = updated
+				} else if !expired && !problem.Retryable {
+					return execution, nil, problem
+				}
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(admission.PollInterval):
+			}
+			continue
+		}
+		if b.Harness == "" {
+			now := a.now().UTC()
+			meta.Phase, meta.GrantedAt = "granted", &now
+			break
+		}
+		if stateErr != nil {
+			break
+		}
+		if queue == nil {
+			queue, waitCtx, stopWait = join()
 		}
 		attemptCtx := waitCtx
 		afterMaxWait := waitCtx.Err() != nil
@@ -170,7 +218,9 @@ func (a *app) waitProviderAdmission(ctx context.Context, c common, execution mod
 				return execution, nil, delegateError(output.CodeConflict, "admission_holder_conflict", "provider admission is owned by another process").
 					WithDetail("execution_id", execution.ID.String()).WithDetail("native_launch_started", false)
 			case !errors.Is(err, admission.ErrLockBusy):
-				stateUnavailable = true
+				stateErr = err
+				queue.Close()
+				queue = nil
 				continue
 			}
 		}

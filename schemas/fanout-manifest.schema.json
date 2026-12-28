@@ -10,6 +10,8 @@
     "children"
   ],
   "properties": {
+    "work": {"type":"string", "minLength":1},
+    "state": {"type":"string", "minLength":1},
     "schema_version": {
       "const": 1
     },
@@ -56,6 +58,8 @@
         "argv"
       ],
       "properties": {
+        "work": {"type":"string", "minLength":1},
+        "state": {"type":"string", "minLength":1},
         "execution_id": {
           "type": "string",
           "pattern": "^exec-(?:[a-z]+-){5}[a-z]+$"

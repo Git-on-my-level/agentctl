@@ -112,6 +112,9 @@ func (a *app) routeResolveCommand(renderer output.Renderer, c common, args []str
 	}
 
 	now := a.now()
+	if strings.EqualFold(req.Mode, route.ResolveModeT3) && strings.EqualFold(req.State, route.DefaultResolveState) && req.Host == "" && !seen["--linked-hosts"] && a.getenv != nil {
+		req.LinkedHosts = route.PublishedLinkedHosts(a.getenv("HOME"), profile, now)
+	}
 	facts, factsStatus := loadProfileCapacityFacts(profile, now)
 	req.FactsStatus = factsStatus
 	usableFacts := facts

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 )
@@ -471,10 +473,11 @@ type Execution struct {
 	Launch *LaunchIdentity `json:"launch,omitempty"`
 	// OwnerLaunch identifies the agentctl process collecting this native child.
 	// A gone child alone does not prove its live owner lost the result.
-	OwnerLaunch *LaunchIdentity    `json:"owner_launch,omitempty"`
-	Admission   *ProviderAdmission `json:"admission,omitempty"`
-	DeadlineAt  *time.Time         `json:"deadline_at,omitempty"`
-	UpdatedAt   time.Time          `json:"updated_at"`
+	OwnerLaunch     *LaunchIdentity    `json:"owner_launch,omitempty"`
+	KeepLocalReason string             `json:"keep_local_reason,omitempty"`
+	Admission       *ProviderAdmission `json:"admission,omitempty"`
+	DeadlineAt      *time.Time         `json:"deadline_at,omitempty"`
+	UpdatedAt       time.Time          `json:"updated_at"`
 	// ProgressAt is newly recorded task progress, not a probe or heartbeat.
 	// Nil preserves unknown history; UpdatedAt is never a backfill source.
 	ProgressAt  *time.Time  `json:"progress_at"`
@@ -490,7 +493,14 @@ var (
 	gitOIDPattern  = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
 )
 
+func ValidKeepLocalReason(reason string) bool {
+	return reason != "" && strings.TrimSpace(reason) == reason && len(reason) <= 256 && utf8.ValidString(reason) && strings.IndexFunc(reason, unicode.IsControl) < 0
+}
+
 func (e Execution) Validate() error {
+	if e.KeepLocalReason != "" && !ValidKeepLocalReason(e.KeepLocalReason) {
+		return errors.New("invalid keep_local_reason")
+	}
 	if err := validateUncollectedChildren(e.UncollectedChildren); err != nil {
 		return err
 	}
@@ -698,6 +708,9 @@ func ValidateTransition(previous, next Execution) error {
 	}
 	if previous.Authority != next.Authority || previous.Mode != next.Mode || previous.Acquisition != next.Acquisition {
 		return errors.New("execution authority and acquisition are immutable")
+	}
+	if previous.KeepLocalReason != next.KeepLocalReason {
+		return errors.New("execution keep_local_reason is immutable")
 	}
 	if !slices.Equal(previous.Labels, next.Labels) {
 		return errors.New("execution labels are immutable")

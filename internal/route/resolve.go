@@ -33,6 +33,8 @@ type ResolveRequest struct {
 	Host                string
 	FactsStatus         string
 	RequireRoutableHost bool
+	// PreferCloud gives portable work first access to its cloud pools at local saturation.
+	PreferCloud bool
 	// Fanout and LinkedHosts opt a T3 code_only resolve into the fan-out
 	// ladder: linked hosts, then cloud, then this host.
 	Fanout      int
@@ -94,6 +96,13 @@ type ResolveResult struct {
 	ActiveOverrides      []ActiveOverrideRef `json:"active_overrides,omitempty"`
 	Reason               string              `json:"reason"`
 	Considered           []ResolveCandidate  `json:"considered,omitempty"`
+}
+
+// HostPoolRejection preserves placement when the host's accounts all require an explicit override.
+type HostPoolRejection struct{ Host, Work string }
+
+func (e *HostPoolRejection) Error() string {
+	return fmt.Sprintf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", e.Work)
 }
 
 // Resolve evaluates the 3-field (work, state, mode) routing checklist against
@@ -159,6 +168,27 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 		thisHost = strings.TrimSpace(profile.Route.ThisHost)
 	}
 	explicitHost := strings.TrimSpace(req.Host)
+	// A local pin must pass the same exclusions and capabilities in the
+	// local tier, capability tiers and explicit-host fallback.
+	if mode == ResolveModeCLI && thisHost != "" {
+		if strings.EqualFold(explicitHost, "local") {
+			explicitHost = thisHost
+		}
+		if directives.isExcluded("local") {
+			directives.excluded[strings.ToLower(thisHost)] = true
+		}
+		for alias, id := range profile.Route.Hosts {
+			if !strings.EqualFold(id, thisHost) {
+				continue
+			}
+			if strings.EqualFold(explicitHost, alias) {
+				explicitHost = thisHost
+			}
+			if directives.isExcluded(alias) {
+				directives.excluded[strings.ToLower(thisHost)] = true
+			}
+		}
+	}
 
 	scoring := policy.EffectiveScoring(workPolicy.TaskLength, workPolicy.QualityStrict)
 	instanceMap := MapT3Instances(req.Instances)
@@ -178,7 +208,7 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 
 	// T3 mode selects a T3 provider instance from work_type.pools (filtered to
 	// --instances when supplied). It stays on this host unless the caller
-	// passes --fanout or --linked-hosts.
+	// supplies a fan-out size or linked host candidates.
 	if mode == ResolveModeT3 {
 		host := explicitHost
 		if host == "" {
@@ -250,7 +280,7 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 			return ResolveResult{}, err
 		}
 		if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
-			return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+			return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
 		}
 		applyPoolScore(&res, scored, instanceMap, true)
 		res.Reason = buildResolveReason(res)
@@ -258,6 +288,9 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 	}
 
 	// CLI and Multica modes walk state_pools[state].priority in declared order.
+	if req.PreferCloud && mode == ResolveModeCLI && state == DefaultResolveState && explicitHost == "" {
+		statePolicy.Priority = append([]string{"cloud"}, statePolicy.Priority...)
+	}
 	var cloudFallback *poolScoreOutcome
 	for _, rawTier := range statePolicy.Priority {
 		tier := strings.ToLower(strings.TrimSpace(rawTier))
@@ -319,7 +352,7 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 				scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
 				if err == nil {
 					if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
-						return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+						return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
 					}
 					applyPoolScore(&res, scored, nil, false)
 				}
@@ -346,7 +379,7 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 			scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
 			if err == nil {
 				if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
-					return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+					return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
 				}
 				applyPoolScore(&res, scored, nil, false)
 			}
@@ -380,7 +413,7 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 		if profile.Capacity != nil && len(profile.Capacity.Pools) > 0 {
 			if scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now); err == nil {
 				if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
-					return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+					return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
 				}
 				applyPoolScore(&res, scored, nil, false)
 			}

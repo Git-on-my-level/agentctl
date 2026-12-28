@@ -17,7 +17,7 @@ const (
 	// FanoutCloudThreshold is the worker count that sends a whole T3 fan-out
 	// to cloud instead of the linked hosts.
 	FanoutCloudThreshold = 4
-	// BusyLoadPerCPU is the 1-minute load per CPU at which a linked host
+	// BusyLoadPerCPU is the 5-minute load per CPU at which a linked host
 	// takes no more fan-out work.
 	BusyLoadPerCPU = 1.0
 
@@ -143,6 +143,21 @@ func capabilitiesOf(host string, profile config.Profile) ([]string, bool, error)
 	for id := range hostCaps {
 		if strings.EqualFold(id, host) {
 			matches = append(matches, id)
+		}
+	}
+	// Local routing canonicalizes the host before this lookup. If the ID has
+	// no declaration, check its aliases with the same ambiguity protection.
+	if len(matches) == 0 && profile.Route != nil && host != "" && strings.EqualFold(host, profile.Route.ThisHost) {
+		aliases := map[string]bool{"local": true}
+		for alias, id := range profile.Route.Hosts {
+			if strings.EqualFold(id, host) {
+				aliases[strings.ToLower(alias)] = true
+			}
+		}
+		for id := range hostCaps {
+			if aliases[strings.ToLower(id)] {
+				matches = append(matches, id)
+			}
 		}
 	}
 	switch len(matches) {

@@ -4,6 +4,21 @@ Load this before expert `run`, prompt delivery, or fanout. `agentctl help run` a
 
 ---
 
+## Host load
+
+At five-minute load ≥ 1 per CPU, local native launches queue. Use
+`delegate --detach` to let the owner wait independently. For portable agent
+work only, `run` and `fanout` accept `--state code_only` and optional
+`--work coding`. Under load the configured cloud recipe replaces local argv
+and receives the separate prompt. Automatic offload requires a clean checkout
+matching its origin tracking branch. Keep live credentials, Xcode and desktop
+tasks host-bound. `--keep-local REASON` bypasses host pressure and journals
+the reason. Provider limits still apply.
+
+`route resolve --work coding --mode t3` ranks configured peers from
+`~/.local/state/capacity/host-load.json` for 15 minutes after publication.
+`--linked-hosts` overrides the snapshot.
+
 ## Expert native path
 
 `run` is for an exact argv you already decided. It does not apply delegate
