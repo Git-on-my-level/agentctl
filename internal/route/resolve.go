@@ -161,6 +161,27 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 		thisHost = strings.TrimSpace(profile.Route.ThisHost)
 	}
 	explicitHost := strings.TrimSpace(req.Host)
+	// A local pin must pass the same exclusions and capabilities in the
+	// local tier, capability tiers and explicit-host fallback.
+	if mode == ResolveModeCLI && thisHost != "" {
+		if strings.EqualFold(explicitHost, "local") {
+			explicitHost = thisHost
+		}
+		if directives.isExcluded("local") {
+			directives.excluded[strings.ToLower(thisHost)] = true
+		}
+		for alias, id := range profile.Route.Hosts {
+			if !strings.EqualFold(id, thisHost) {
+				continue
+			}
+			if strings.EqualFold(explicitHost, alias) {
+				explicitHost = thisHost
+			}
+			if directives.isExcluded(alias) {
+				directives.excluded[strings.ToLower(thisHost)] = true
+			}
+		}
+	}
 
 	scoring := policy.EffectiveScoring(workPolicy.TaskLength, workPolicy.QualityStrict)
 	instanceMap := MapT3Instances(req.Instances)

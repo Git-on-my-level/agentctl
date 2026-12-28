@@ -161,7 +161,7 @@ func (a *app) fanout(ctx context.Context, renderer output.Renderer, c common, ar
 		childApp := a.fanoutChildApp(prompts[i])
 		var planOutput bytes.Buffer
 		results[i].Error = childApp.runNative(ctx, output.Renderer{Mode: output.JSON, Writer: &planOutput}, c, append([]string{"--plan"}, childArgs[i]...))
-		if results[i].Error == nil {
+		if plan && results[i].Error == nil {
 			var preview struct {
 				Result struct {
 					Adapter string `json:"adapter"`
@@ -169,7 +169,9 @@ func (a *app) fanout(ctx context.Context, renderer output.Renderer, c common, ar
 			}
 			if err := json.Unmarshal(planOutput.Bytes(), &preview); err != nil || preview.Result.Adapter == "" {
 				results[i].Error = output.NewError(output.CodeInternal, "missing fanout preflight adapter", false)
-			} else {
+			} else if cloudAdapter(preview.Result.Adapter) {
+				// Preserve the configured name for local aliases (claude vs
+				// claude-code). Only a cloud recipe changes the chosen adapter.
 				results[i].Adapter = preview.Result.Adapter
 			}
 		}
@@ -258,7 +260,7 @@ func (a *app) observeFanout(ctx context.Context, c common, results []fanoutChild
 			return mapStoreError("read fanout child", err)
 		}
 		results[i].Recorded, results[i].State = true, execution.State
-		if !rejectExisting {
+		if !rejectExisting && cloudAdapter(execution.Adapter) {
 			results[i].Adapter = execution.Adapter
 		}
 		if rejectExisting && results[i].Error == nil {

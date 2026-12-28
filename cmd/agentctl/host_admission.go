@@ -37,14 +37,15 @@ func cloudAdapter(name string) bool {
 // Work and state are explicit inputs. Never infer permission to export a task
 // from a prompt, an executable name, or a lack of local changes.
 func portableWork(work, state string) bool {
-	if !strings.EqualFold(strings.TrimSpace(state), route.DefaultResolveState) {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(work)) {
+	return strings.EqualFold(strings.TrimSpace(state), route.DefaultResolveState) && !hostBound(work)
+}
+
+func hostBound(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "prod_ro", "gcloud", "gh", "macos_xcode", "desktop_e2e", "local_dirty":
-		return false
+		return true
 	}
-	return true
+	return false
 }
 
 // Automatic placement uses local evidence only, including in --plan. Require

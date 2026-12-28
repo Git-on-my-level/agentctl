@@ -34,8 +34,10 @@ Before a local launch on macOS or Linux, `delegate`, `run` and each `fanout`
 child check the kernel's five-minute load average divided by logical CPUs.
 At 1.0 or higher, local work waits in the existing admission queue. A host-only
 wait reports `admission.bucket: host-load` and `phase: queued`. A matched
-provider bucket keeps its name and limits. The execution timeout starts at
-grant. Foreground commands continue to own and collect their runs. Use
+provider bucket keeps its name and limits. If pressure rises while waiting
+for a provider slot, the run gives up its queue position and rejoins at the
+tail with a fresh provider wait budget when load clears. The execution timeout
+starts at grant. Foreground commands continue to own and collect their runs. Use
 `delegate --detach` for a parent-independent owner. Cancellation still works
 while queued. A missing kernel reading preserves previous launch behavior.
 
@@ -49,7 +51,9 @@ Structured `delegate --work` retains its default state of `code_only`.
 Use a host-specific state for live GitHub or Google Cloud operations, Xcode,
 desktop tests and other tasks requiring local credentials or state.
 
-At saturation, portable tasks prefer the work type's configured cloud pools.
+At saturation, portable local tasks prefer the work type's configured cloud
+pools. Existing cloud placements for custom states keep their configured
+routing. A capability tier selecting this host still counts as local.
 For a native agent invocation the cloud recipe replaces local argv and uses
 the separate task prompt. Generic processes stay local. Raw runs without
 a suitable pool or separate prompt, or with a stream, context handle or local

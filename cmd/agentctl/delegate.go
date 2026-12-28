@@ -545,11 +545,14 @@ func (a *app) executeDelegate(ctx context.Context, renderer output.Renderer, c c
 		return a.collectDelegation(ctx, renderer, c, previous, opts, true)
 	}
 	resolvedWorkPool := ""
-	autoCloud := false
+	cloudPlacement := false
+	targetHost := request.Selector.Host
 	if opts.keepLocal != "" {
-		if _, local, problem := resolveDelegateHost(request.Selector.Host, profile); problem != nil || !local {
+		current, local, problem := resolveDelegateHost(targetHost, profile)
+		if problem != nil || !local {
 			return output.NewError(output.CodeUsage, "--keep-local conflicts with a remote host", false)
 		}
+		targetHost = current
 	}
 	if strings.TrimSpace(request.Selector.Work) != "" {
 		workRepo := ""
@@ -573,18 +576,14 @@ func (a *app) executeDelegate(ctx context.Context, renderer output.Renderer, c c
 				recent = launches
 			}
 		}
-		targetHost := request.Selector.Host
-		if opts.keepLocal != "" {
-			targetHost = "local"
-		}
 		state := strings.ToLower(strings.TrimSpace(request.Selector.State))
 		if state == "" {
 			state = route.DefaultResolveState
 		}
-		portable := portableWork(request.Selector.Work, state)
-		preferCloud := opts.spill != nil || (portable && targetHost == "" && a.hostBusy())
-		resolved, resolveErr := route.Resolve(route.ResolveRequest{
-			PreferCloud:         preferCloud,
+		// Raw runs have already passed the load gate. Structured delegation
+		// first honors the configured placement, including custom cloud states.
+		placement := route.ResolveRequest{
+			PreferCloud:         opts.spill != nil,
 			Work:                request.Selector.Work,
 			State:               request.Selector.State,
 			Mode:                route.ResolveModeCLI,
@@ -592,21 +591,28 @@ func (a *app) executeDelegate(ctx context.Context, renderer output.Renderer, c c
 			Host:                targetHost,
 			FactsStatus:         factsStatus,
 			RequireRoutableHost: true,
-		}, profile, usableFacts, overrides, recent, now)
+		}
+		resolved, resolveErr := route.Resolve(placement, profile, usableFacts, overrides, recent, now)
+		if resolveErr == nil && opts.spill == nil && targetHost == "" && resolved.Placement != "cloud" && portableWork(request.Selector.Work, state) && a.hostBusy() {
+			// Only an otherwise local launch is eligible for load offload.
+			_, local, problem := resolveDelegateHost(resolved.Host, profile)
+			if problem != nil {
+				return recoverAdmission(problem)
+			}
+			if local {
+				placement.PreferCloud = true
+				resolved, resolveErr = route.Resolve(placement, profile, usableFacts, overrides, recent, now)
+			}
+		}
 		if resolveErr != nil {
 			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_route_resolve_failed", resolveErr.Error()))
 		}
-		autoCloud = resolved.Placement == "cloud"
-		if opts.spill != nil && !autoCloud {
+		cloudPlacement = resolved.Placement == "cloud"
+		if opts.spill != nil && !cloudPlacement {
 			return delegateError(output.CodeCapabilityUnavailable, "load_cloud_unavailable", "no eligible cloud pool for this work; use --keep-local <reason> to run locally")
 		}
-		if autoCloud && !portable {
+		if cloudPlacement && (hostBound(request.Selector.Work) || hostBound(state)) {
 			return delegateError(output.CodeCapabilityUnavailable, "load_state_requires_host", "this work requires a host and cannot use a cloud pool")
-		}
-		if targetHost == "" && (autoCloud || resolved.Placement != "local" && resolved.Host != "") {
-			if problem := checkPublishedCheckout(ctx, cwd); problem != nil {
-				return recoverAdmission(problem)
-			}
 		}
 		if resolved.Pool == "" {
 			return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "delegate_route_no_pool", "routing policy resolved no capacity pool for selector.work"))
@@ -619,6 +625,13 @@ func (a *app) executeDelegate(ctx context.Context, renderer output.Renderer, c c
 	host, local, problem := resolveDelegateHost(request.Selector.Host, profile)
 	if problem != nil {
 		return recoverAdmission(problem)
+	}
+	// A capability tier can select this very host. Check the actual destination
+	// before forwarding, regardless of the tier's name.
+	if cloudPlacement || (resolvedWorkPool != "" && targetHost == "" && !local) {
+		if problem := checkPublishedCheckout(ctx, cwd); problem != nil {
+			return recoverAdmission(problem)
+		}
 	}
 	if !local && opts.authority == "multica" {
 		return recoverAdmission(multicaDelegationUnavailable(host))
@@ -703,10 +716,10 @@ func (a *app) executeDelegate(ctx context.Context, renderer output.Renderer, c c
 		return recoverAdmission(multicaDelegationUnavailable(host))
 	}
 	selected := resolution.Resolved
-	if cloudAdapter(selected.Harness) && (opts.keepLocal != "" || resolvedWorkPool != "" && !autoCloud) {
+	if cloudAdapter(selected.Harness) && (opts.keepLocal != "" || resolvedWorkPool != "" && !cloudPlacement) {
 		return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "load_cloud_conflict", "a cloud adapter cannot satisfy the requested local or host placement"))
 	}
-	if autoCloud && !cloudAdapter(selected.Harness) {
+	if cloudPlacement && !cloudAdapter(selected.Harness) {
 		return recoverAdmission(delegateError(output.CodeCapabilityUnavailable, "load_cloud_pool_invalid", "cloud placement selected a non-cloud adapter"))
 	}
 	if problem := validateDelegateRoute(selected.Harness, opts); problem != nil {
