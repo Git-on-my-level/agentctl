@@ -857,3 +857,20 @@ func TestResolveLoadPreferenceOnlyAffectsPortableCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveLocalCapabilitiesDeclaredOnAlias(t *testing.T) {
+	p := testRoutingProfile(false)
+	p.RoutingPolicy.HostCapabilities = map[string][]string{"studio": {"macos"}}
+	p.RoutingPolicy.StatePools["local_build"] = config.StatePoolPolicy{Priority: []string{"local"}, Requires: []string{"xcode"}}
+	for _, host := range []string{"", "studio", "local", p.Route.ThisHost} {
+		req := ResolveRequest{Mode: ResolveModeCLI, Work: "coding", State: "local_build", Host: host}
+		if got, err := Resolve(req, p, nil, nil, nil, time.Time{}); err == nil {
+			t.Fatalf("host %q bypassed missing xcode: %+v", host, got)
+		}
+	}
+	p.RoutingPolicy.HostCapabilities["studio"] = []string{"macos", "xcode"}
+	got, err := Resolve(ResolveRequest{Mode: ResolveModeCLI, Work: "coding", State: "local_build", Host: "studio"}, p, nil, nil, nil, time.Time{})
+	if err != nil || got.Host != p.Route.ThisHost {
+		t.Fatalf("host %q, err %v", got.Host, err)
+	}
+}

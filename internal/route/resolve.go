@@ -98,6 +98,13 @@ type ResolveResult struct {
 	Considered           []ResolveCandidate  `json:"considered,omitempty"`
 }
 
+// HostPoolRejection preserves placement when the host's accounts all require an explicit override.
+type HostPoolRejection struct{ Host, Work string }
+
+func (e *HostPoolRejection) Error() string {
+	return fmt.Sprintf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", e.Work)
+}
+
 // Resolve evaluates the 3-field (work, state, mode) routing checklist against
 // profile.RoutingPolicy, active route overrides, host capabilities, capacity
 // pools, and capacity facts. It is strictly read-only.
@@ -273,7 +280,7 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 			return ResolveResult{}, err
 		}
 		if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
-			return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+			return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
 		}
 		applyPoolScore(&res, scored, instanceMap, true)
 		res.Reason = buildResolveReason(res)
@@ -345,7 +352,7 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 				scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
 				if err == nil {
 					if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
-						return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+						return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
 					}
 					applyPoolScore(&res, scored, nil, false)
 				}
@@ -372,7 +379,7 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 			scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
 			if err == nil {
 				if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
-					return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+					return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
 				}
 				applyPoolScore(&res, scored, nil, false)
 			}
@@ -406,7 +413,7 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 		if profile.Capacity != nil && len(profile.Capacity.Pools) > 0 {
 			if scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now); err == nil {
 				if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
-					return ResolveResult{}, fmt.Errorf("route resolve: all candidates for work %q are explicit_only (pass an explicit override to enable)", work)
+					return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
 				}
 				applyPoolScore(&res, scored, nil, false)
 			}

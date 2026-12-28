@@ -200,3 +200,44 @@ func assertProviderGrant(t *testing.T, raw string) {
 		t.Fatalf("expected counted provider grant, state %s, admission %+v", doc.Result.State, meta)
 	}
 }
+
+func TestHostLoadExplicitOnlyLocalPool(t *testing.T) {
+	f, repo := loadFixture(t)
+	cfg, err := config.Load(f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg.Profiles["test"]
+	p.Route = &config.Route{ThisHost: "here", Hosts: map[string]string{"peer": "other"}}
+	p.Capacity.Pools["restricted"] = config.CapacityPool{Candidates: []config.CapacityCandidate{{Account: "manual", Harness: "codex", Model: "fixture-model"}}}
+	p.RoutingPolicy.WorkTypes["coding"] = config.WorkTypePolicy{Pools: []string{"restricted"}, CloudPools: []string{"cloud"}}
+	p.RoutingPolicy.Accounts = map[string]config.AccountPolicy{"manual": {RoutingMode: "explicit_only"}}
+	p.RoutingPolicy.HostCapabilities = map[string][]string{"other": {"worker_vm"}}
+	cfg.Profiles["test"] = p
+	plan := func(load float64, host string, wantCloud bool) {
+		t.Helper()
+		if err := config.Save(f.config, cfg, true); err != nil {
+			t.Fatal(err)
+		}
+		a := testApp(&bytes.Buffer{}, &bytes.Buffer{})
+		a.load5 = func() float64 { return load }
+		a.stdin = strings.NewReader("task")
+		selector := map[string]string{"work": "coding"}
+		if host != "" {
+			selector["host"] = host
+		}
+		req, _ := json.Marshal(map[string]any{"schema_version": 1, "request_key": "pool-check", "selector": selector})
+		code, out, stderr := runRouteCLI(t, a, f.config, "--journal", f.journal, "delegate", "--plan", "--cwd", repo, "--prompt-stdin", "--request-json", string(req))
+		if (code == 0) != wantCloud || wantCloud && !strings.Contains(out, "codex-cloud") || !wantCloud && !strings.Contains(out+stderr, "explicit_only") {
+			t.Errorf("host %q load %g exit %d %.500s %s", host, load, code, out, stderr)
+		}
+	}
+	plan(0, "", false)
+	plan(saturatedLoad(), "", true)
+	plan(saturatedLoad(), "local", false)
+	p.RoutingPolicy.StatePools["code_only"] = config.StatePoolPolicy{Priority: []string{"worker_vm", "cloud"}}
+	plan(saturatedLoad(), "", false)
+	p.RoutingPolicy.StatePools["code_only"] = config.StatePoolPolicy{Priority: []string{"local", "cloud"}}
+	p.RoutingPolicy.Accounts["primary"] = config.AccountPolicy{RoutingMode: "explicit_only"}
+	plan(saturatedLoad(), "", false)
+}

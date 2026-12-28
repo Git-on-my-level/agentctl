@@ -593,9 +593,13 @@ func (a *app) executeDelegate(ctx context.Context, renderer output.Renderer, c c
 			RequireRoutableHost: true,
 		}
 		resolved, resolveErr := route.Resolve(placement, profile, usableFacts, overrides, recent, now)
-		if resolveErr == nil && opts.spill == nil && targetHost == "" && resolved.Placement != "cloud" && portableWork(request.Selector.Work, state) && a.hostBusy() {
+		candidateHost := resolved.Host
+		if rejected, ok := resolveErr.(*route.HostPoolRejection); ok {
+			candidateHost = rejected.Host
+		}
+		if candidateHost != "" && opts.spill == nil && targetHost == "" && portableWork(request.Selector.Work, state) && a.hostBusy() {
 			// Only an otherwise local launch is eligible for load offload.
-			_, local, problem := resolveDelegateHost(resolved.Host, profile)
+			_, local, problem := resolveDelegateHost(candidateHost, profile)
 			if problem != nil {
 				return recoverAdmission(problem)
 			}
