@@ -2750,7 +2750,7 @@ func allowlistedFailureMessage(failure model.OutcomeFailure) string {
 		return failureMessageApproval
 	case "quota_exceeded":
 		return failureMessageQuota
-	case "codex_git_repo_check_required", "model_not_found", "executable_not_found", "permission_denied", "network", "stream_disconnected", "invalid_arguments":
+	case "codex_git_repo_check_required", "model_not_found", "executable_not_found", "permission_denied", "network", "stream_disconnected", "invalid_arguments", "policy_refused":
 		return (&diagnostic.Stderr{Code: failure.Code}).Message()
 	case "result_extraction_failed":
 		return failureMessageUnextracted
@@ -2890,6 +2890,8 @@ func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, provid
 	case cursorcloud.DiagnosticRunFailed, cursorcloud.DiagnosticRunCancelled, cursorcloud.DiagnosticAgentBusy, cursorcloud.DiagnosticFollowUpUncertain, cursorcloud.DiagnosticAPIError:
 		// The remote run or agent holds the outcome; inspect it before retrying.
 		return diagnosticCode, "provider", "provider", false
+	case "policy_refused":
+		return "policy_refused", "configuration", "", false
 	case "zcode_read_only_unavailable", "zcode_read_only_project_config_present", "zcode_read_only_dotenv_present", "zcode_read_only_slot_held":
 		return diagnosticCode, "configuration", "", false
 	}
@@ -2920,6 +2922,8 @@ func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, provid
 		return diagnosticCode, "network", "", true
 	case diagnostic.NetworkFailure(message):
 		return "network", "network", "", true
+	case diagnostic.PolicyRefused(message) || strings.Contains(lower, "refused by wrapper or host policy"):
+		return "policy_refused", "configuration", "", false
 	case strings.Contains(lower, "invalid native command arguments"):
 		return "invalid_arguments", "configuration", "", false
 	case strings.Contains(lower, "approval") || strings.Contains(lower, "permission"):
@@ -3039,12 +3043,11 @@ func appendNativeEvent(ctx context.Context, journal *store.Journal, execution mo
 	case model.StateStarting, model.StateRunning:
 		next.Liveness = model.LivenessAlive
 	}
-	// Repeated same-state events are heartbeats, except activity-source
-	// observations: each one is new agent activity. Without that exception a
-	// silent-stdout native run (zcode) froze progress_at at its first activity
-	// event and looked stalled to watchers for the rest of the run.
-	activity := kind == model.EventProgress && adapter.IsActivityObservation(native.SourceState)
-	if kind != model.EventHealth && (activity || next.State != execution.State || !sameSourceState(next.SourceState, execution.SourceState)) {
+	// Any adapter progress event (including repeated Codex item.updated frames
+	// and activity-source observations) advances progress_at. Runner lease
+	// heartbeats go through refreshRunnerLease and health events carry
+	// EventHealth, keeping liveness heartbeats separate from task progress.
+	if kind != model.EventHealth && (kind == model.EventProgress || next.State != execution.State || !sameSourceState(next.SourceState, execution.SourceState)) {
 		next.RecordProgress(observedAt)
 	}
 	freshFor := int(nativeEventFreshness / time.Second)

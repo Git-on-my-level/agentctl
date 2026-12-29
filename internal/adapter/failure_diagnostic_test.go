@@ -105,3 +105,66 @@ func TestZCodeCapacityNeedsProvider1308OrHTTP429(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexPolicyRefusalExit3NotMisclassifiedAsApproval(t *testing.T) {
+	path := fixtureExecutable(t, `printf '%s
+' "cx: refused: --dangerously-bypass-approvals-and-sandbox turns off Codex's approvals and sandbox. House rule: use -p git-write (cx exec -p git-write ...)." >&2
+exit 3`)
+	codex := NewCodex()
+	got, err := codex.Launch(context.Background(), LaunchRequest{Argv: []string{path}, DiscoveryWindow: time.Second})
+	if err != nil {
+		t.Fatalf("Launch err=%v", err)
+	}
+	if got.Result == nil || got.Result.State != StateFailed {
+		t.Fatalf("result=%#v, want failed", got.Result)
+	}
+	if got.Result.ExitCode == nil || *got.Result.ExitCode != 3 {
+		t.Fatalf("exit_code=%v, want 3", got.Result.ExitCode)
+	}
+	if code, _ := got.Result.Data["diagnostic_code"].(string); code != "policy_refused" {
+		t.Fatalf("diagnostic_code=%q, want policy_refused (result=%#v)", code, got.Result)
+	}
+	if strings.Contains(strings.ToLower(got.Result.Error), "approval") {
+		t.Fatalf("error=%q should not misclassify as approval_required", got.Result.Error)
+	}
+	evRes, _ := codex.Events(context.Background(), EventsRequest{Ref: got.Session.Ref})
+	for _, ev := range evRes {
+		if ev.SourceState == "approval_required" || ev.Kind == "attention" {
+			t.Fatalf("unexpected approval/attention event for wrapper policy refusal: %#v", ev)
+		}
+	}
+}
+
+func TestCodexRepeatedItemUpdatedAdvancesAfterCoalesceWindow(t *testing.T) {
+	now := time.Date(2026, 12, 29, 21, 0, 0, 0, time.UTC)
+	record := &processRecord{
+		parser:                 codexParser{},
+		ref:                    SourceRef{Adapter: "codex", Kind: "codex_thread", OpaqueID: "thread-1"},
+		done:                   make(chan struct{}),
+		metadataCoalesceWindow: 15 * time.Second,
+		now:                    func() time.Time { return now },
+	}
+	frame := []byte(`{"type":"item.updated","thread_id":"thread-1","item":{"id":"cmd-1","type":"command_execution","status":"in_progress"}}`)
+
+	record.ingest(frame, false)
+	if len(record.events) != 1 || record.events[0].Kind != "progress" || record.events[0].SourceState != "item.updated" {
+		t.Fatalf("first event=%#v", record.events)
+	}
+
+	// Within coalesce window: duplicate is coalesced.
+	now = now.Add(5 * time.Second)
+	record.ingest(frame, false)
+	if len(record.events) != 1 {
+		t.Fatalf("expected burst duplicate within coalesce window to coalesce, got %d events", len(record.events))
+	}
+
+	// Past coalesce window: repeated item.updated emits a fresh progress event.
+	now = now.Add(15 * time.Second)
+	record.ingest(frame, false)
+	if len(record.events) != 2 {
+		t.Fatalf("expected repeated item.updated after coalesce window to emit progress event, got %d events", len(record.events))
+	}
+	if record.events[1].Cursor == record.events[0].Cursor {
+		t.Fatalf("expected distinct cursor on second progress event, both %q", record.events[0].Cursor)
+	}
+}

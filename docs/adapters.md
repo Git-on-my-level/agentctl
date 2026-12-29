@@ -275,7 +275,7 @@ meaning.
   (authentication, network, capacity), which keeps its own classification. The
   outcome retains the native exit code and any content-free stderr fingerprint.
 - Morph DeepSeek V4.1 Flash delegations (`morph/morph-dsv41flash` and
-  `morph/morph-dsv41flash-1017`) add `--thinking` to expose completed
+  dated snapshots such as `morph/morph-dsv41flash-1214`) add `--thinking` to expose completed
   `reasoning` parts in the JSON stream. Recovery and ordinary text precedence
   were exercised with OpenCode 1.17.13, 2.2.6, and 2.3.2. The managed recipe
   omits the display flag when the existing probe reports a version older than

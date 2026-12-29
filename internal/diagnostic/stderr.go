@@ -33,6 +33,13 @@ var grokHTTP429 = regexp.MustCompile(`(^|[[:space:]:"])429([[:space:]}",:]|$)`)
 
 var hashPattern = regexp.MustCompile(`^sha256:[a-f0-9]{24}$`)
 
+// PolicyRefused reports an explicit wrapper or host policy refusal (for
+// example, a cx wrapper exiting 3 when a forbidden flag is passed).
+func PolicyRefused(message string) bool {
+	lower := strings.ToLower(message)
+	return containsAny(lower, "cx: refused:", "refused: --dangerously-bypass", "refused: --yolo", "refused by host policy", "refused by wrapper policy", "policy refused")
+}
+
 // NetworkFailure requires an explicit transport failure, not a generic provider
 // error or bare HTTP status. Authentication classification must run first.
 func NetworkFailure(message string) bool {
@@ -53,6 +60,7 @@ var messages = map[string]string{
 	"stream_disconnected":           "Codex stream disconnected before completion. Check the session before retrying.",
 	"network":                       "network connection failed",
 	"invalid_arguments":             "invalid native command arguments",
+	"policy_refused":                "command refused by wrapper or host policy",
 }
 
 // FromStderrLine examines at most 4096 bytes for a fixed allow-listed pattern
@@ -81,6 +89,8 @@ func FromStderrLine(line []byte, harnesses ...string) *Stderr {
 		code = "codex_git_repo_check_required"
 	case strings.Contains(text, "workspace") && strings.Contains(text, "trust"):
 		code = "workspace_trust_required"
+	case PolicyRefused(text):
+		code = "policy_refused"
 	case containsAny(text, "permission denied", "operation not permitted", "access is denied"):
 		code = "permission_denied"
 	case containsAny(text, "model not found", "unknown model", "model does not exist"):

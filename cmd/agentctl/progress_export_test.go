@@ -146,11 +146,17 @@ func TestNativeProgressWritersExcludeHeartbeats(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertProgress(progressed)
-	execution, err = appendNativeEvent(ctx, journal, execution, adapter.Event{Kind: "progress", State: adapter.StateRunning, SourceState: "tool.started", Cursor: "second", ObservedAt: at.Add(4 * time.Second)})
+	execution, err = appendNativeEvent(ctx, journal, execution, adapter.Event{Kind: "health", State: adapter.StateRunning, SourceState: "stderr", Cursor: "health-1", ObservedAt: at.Add(3500 * time.Millisecond)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertProgress(progressed)
+	secondProgress := at.Add(4 * time.Second)
+	execution, err = appendNativeEvent(ctx, journal, execution, adapter.Event{Kind: "progress", State: adapter.StateRunning, SourceState: "tool.started", Cursor: "second", ObservedAt: secondProgress})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProgress(secondProgress)
 	finished := at.Add(5 * time.Second)
 	execution, err = a.finalizeResultConverging(ctx, common{}, journal, execution, adapter.Result{State: adapter.StateCompleted, Success: true, Content: "answer", ContentType: "text/plain"}, finished, false)
 	if err != nil {

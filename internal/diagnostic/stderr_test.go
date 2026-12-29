@@ -122,3 +122,14 @@ func TestCodexStreamDisconnects(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyRefusedStderrDiagnostic(t *testing.T) {
+	line := []byte("cx: refused: --dangerously-bypass-approvals-and-sandbox turns off Codex's approvals and sandbox. House rule: use -p git-write (cx exec -p git-write ...).")
+	got := FromStderrLine(line, "codex")
+	if got == nil || got.Code != "policy_refused" || got.Validate() != nil {
+		t.Fatalf("got=%#v, want policy_refused", got)
+	}
+	if strings.Contains(strings.ToLower(got.Message()), "approval") {
+		t.Fatalf("policy refusal message should not look like approval_required: %q", got.Message())
+	}
+}

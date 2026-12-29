@@ -34,6 +34,7 @@ var version = "0.1.0-dev"
 
 const (
 	awaitMulticaReprobeInterval      = 2 * time.Second
+	awaitMulticaReprobeTimeout       = 10 * time.Second
 	awaitMulticaMaxConsecutiveErrors = 3
 )
 
@@ -66,6 +67,10 @@ type app struct {
 	// doctor folds into its readiness report. Production leaves it nil and
 	// dials the socket; tests inject a bounded fake health response.
 	supervisorHealthProbe func(context.Context) (supervisor.Status, error)
+	// multicaReprobeTimeout and multicaReprobeFn allow tests to bound and
+	// intercept Multica authority refreshes during await.
+	multicaReprobeTimeout time.Duration
+	multicaReprobeFn      func(context.Context, common, model.Execution) *output.Error
 	// inlineErrors writes full error documents to stdout, as the detached
 	// worker does; in-process tests use it to assert error details.
 	inlineErrors bool
@@ -1464,32 +1469,68 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 			return a.fail(renderer, problem)
 		}
 		if execution.Authority == model.AuthorityMultica && !execution.State.Terminal() && (lastMulticaReprobe.IsZero() || a.now().Sub(lastMulticaReprobe) >= awaitMulticaReprobeInterval) {
-			probeCtx := ctx
-			cancelProbe := func() {}
-			if !deadline.IsZero() {
-				probeCtx, cancelProbe = context.WithDeadline(ctx, deadline)
+			probeTimeout := a.multicaReprobeTimeout
+			if probeTimeout <= 0 {
+				probeTimeout = awaitMulticaReprobeTimeout
 			}
-			problem := a.reprobeAwaitedMultica(probeCtx, c, execution)
+			if stallTimeoutSet && stallTimeout > 0 && stallTimeout < probeTimeout {
+				probeTimeout = stallTimeout
+			}
+			now := a.now()
+			probeDeadline := now.Add(probeTimeout)
+			if !deadline.IsZero() && deadline.Before(probeDeadline) {
+				probeDeadline = deadline
+			}
+			if stallTimeoutSet {
+				if stallAt := executionLastProgress(execution).Add(stallTimeout); stallAt.After(now) && stallAt.Before(probeDeadline) {
+					probeDeadline = stallAt
+				}
+			}
+			probeCtx, cancelProbe := context.WithDeadline(ctx, probeDeadline)
+			reprobe := a.reprobeAwaitedMultica
+			if a.multicaReprobeFn != nil {
+				reprobe = a.multicaReprobeFn
+			}
+			problem := reprobe(probeCtx, c, execution)
 			probeContextError := probeCtx.Err()
 			cancelProbe()
 			if ctx.Err() != nil {
 				return a.fail(renderer, output.Wrap(output.CodeExecutionCancelled, "await cancelled", false, ctx.Err()).WithDetail("execution_id", id.String()))
 			}
-			if errors.Is(probeContextError, context.DeadlineExceeded) {
-				return a.fail(renderer, outcomeError(output.CodeTimeout, "await deadline elapsed", execution))
+			if !deadline.IsZero() && !a.now().Before(deadline) {
+				problem, target, orphaned := a.awaitTimeoutError(ctx, c, execution, physical, host, stallTimeout, stallTimeoutSet)
+				if orphaned {
+					return a.deliverAwaitError(ctx, renderer, c, target, physical, problem)
+				}
+				return a.fail(renderer, problem)
 			}
-			if problem != nil {
+			if errors.Is(probeContextError, context.DeadlineExceeded) {
+				lastMulticaReprobe = a.now()
+				if stallTimeoutSet && executionQuietAge(execution, a.now()) >= stallTimeout {
+					// Fall through to emit the stall timeout instead of hanging on a slow refresh.
+				} else {
+					consecutiveMulticaReprobeErrors++
+					if consecutiveMulticaReprobeErrors >= awaitMulticaMaxConsecutiveErrors {
+						return a.fail(renderer, output.NewError(output.CodeRemoteFailure, "refresh Multica execution timed out while awaiting", true).WithDetail("execution_id", execution.ID.String()).WithDetail("consecutive_failures", consecutiveMulticaReprobeErrors))
+					}
+					continue
+				}
+			} else if problem != nil {
 				consecutiveMulticaReprobeErrors++
 				lastMulticaReprobe = a.now()
-				if !problem.Retryable || consecutiveMulticaReprobeErrors >= awaitMulticaMaxConsecutiveErrors {
+				if stallTimeoutSet && executionQuietAge(execution, a.now()) >= stallTimeout {
+					// Fall through to report the stall rather than masking it behind a refresh error.
+				} else if !problem.Retryable || consecutiveMulticaReprobeErrors >= awaitMulticaMaxConsecutiveErrors {
 					problem.WithDetail("consecutive_failures", consecutiveMulticaReprobeErrors)
 					return a.fail(renderer, problem)
+				} else {
+					continue
 				}
+			} else {
+				consecutiveMulticaReprobeErrors = 0
+				lastMulticaReprobe = a.now()
 				continue
 			}
-			consecutiveMulticaReprobeErrors = 0
-			lastMulticaReprobe = a.now()
-			continue
 		}
 		if stallTimeoutSet && !execution.State.Terminal() {
 			if age := executionQuietAge(execution, a.now()); age >= stallTimeout {

@@ -117,8 +117,10 @@ type processRecord struct {
 	stderrDiagnostic       *diagnostic.Stderr
 	zcodeFailure           *zcodeFailureDiagnostic
 	parseWarnings          []string
-	metadataSeen           map[string]bool
+	metadataSeen           map[string]time.Time
 	metadataState          State
+	metadataCoalesceWindow time.Duration
+	now                    func() time.Time
 	stdoutBytes            int
 	stderrBytes            int
 	maxOutput              int
@@ -233,7 +235,7 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 		// A launcher warning can precede Grok's actual failure or a Codex
 		// disconnect. Keep the original correlation unless we recognize one.
 		if h := p.ref.Adapter; (h == "grok" || h == "codex" || h == "codex-cloud") && p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "unclassified" {
-			if d := diagnostic.FromStderrLine(line, h); d != nil && (d.Code == "stream_disconnected" || h == "grok" && d.Code != "unclassified") {
+			if d := diagnostic.FromStderrLine(line, h); d != nil && (d.Code == "stream_disconnected" || d.Code == "policy_refused" || h == "grok" && d.Code != "unclassified") {
 				p.stderrDiagnostic = d
 			}
 		}
@@ -639,19 +641,22 @@ func (p *processRecord) ingestObservationLocked(obs parsedObservation) {
 		p.metadataState = obs.State
 	}
 	if key, eligible := metadataObservationKey(obs); eligible && !openCodeRetryAdvanced {
+		now := p.currentTime()
 		if p.metadataSeen == nil {
-			p.metadataSeen = map[string]bool{}
+			p.metadataSeen = map[string]time.Time{}
 		}
-		if p.metadataSeen[key] {
+		if last, seen := p.metadataSeen[key]; seen {
 			// Native token and thinking streams can emit many thousands of observations
-			// with the same bounded metadata. Retain one semantic event for each
-			// distinct phase instead of turning the journal into a transcript-shaped
-			// counter. Terminal, attention, artifact, state changes, and authority-
-			// positioned events are deliberately ineligible for this coalescing.
-			p.updatedAt = time.Now().UTC()
-			return
+			// with the same bounded metadata. Coalesce burst duplicates within the
+			// progress window so the journal never becomes a transcript-shaped counter,
+			// while still letting periodic progress events (e.g. repeated Codex
+			// item.updated frames) advance progress_at during long tool runs.
+			if obs.Kind != "progress" || now.Sub(last) < p.coalesceWindow() {
+				p.updatedAt = now
+				return
+			}
 		}
-		p.metadataSeen[key] = true
+		p.metadataSeen[key] = now
 	}
 	if obs.Kind != "" || obs.State != "" || obs.SourceState != "" || obs.Error != "" {
 		p.observations = append(p.observations, obs)
@@ -788,6 +793,22 @@ func (p *processRecord) resultFromObservation(obs parsedObservation) *Result {
 	result := &Result{Success: obs.Success, State: obs.State, Summary: summary, Content: content, ContentType: contentType, ContentTruncated: truncated, Error: obs.Error, SessionRef: p.ref, Data: data, TokenUsage: obs.TokenUsage}
 	applyParseWarning(result, p.parseWarnings)
 	return result
+}
+
+const progressCoalesceInterval = 15 * time.Second
+
+func (p *processRecord) coalesceWindow() time.Duration {
+	if p.metadataCoalesceWindow > 0 {
+		return p.metadataCoalesceWindow
+	}
+	return progressCoalesceInterval
+}
+
+func (p *processRecord) currentTime() time.Time {
+	if p.now != nil {
+		return p.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func metadataObservationKey(obs parsedObservation) (string, bool) {
@@ -978,7 +999,13 @@ func (p *processRecord) finish(err error) {
 		if p.cancelled {
 			p.result = &Result{Success: false, State: StateCancelled, Error: "native process cancelled", ExitCode: p.exitCode, SessionRef: p.ref}
 		} else if p.exitCode != nil && *p.exitCode != 0 {
-			p.result = &Result{Success: false, State: StateFailed, Error: firstNonEmpty(p.lastError, p.stderrDiagnostic.Message(), "native process exited unsuccessfully"), ExitCode: p.exitCode, SessionRef: p.ref}
+			var data map[string]any
+			errMsg := firstNonEmpty(p.lastError, p.stderrDiagnostic.Message(), "native process exited unsuccessfully")
+			if (p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "policy_refused") || (p.ref.Adapter == "codex" && *p.exitCode == 3 && p.stderrDiagnostic == nil) {
+				data = map[string]any{"diagnostic_code": "policy_refused"}
+				errMsg = (&diagnostic.Stderr{Code: "policy_refused"}).Message()
+			}
+			p.result = &Result{Success: false, State: StateFailed, Error: errMsg, ExitCode: p.exitCode, SessionRef: p.ref, Data: data}
 		} else if p.lastTurn != nil {
 			result := *p.lastTurn
 			result.ExitCode = p.exitCode
