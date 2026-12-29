@@ -402,7 +402,7 @@ func TestOpenCodeRecipeArgv(t *testing.T) {
 }
 
 func TestOpenCodeMorphDeepSeekRecipeShowsThinking(t *testing.T) {
-	for _, model := range []string{"morph/morph-dsv41flash", "morph/morph-dsv41flash-1017"} {
+	for _, model := range []string{"morph/morph-dsv41flash", "morph/morph-dsv41flash-1017", "morph/morph-dsv41flash-1214"} {
 		t.Run(model, func(t *testing.T) {
 			got, err := Build(Input{Harness: "opencode", Model: model})
 			if err != nil {

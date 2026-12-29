@@ -143,13 +143,22 @@ func (a *app) checkAwaitLocalDead(ctx context.Context, c common, execution model
 	return true, freshProof, orphaned
 }
 
-func (a *app) emitAwaitStall(ctx context.Context, c common, execution model.Execution, stallAfter, quietAge time.Duration) {
+func (a *app) emitAwaitStall(ctx context.Context, c common, execution model.Execution, stallAfter, _ time.Duration) {
 	journal, problem := a.openWrite(c)
 	if problem != nil {
 		return
 	}
 	defer journal.Close()
-	_, _ = emitStallEvent(ctx, journal, execution, stallAfter, quietAge, a.now().UTC())
+	latest, err := journal.GetExecution(ctx, execution.ID)
+	if err != nil {
+		return
+	}
+	now := a.now().UTC()
+	freshAge := executionQuietAge(latest, now)
+	if latest.State.Terminal() || latest.NativeRecoveryParked() || freshAge < stallAfter {
+		return
+	}
+	_, _ = emitStallEvent(ctx, journal, latest, stallAfter, freshAge, now)
 }
 
 func (a *app) awaitTimeoutError(ctx context.Context, c common, execution model.Execution, physical ids.ExecutionID, host ids.HostID, stallTimeout time.Duration, stallTimeoutSet bool) (*output.Error, model.Execution, bool) {

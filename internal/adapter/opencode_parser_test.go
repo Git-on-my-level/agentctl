@@ -267,6 +267,7 @@ func TestOpenCodeReasoningRequiresThinkingFlag(t *testing.T) {
 		want      bool
 	}{
 		{name: "explicit", model: "morph/morph-dsv41flash-1017", args: []string{"--thinking", "--", "prompt"}, want: true},
+		{name: "explicit 1214", model: "morph/morph-dsv41flash-1214", args: []string{"--thinking", "--", "prompt"}, want: true},
 		{name: "inline true", model: "morph/morph-dsv41flash", args: []string{"--thinking=true", "--", "prompt"}, want: true},
 		{name: "separate true", model: "morph/morph-dsv41flash-1017", args: []string{"--thinking", "true", "--", "prompt"}, want: true},
 		{name: "short native model flag", modelArgs: []string{"-m", "morph/morph-dsv41flash"}, args: []string{"--thinking", "--", "prompt"}, want: true},

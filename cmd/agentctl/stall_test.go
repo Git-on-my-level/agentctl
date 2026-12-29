@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/model"
@@ -396,5 +397,221 @@ func TestSubscribeKindStallAndSupervisorDelivery(t *testing.T) {
 	lines2 := strings.Split(strings.TrimSpace(string(raw2)), "\n")
 	if len(lines2) != 1 {
 		t.Fatalf("expected deduplicated stall delivery (1 line), got %d: %s", len(lines2), string(raw2))
+	}
+}
+
+func TestRepeatedCodexItemUpdatedAdvancesProgress(t *testing.T) {
+	ctx := context.Background()
+	root := testutil.TempDir(t)
+	journalPath := filepath.Join(root, "state", "journal.db")
+	start := time.Date(2026, 12, 29, 20, 0, 0, 0, time.UTC)
+
+	journal, err := store.Open(journalPath, store.Options{Clock: func() time.Time { return start }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+
+	execution, _, err := journal.CreateExecution(ctx, model.Execution{
+		Authority:    model.AuthorityNative,
+		Mode:         model.ModeDirect,
+		Adapter:      "codex",
+		Acquisition:  model.AcquisitionLaunched,
+		State:        model.StateRunning,
+		Liveness:     model.LivenessAlive,
+		Capabilities: model.CapabilitySnapshot{NegotiatedAt: start, AdapterVersion: "test"},
+		Observation:  model.Observation{Source: model.ObservationNativeStream, Integrity: model.IntegrityVerified, ObservedAt: start},
+	}, contracts.MutationKey{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t1 := start.Add(10 * time.Minute)
+	execution, err = appendNativeEvent(ctx, journal, execution, adapter.Event{
+		Kind:        "progress",
+		State:       adapter.StateRunning,
+		SourceState: "item.updated",
+		Cursor:      "1",
+		ObservedAt:  t1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if execution.ProgressAt == nil || !execution.ProgressAt.Equal(t1) {
+		t.Fatalf("first item.updated: progress=%v want=%s", execution.ProgressAt, t1)
+	}
+
+	t2 := start.Add(25 * time.Minute)
+	execution, err = appendNativeEvent(ctx, journal, execution, adapter.Event{
+		Kind:        "progress",
+		State:       adapter.StateRunning,
+		SourceState: "item.updated",
+		Cursor:      "2",
+		ObservedAt:  t2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if execution.ProgressAt == nil || !execution.ProgressAt.Equal(t2) {
+		t.Fatalf("second item.updated: progress=%v want=%s", execution.ProgressAt, t2)
+	}
+	if age := executionQuietAge(execution, start.Add(35*time.Minute)); age != 10*time.Minute {
+		t.Fatalf("quiet age=%s, want 10m (should not falsely stall at 30m)", age)
+	}
+}
+
+func TestAwaitMulticaHungRefreshBoundedByStallTimeout(t *testing.T) {
+	t.Run("already_stalled_without_timeout", func(t *testing.T) {
+		root := testutil.TempDir(t)
+		journalPath := filepath.Join(root, "state", "journal.db")
+		now := time.Now().UTC()
+		stalledAt := now.Add(-10 * time.Minute)
+
+		journal, err := store.Open(journalPath, store.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec, _, err := journal.CreateExecution(context.Background(), model.Execution{
+			Authority:    model.AuthorityMultica,
+			Mode:         model.ModeMultica,
+			Adapter:      "multica",
+			Acquisition:  model.AcquisitionLaunched,
+			State:        model.StateRunning,
+			Liveness:     model.LivenessAlive,
+			ProgressAt:   &stalledAt,
+			Capabilities: model.CapabilitySnapshot{NegotiatedAt: stalledAt, AdapterVersion: "test"},
+			Observation:  model.Observation{Source: model.ObservationDurableOutbox, Integrity: model.IntegrityVerified, ObservedAt: stalledAt},
+		}, contracts.MutationKey{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = journal.Close()
+
+		var stdout, stderr bytes.Buffer
+		a := testApp(&stdout, &stderr)
+		a.multicaReprobeTimeout = 80 * time.Millisecond
+		a.multicaReprobeFn = func(ctx context.Context, _ common, _ model.Execution) *output.Error {
+			<-ctx.Done()
+			return output.Wrap(output.CodeRemoteFailure, "hung multica refresh", true, ctx.Err())
+		}
+
+		started := time.Now()
+		code := a.run(context.Background(), []string{"--journal", journalPath, "await", exec.ID.String(), "--stall-timeout", "5m"})
+		elapsed := time.Since(started)
+		if code != output.ExitCodeFor(output.CodeTimeout) {
+			t.Fatalf("expected timeout exit 9, got %d out=%s err=%s", code, stdout.String(), stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "execution_stalled") {
+			t.Fatalf("expected execution_stalled diagnostic, got %s", stdout.String())
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("hung Multica refresh was not bounded promptly: elapsed=%s", elapsed)
+		}
+	})
+
+	t.Run("becomes_stalled_during_hung_refresh_without_timeout", func(t *testing.T) {
+		root := testutil.TempDir(t)
+		journalPath := filepath.Join(root, "state", "journal.db")
+		now := time.Now().UTC()
+
+		journal, err := store.Open(journalPath, store.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec, _, err := journal.CreateExecution(context.Background(), model.Execution{
+			Authority:    model.AuthorityMultica,
+			Mode:         model.ModeMultica,
+			Adapter:      "multica",
+			Acquisition:  model.AcquisitionLaunched,
+			State:        model.StateRunning,
+			Liveness:     model.LivenessAlive,
+			ProgressAt:   &now,
+			Capabilities: model.CapabilitySnapshot{NegotiatedAt: now, AdapterVersion: "test"},
+			Observation:  model.Observation{Source: model.ObservationDurableOutbox, Integrity: model.IntegrityVerified, ObservedAt: now},
+		}, contracts.MutationKey{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = journal.Close()
+
+		var stdout, stderr bytes.Buffer
+		a := testApp(&stdout, &stderr)
+		a.multicaReprobeTimeout = 5 * time.Second
+		a.multicaReprobeFn = func(ctx context.Context, _ common, _ model.Execution) *output.Error {
+			<-ctx.Done()
+			return output.Wrap(output.CodeRemoteFailure, "hung multica refresh", true, ctx.Err())
+		}
+
+		started := time.Now()
+		code := a.run(context.Background(), []string{"--journal", journalPath, "await", exec.ID.String(), "--stall-timeout", "120ms"})
+		elapsed := time.Since(started)
+		if code != output.ExitCodeFor(output.CodeTimeout) {
+			t.Fatalf("expected timeout exit 9, got %d out=%s err=%s", code, stdout.String(), stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "execution_stalled") {
+			t.Fatalf("expected execution_stalled diagnostic, got %s", stdout.String())
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("stall timeout did not bound hung Multica refresh: elapsed=%s", elapsed)
+		}
+	})
+}
+
+func TestAwaitMulticaReloadsCompletionAfterHungRefreshAtStallThreshold(t *testing.T) {
+	root := testutil.TempDir(t)
+	journalPath := filepath.Join(root, "state", "journal.db")
+	now := time.Now().UTC()
+	stalledAt := now.Add(-10 * time.Minute)
+
+	journal, err := store.Open(journalPath, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec, _, err := journal.CreateExecution(context.Background(), model.Execution{
+		Authority:    model.AuthorityMultica,
+		Mode:         model.ModeMultica,
+		Adapter:      "multica",
+		Acquisition:  model.AcquisitionLaunched,
+		State:        model.StateRunning,
+		Liveness:     model.LivenessAlive,
+		ProgressAt:   &stalledAt,
+		Capabilities: model.CapabilitySnapshot{NegotiatedAt: stalledAt, AdapterVersion: "test"},
+		Observation:  model.Observation{Source: model.ObservationDurableOutbox, Integrity: model.IntegrityVerified, ObservedAt: stalledAt},
+	}, contracts.MutationKey{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = journal.Close()
+
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	a.multicaReprobeTimeout = 80 * time.Millisecond
+	a.multicaReprobeFn = func(ctx context.Context, _ common, target model.Execution) *output.Error {
+		// Simulate supervisor completing the execution while await's refresh hangs until deadline.
+		j, openErr := store.Open(journalPath, store.Options{})
+		if openErr == nil {
+			if cur, getErr := j.GetExecution(context.Background(), target.ID); getErr == nil {
+				doneAt := time.Now().UTC()
+				cur.State = model.StateCompleted
+				cur.Liveness = model.LivenessExited
+				cur.ProgressAt = &doneAt
+				cur.TerminalAt = &doneAt
+				cur.UpdatedAt = doneAt
+				if _, updErr := j.UpdateExecution(context.Background(), cur, cur.Revision); updErr != nil {
+					t.Errorf("UpdateExecution err=%v", updErr)
+				}
+			}
+			_ = j.Close()
+		}
+		<-ctx.Done()
+		return output.Wrap(output.CodeRemoteFailure, "hung multica refresh", true, ctx.Err())
+	}
+
+	code := a.run(context.Background(), []string{"--journal", journalPath, "await", exec.ID.String(), "--stall-timeout", "5m"})
+	if code != 0 {
+		t.Fatalf("expected completed exit 0 after reload, got %d out=%s err=%s", code, stdout.String(), stderr.String())
+	}
+	if strings.Contains(stdout.String(), "execution_stalled") {
+		t.Fatalf("must not report execution_stalled for concurrently completed execution: %s", stdout.String())
 	}
 }

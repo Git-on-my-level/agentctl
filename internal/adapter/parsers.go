@@ -1214,6 +1214,9 @@ func boundedUTF8Exact(value string, max int) string {
 func classifyUnstructured(line []byte, family string) parsedObservation {
 	text := strings.ToLower(string(bytes.TrimSpace(line)))
 	code, kind := "", ""
+	if diag.PolicyRefused(text) {
+		return parsedObservation{}
+	}
 	switch {
 	case strings.Contains(text, "workspace") && strings.Contains(text, "trust"):
 		code, kind = "workspace_trust_required", "permission"

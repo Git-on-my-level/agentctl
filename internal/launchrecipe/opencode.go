@@ -32,5 +32,17 @@ func buildOpenCode(executable, model, speed, effort, access string, unattendedCo
 // OpenCodeReasoningFallbackModel reports which models emit the marked answer
 // shape that the OpenCode adapter can recover from a reasoning part.
 func OpenCodeReasoningFallbackModel(model string) bool {
-	return model == "morph/morph-dsv41flash" || model == "morph/morph-dsv41flash-1017"
+	if model == "morph/morph-dsv41flash" {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(model, "morph/morph-dsv41flash-")
+	if !ok || len(suffix) != 4 {
+		return false
+	}
+	for i := 0; i < 4; i++ {
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
