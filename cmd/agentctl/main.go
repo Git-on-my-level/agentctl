@@ -1507,12 +1507,20 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 			}
 			// Reload the journal row before deciding on timeout or stall so
 			// concurrent supervisor progress or terminalization is never lost.
-			if freshJournal, openProblem := a.openRead(c); openProblem == nil {
-				if latest, getErr := freshJournal.GetExecution(ctx, physical); getErr == nil {
+			// Bound the reopen with waitOpenContext so a busy journal cannot
+			// overrun --timeout or --stall-timeout by the full busy budget.
+			openDeadline := deadline
+			if !probeDeadline.IsZero() && (openDeadline.IsZero() || probeDeadline.Before(openDeadline)) {
+				openDeadline = probeDeadline
+			}
+			openCtx, cancelOpen := a.waitOpenContext(ctx, openDeadline)
+			if freshJournal, openProblem := a.openReadContext(openCtx, c); openProblem == nil {
+				if latest, getErr := freshJournal.GetExecution(openCtx, physical); getErr == nil {
 					execution = latest
 				}
 				_ = freshJournal.Close()
 			}
+			cancelOpen()
 			if execution.State.Terminal() {
 				consecutiveMulticaReprobeErrors = 0
 				lastMulticaReprobe = a.now()
