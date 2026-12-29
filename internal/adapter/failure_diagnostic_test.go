@@ -168,3 +168,19 @@ func TestCodexRepeatedItemUpdatedAdvancesAfterCoalesceWindow(t *testing.T) {
 		t.Fatalf("expected distinct cursor on second progress event, both %q", record.events[0].Cursor)
 	}
 }
+
+func TestCodexExit3WithUnclassifiedStderrStillReportsPolicyRefused(t *testing.T) {
+	path := fixtureExecutable(t, `printf '%s
+' "cx: warning: wrapper notice" >&2
+exit 3`)
+	got, err := NewCodex().Launch(context.Background(), LaunchRequest{Argv: []string{path}, DiscoveryWindow: time.Second})
+	if err != nil {
+		t.Fatalf("Launch err=%v", err)
+	}
+	if got.Result == nil || got.Result.State != StateFailed {
+		t.Fatalf("result=%#v, want failed", got.Result)
+	}
+	if code, _ := got.Result.Data["diagnostic_code"].(string); code != "policy_refused" {
+		t.Fatalf("diagnostic_code=%q, want policy_refused (result=%#v)", code, got.Result)
+	}
+}

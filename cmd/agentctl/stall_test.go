@@ -556,3 +556,62 @@ func TestAwaitMulticaHungRefreshBoundedByStallTimeout(t *testing.T) {
 		}
 	})
 }
+
+func TestAwaitMulticaReloadsCompletionAfterHungRefreshAtStallThreshold(t *testing.T) {
+	root := testutil.TempDir(t)
+	journalPath := filepath.Join(root, "state", "journal.db")
+	now := time.Now().UTC()
+	stalledAt := now.Add(-10 * time.Minute)
+
+	journal, err := store.Open(journalPath, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec, _, err := journal.CreateExecution(context.Background(), model.Execution{
+		Authority:    model.AuthorityMultica,
+		Mode:         model.ModeMultica,
+		Adapter:      "multica",
+		Acquisition:  model.AcquisitionLaunched,
+		State:        model.StateRunning,
+		Liveness:     model.LivenessAlive,
+		ProgressAt:   &stalledAt,
+		Capabilities: model.CapabilitySnapshot{NegotiatedAt: stalledAt, AdapterVersion: "test"},
+		Observation:  model.Observation{Source: model.ObservationDurableOutbox, Integrity: model.IntegrityVerified, ObservedAt: stalledAt},
+	}, contracts.MutationKey{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = journal.Close()
+
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	a.multicaReprobeTimeout = 80 * time.Millisecond
+	a.multicaReprobeFn = func(ctx context.Context, _ common, target model.Execution) *output.Error {
+		// Simulate supervisor completing the execution while await's refresh hangs until deadline.
+		j, openErr := store.Open(journalPath, store.Options{})
+		if openErr == nil {
+			if cur, getErr := j.GetExecution(context.Background(), target.ID); getErr == nil {
+				doneAt := time.Now().UTC()
+				cur.State = model.StateCompleted
+				cur.Liveness = model.LivenessExited
+				cur.ProgressAt = &doneAt
+				cur.TerminalAt = &doneAt
+				cur.UpdatedAt = doneAt
+				if _, updErr := j.UpdateExecution(context.Background(), cur, cur.Revision); updErr != nil {
+					t.Errorf("UpdateExecution err=%v", updErr)
+				}
+			}
+			_ = j.Close()
+		}
+		<-ctx.Done()
+		return output.Wrap(output.CodeRemoteFailure, "hung multica refresh", true, ctx.Err())
+	}
+
+	code := a.run(context.Background(), []string{"--journal", journalPath, "await", exec.ID.String(), "--stall-timeout", "5m"})
+	if code != 0 {
+		t.Fatalf("expected completed exit 0 after reload, got %d out=%s err=%s", code, stdout.String(), stderr.String())
+	}
+	if strings.Contains(stdout.String(), "execution_stalled") {
+		t.Fatalf("must not report execution_stalled for concurrently completed execution: %s", stdout.String())
+	}
+}

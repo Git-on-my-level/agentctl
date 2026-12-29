@@ -37,7 +37,7 @@ var hashPattern = regexp.MustCompile(`^sha256:[a-f0-9]{24}$`)
 // example, a cx wrapper exiting 3 when a forbidden flag is passed).
 func PolicyRefused(message string) bool {
 	lower := strings.ToLower(message)
-	return containsAny(lower, "cx: refused:", "refused: --dangerously-bypass", "refused: --yolo", "refused by host policy", "refused by wrapper policy", "policy refused")
+	return containsAny(lower, "cx: refused:", "refused: --dangerously-bypass", "refused: --yolo", "refused by host policy", "refused by wrapper policy", "wrapper policy refused", "host policy refused")
 }
 
 // NetworkFailure requires an explicit transport failure, not a generic provider

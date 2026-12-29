@@ -1469,24 +1469,32 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 			return a.fail(renderer, problem)
 		}
 		if execution.Authority == model.AuthorityMultica && !execution.State.Terminal() && (lastMulticaReprobe.IsZero() || a.now().Sub(lastMulticaReprobe) >= awaitMulticaReprobeInterval) {
-			probeTimeout := a.multicaReprobeTimeout
-			if probeTimeout <= 0 {
-				probeTimeout = awaitMulticaReprobeTimeout
-			}
-			if stallTimeoutSet && stallTimeout > 0 && stallTimeout < probeTimeout {
-				probeTimeout = stallTimeout
-			}
-			now := a.now()
-			probeDeadline := now.Add(probeTimeout)
-			if !deadline.IsZero() && deadline.Before(probeDeadline) {
+			probeCtx := ctx
+			cancelProbe := func() {}
+			var probeDeadline time.Time
+			if !deadline.IsZero() {
 				probeDeadline = deadline
 			}
 			if stallTimeoutSet {
-				if stallAt := executionLastProgress(execution).Add(stallTimeout); stallAt.After(now) && stallAt.Before(probeDeadline) {
-					probeDeadline = stallAt
+				probeTimeout := a.multicaReprobeTimeout
+				if probeTimeout <= 0 {
+					probeTimeout = awaitMulticaReprobeTimeout
+				}
+				if stallTimeout > 0 && stallTimeout < probeTimeout {
+					probeTimeout = stallTimeout
+				}
+				now := a.now()
+				stallProbeDeadline := now.Add(probeTimeout)
+				if stallAt := executionLastProgress(execution).Add(stallTimeout); stallAt.After(now) && stallAt.Before(stallProbeDeadline) {
+					stallProbeDeadline = stallAt
+				}
+				if probeDeadline.IsZero() || stallProbeDeadline.Before(probeDeadline) {
+					probeDeadline = stallProbeDeadline
 				}
 			}
-			probeCtx, cancelProbe := context.WithDeadline(ctx, probeDeadline)
+			if !probeDeadline.IsZero() {
+				probeCtx, cancelProbe = context.WithDeadline(ctx, probeDeadline)
+			}
 			reprobe := a.reprobeAwaitedMultica
 			if a.multicaReprobeFn != nil {
 				reprobe = a.multicaReprobeFn
@@ -1496,6 +1504,19 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 			cancelProbe()
 			if ctx.Err() != nil {
 				return a.fail(renderer, output.Wrap(output.CodeExecutionCancelled, "await cancelled", false, ctx.Err()).WithDetail("execution_id", id.String()))
+			}
+			// Reload the journal row before deciding on timeout or stall so
+			// concurrent supervisor progress or terminalization is never lost.
+			if freshJournal, openProblem := a.openRead(c); openProblem == nil {
+				if latest, getErr := freshJournal.GetExecution(ctx, physical); getErr == nil {
+					execution = latest
+				}
+				_ = freshJournal.Close()
+			}
+			if execution.State.Terminal() {
+				consecutiveMulticaReprobeErrors = 0
+				lastMulticaReprobe = a.now()
+				continue
 			}
 			if !deadline.IsZero() && !a.now().Before(deadline) {
 				problem, target, orphaned := a.awaitTimeoutError(ctx, c, execution, physical, host, stallTimeout, stallTimeoutSet)

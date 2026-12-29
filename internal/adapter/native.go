@@ -1001,7 +1001,7 @@ func (p *processRecord) finish(err error) {
 		} else if p.exitCode != nil && *p.exitCode != 0 {
 			var data map[string]any
 			errMsg := firstNonEmpty(p.lastError, p.stderrDiagnostic.Message(), "native process exited unsuccessfully")
-			if (p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "policy_refused") || (p.ref.Adapter == "codex" && *p.exitCode == 3 && p.stderrDiagnostic == nil) {
+			if (p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "policy_refused") || (p.ref.Adapter == "codex" && *p.exitCode == 3 && (p.stderrDiagnostic == nil || p.stderrDiagnostic.Code == "unclassified")) {
 				data = map[string]any{"diagnostic_code": "policy_refused"}
 				errMsg = (&diagnostic.Stderr{Code: "policy_refused"}).Message()
 			}

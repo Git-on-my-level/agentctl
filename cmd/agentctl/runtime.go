@@ -2916,14 +2916,14 @@ func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, provid
 		return "model_not_found", "configuration", "", false
 	case strings.Contains(lower, "executable not found"):
 		return "executable_not_found", "configuration", "", false
+	case diagnostic.PolicyRefused(message) || strings.Contains(lower, "refused by wrapper or host policy"):
+		return "policy_refused", "configuration", "", false
 	case strings.Contains(lower, "permission denied"):
 		return "permission_denied", "permission", "", false
 	case (harness == "codex" || harness == "codex-cloud") && diagnosticCode == "stream_disconnected":
 		return diagnosticCode, "network", "", true
 	case diagnostic.NetworkFailure(message):
 		return "network", "network", "", true
-	case diagnostic.PolicyRefused(message) || strings.Contains(lower, "refused by wrapper or host policy"):
-		return "policy_refused", "configuration", "", false
 	case strings.Contains(lower, "invalid native command arguments"):
 		return "invalid_arguments", "configuration", "", false
 	case strings.Contains(lower, "approval") || strings.Contains(lower, "permission"):
