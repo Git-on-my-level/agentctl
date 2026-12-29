@@ -6,9 +6,12 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
 )
+
+const defaultLinuxClockTicks int64 = 100
 
 func linuxAdmissionProcessStart(pid int, scope string, liveOnly bool, read func(string) ([]byte, error), absent func(int) bool) (string, error) {
 	data, err := read("/proc/" + strconv.Itoa(pid) + "/stat")
@@ -86,15 +89,22 @@ func validateAdmissionProcView(status string, pid int) error {
 // is visible. Otherwise ENOENT is unproven: hidepid and a foreign pid
 // namespace both hide live processes. A visible PID also requires a matching
 // recorded namespace: a different namespace can alias a live unrelated PID.
-// Start identity compares raw stat
-// starttime ticks. Rows without ticks recorded at launch stay unproven
-// instead of pid_reused, because boot-time plus ticks wall-clock math moves
-// when NTP steps the clock.
+// Start identity compares raw stat starttime ticks.
+//
+// For legacy same-host launch records created on non-root Linux hosts before
+// /proc/self/status namespace capture (PIDNamespaceIno == 0,
+// ProcfsPIDNamespaceIno == 0, StartTicks == 0, StartedAt set), linuxLegacyProof
+// still requires a validated current procfs namespace and visible known-live
+// PID, and compares /proc/stat btime + ticks against RecordedStartedAt so a
+// reused PID is detected rather than treated as alive.
 func linuxProof(id processIdentity, read func(string) ([]byte, error), nsInode func() (uint64, error)) processProof {
 	proof := processProof{PID: id.PID}
 	if id.PID <= 0 {
 		proof.Proof = "no_pid"
 		return proof
+	}
+	if id.PIDNamespaceIno == 0 && id.ProcfsPIDNamespaceIno == 0 && id.StartTicks == 0 && !id.StartedAt.IsZero() {
+		return linuxLegacyProof(id, read, nsInode, defaultLinuxClockTicks)
 	}
 	if id.ProcfsPIDNamespaceIno == 0 || id.ProcfsPIDNamespaceIno != id.PIDNamespaceIno || !linuxNamespaceMatches(id.PIDNamespaceIno, nsInode) {
 		proof.Proof = "unproven"
@@ -139,10 +149,81 @@ func linuxProof(id processIdentity, read func(string) ([]byte, error), nsInode f
 	return proof
 }
 
-func linuxAbsenceProven(recordedNS uint64, read func(string) ([]byte, error), nsInode func() (uint64, error)) bool {
-	if !linuxNamespaceMatches(recordedNS, nsInode) {
-		return false
+func linuxLegacyProof(id processIdentity, read func(string) ([]byte, error), nsInode func() (uint64, error), clkTck int64) processProof {
+	proof := processProof{PID: id.PID}
+	if nsInode == nil {
+		proof.Proof = "unproven"
+		return proof
 	}
+	current, err := nsInode()
+	if err != nil || current == 0 {
+		proof.Proof = "unproven"
+		return proof
+	}
+	data, err := read("/proc/" + strconv.Itoa(id.PID) + "/stat")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if linuxProcfsVisible(read) {
+				proof.Proof = "pid_absent"
+				proof.Gone = true
+				return proof
+			}
+			proof.Proof = "unproven"
+			return proof
+		}
+		proof.Proof = "start_unproven"
+		return proof
+	}
+	proof.Present = true
+	ticks, err := adapter.ProcStartTicks(data)
+	if err != nil || ticks <= 0 || clkTck <= 0 {
+		proof.Proof = "start_unproven"
+		return proof
+	}
+	statData, err := read("/proc/stat")
+	if err != nil {
+		proof.Proof = "start_unproven"
+		return proof
+	}
+	btime, ok := parseProcBootTime(statData)
+	if !ok {
+		proof.Proof = "start_unproven"
+		return proof
+	}
+	procStarted := time.Unix(btime, 0).UTC().Add(time.Duration(ticks) * time.Second / time.Duration(clkTck))
+	proof.ProcessStartedAt = &procStarted
+	if procStarted.After(id.StartedAt.Add(processStartTolerance)) {
+		proof.Proof = "pid_reused"
+		proof.Gone = true
+		return proof
+	}
+	if absDuration(procStarted.Sub(id.StartedAt)) <= processStartTolerance {
+		proof.Proof = "pid_alive"
+		proof.Alive = true
+		return proof
+	}
+	proof.Proof = "start_unproven"
+	return proof
+}
+
+func parseProcBootTime(stat []byte) (int64, bool) {
+	for line := range strings.SplitSeq(string(stat), "\n") {
+		if rest, ok := strings.CutPrefix(line, "btime "); ok {
+			fields := strings.Fields(rest)
+			if len(fields) == 0 {
+				return 0, false
+			}
+			sec, err := strconv.ParseInt(fields[0], 10, 64)
+			if err != nil || sec <= 0 {
+				return 0, false
+			}
+			return sec, true
+		}
+	}
+	return 0, false
+}
+
+func linuxProcfsVisible(read func(string) ([]byte, error)) bool {
 	if _, err := read("/proc/1/stat"); err == nil {
 		return true
 	}
@@ -156,6 +237,13 @@ func linuxAbsenceProven(recordedNS uint64, read func(string) ([]byte, error), ns
 	}
 	_, err = read("/proc/" + strconv.Itoa(ppid) + "/stat")
 	return err == nil
+}
+
+func linuxAbsenceProven(recordedNS uint64, read func(string) ([]byte, error), nsInode func() (uint64, error)) bool {
+	if !linuxNamespaceMatches(recordedNS, nsInode) {
+		return false
+	}
+	return linuxProcfsVisible(read)
 }
 
 func linuxNamespaceMatches(recordedNS uint64, nsInode func() (uint64, error)) bool {

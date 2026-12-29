@@ -1280,8 +1280,10 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 		return a.awaitWatchRemote(ctx, renderer, c, id, args[1:])
 	}
 	var timeout time.Duration
+	var stallTimeout time.Duration
 	noTimeout := false
 	timeoutSet := false
+	stallTimeoutSet := false
 	throughExecutionDeadline := false
 	stopAttention := true
 	contentOnly := false
@@ -1298,6 +1300,17 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 			}
 			timeout = value
 			timeoutSet = true
+		case "--stall-timeout":
+			if i+1 >= len(args) {
+				return a.fail(renderer, output.NewError(output.CodeUsage, "--stall-timeout requires a duration", false))
+			}
+			i++
+			value, err := time.ParseDuration(args[i])
+			if err != nil || value <= 0 {
+				return a.fail(renderer, output.NewError(output.CodeUsage, "stall-timeout must be a positive Go duration", false))
+			}
+			stallTimeout = value
+			stallTimeoutSet = true
 		case "--no-timeout":
 			noTimeout = true
 		case "--through-execution-deadline":
@@ -1349,6 +1362,7 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 			}
 			return a.fail(renderer, openErr)
 		}
+		host, _ := journal.HostID(ctx)
 		execution, err := journal.GetExecution(ctx, id)
 		physical := id
 		if err == nil {
@@ -1433,8 +1447,31 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 					WithActions(attentionNextActions(renderer.Mode, execution)...))
 			}
 		}
+		if !execution.State.Terminal() && executionQuietAge(execution, a.now()) >= awaitDeadCheckGracePeriod {
+			if dead, proof, orphaned := a.checkAwaitLocalDead(ctx, c, execution, physical, host); dead {
+				problem := outcomeError(output.CodeExecutionUnknown, fmt.Sprintf("execution process is dead (%s); marked orphaned", proof.Proof), orphaned).
+					WithDetail("diagnostic_code", "execution_process_dead").
+					WithDetail("process_proof", proof).
+					WithDetail("observation_age_seconds", int(observationAge(orphaned, a.now()).Seconds()))
+				return a.deliverAwaitError(ctx, renderer, c, orphaned, physical, problem)
+			}
+		}
+		if stallTimeoutSet && !execution.State.Terminal() {
+			if age := executionQuietAge(execution, a.now()); age >= stallTimeout {
+				a.emitAwaitStall(ctx, c, execution, stallTimeout, age)
+				return a.fail(renderer, outcomeError(output.CodeTimeout, fmt.Sprintf("execution stalled (no progress for %s)", age.Round(time.Second)), execution).
+					WithDetail("diagnostic_code", "execution_stalled").
+					WithDetail("stalled", true).
+					WithDetail("observation_age_seconds", int(age.Seconds())).
+					WithDetail("stall_timeout_seconds", int(stallTimeout.Seconds())))
+			}
+		}
 		if !deadline.IsZero() && !a.now().Before(deadline) {
-			return a.fail(renderer, outcomeError(output.CodeTimeout, "await deadline elapsed", execution))
+			problem, target, orphaned := a.awaitTimeoutError(ctx, c, execution, physical, host, stallTimeout, stallTimeoutSet)
+			if orphaned {
+				return a.deliverAwaitError(ctx, renderer, c, target, physical, problem)
+			}
+			return a.fail(renderer, problem)
 		}
 		if execution.Authority == model.AuthorityMultica && !execution.State.Terminal() && (lastMulticaReprobe.IsZero() || a.now().Sub(lastMulticaReprobe) >= awaitMulticaReprobeInterval) {
 			probeCtx := ctx

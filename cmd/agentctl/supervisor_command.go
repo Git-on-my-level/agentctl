@@ -48,6 +48,7 @@ func (a *app) supervisorRun(ctx context.Context, renderer output.Renderer, c com
 		}
 	}
 	once := false
+	stallAfter := defaultStallThreshold
 	for i := 0; i < len(args); i++ {
 		take := func() (string, *output.Error) {
 			if i+1 >= len(args) {
@@ -81,6 +82,16 @@ func (a *app) supervisorRun(ctx context.Context, renderer output.Renderer, c com
 				return output.NewError(output.CodeUsage, "interval must be a positive Go duration", false)
 			}
 			cfg.CycleInterval = parsed
+		case "--stall-after":
+			value, problem := take()
+			if problem != nil {
+				return problem
+			}
+			parsed, err := time.ParseDuration(value)
+			if err != nil || parsed <= 0 {
+				return output.NewError(output.CodeUsage, "stall-after must be a positive Go duration", false)
+			}
+			stallAfter = parsed
 		default:
 			return output.NewError(output.CodeUsage, "unknown supervisor run flag", false).WithDetail("flag", args[i])
 		}
@@ -94,7 +105,7 @@ func (a *app) supervisorRun(ctx context.Context, renderer output.Renderer, c com
 	resolvedStateDir := cfg.StateDir
 	maintenance := &journalMaintenance{}
 	factory := supervisor.DependenciesFactoryFunc(func(cycleCtx context.Context) (supervisor.CycleDependencies, error) {
-		bridge := pathSupervisorExecutions{path: journalPath, probeTimeout: 10 * time.Second, app: a}
+		bridge := pathSupervisorExecutions{path: journalPath, probeTimeout: 10 * time.Second, stallAfter: stallAfter, app: a}
 		deps := supervisor.Dependencies{
 			Maintenance: func(ctx context.Context) error { return maintenance.run(ctx, a, c, journalPath) },
 			Executions:  bridge,
@@ -293,6 +304,7 @@ func (a *app) supervisorPlan(renderer output.Renderer, args []string) *output.Er
 type pathSupervisorExecutions struct {
 	path         string
 	probeTimeout time.Duration
+	stallAfter   time.Duration
 	app          *app
 }
 
@@ -346,8 +358,12 @@ func (b pathSupervisorExecutions) Reprobe(ctx context.Context, execution supervi
 		defer cancel()
 	}
 	if result, handled, err := b.probeNativeOwner(ctx, execution.ID); handled || err != nil {
+		if err == nil {
+			b.checkAndEmitStall(ctx, execution.ID)
+		}
 		return result, err
 	}
+	b.checkAndEmitStall(ctx, execution.ID)
 	err = b.withBridge(ctx, func(bridge agentruntime.SupervisorExecutions) error {
 		result, err = bridge.Reprobe(ctx, execution)
 		return err
@@ -445,6 +461,42 @@ func (b pathSupervisorExecutions) probeNativeOwner(ctx context.Context, id strin
 		return nil
 	})
 	return result, true, err
+}
+
+func (b pathSupervisorExecutions) checkAndEmitStall(ctx context.Context, id string) {
+	threshold := b.stallAfter
+	if threshold <= 0 {
+		threshold = defaultStallThreshold
+	}
+	executionID, err := ids.ParseExecutionID(id)
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	if b.app != nil {
+		now = b.app.now().UTC()
+	}
+	journal := scopedJournal{path: b.path, busyBudget: supervisorJournalBusyBudget}
+	current, err := journal.GetExecution(ctx, executionID)
+	if err != nil || current.State.Terminal() || current.NativeRecoveryParked() {
+		return
+	}
+	age := executionQuietAge(current, now)
+	if age < threshold {
+		return
+	}
+	_ = journal.with(ctx, false, func(j *store.Journal) error {
+		latest, err := j.GetExecution(ctx, executionID)
+		if err != nil || latest.State.Terminal() || latest.NativeRecoveryParked() {
+			return nil
+		}
+		latestAge := executionQuietAge(latest, now)
+		if latestAge < threshold {
+			return nil
+		}
+		_, err = emitStallEvent(ctx, j, latest, threshold, latestAge, now)
+		return err
+	})
 }
 
 func (b pathSupervisorExecutions) ApplyProbe(ctx context.Context, id string, result supervisor.ProbeResult) error {

@@ -32,6 +32,9 @@ func queuedPIDNamespaceInode() (uint64, error) {
 }
 
 func selfPIDNamespaceInode() (uint64, error) {
+	if ino, err := linuxOwnProcNamespace(os.Getpid(), os.ReadFile, procNSInode); err == nil {
+		return ino, nil
+	}
 	return adapter.ProcPIDNamespace(procNSInode)
 }
 
