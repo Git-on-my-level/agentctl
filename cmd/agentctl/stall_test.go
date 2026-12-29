@@ -19,15 +19,13 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/testutil"
 )
 
-func TestLinuxLegacyProofAbsentReusedAliveAndHidepid(t *testing.T) {
-	btime := int64(1700000000)
-	recordedStart := time.Unix(btime+1000, 0).UTC()
+func TestLinuxLegacyProofStaysUnprovenUnattendedAndExplicitAbsentProof(t *testing.T) {
+	recordedStart := time.Unix(1700001000, 0).UTC()
 	id := processIdentity{PID: 4242, StartedAt: recordedStart}
 	sameNS := func() (uint64, error) { return 4026532353, nil }
 	badNS := func() (uint64, error) { return 0, errors.New("inherited procfs") }
-	procStat := []byte("cpu  1 2 3 4\nbtime 1700000000\n")
 
-	t.Run("absent_with_visible_procfs", func(t *testing.T) {
+	t.Run("unattended_linuxProof_keeps_legacy_absent_unproven", func(t *testing.T) {
 		read := func(path string) ([]byte, error) {
 			if path == "/proc/1/stat" {
 				return procStatLine(1, 0, 10), nil
@@ -35,67 +33,111 @@ func TestLinuxLegacyProofAbsentReusedAliveAndHidepid(t *testing.T) {
 			return nil, os.ErrNotExist
 		}
 		proof := linuxProof(id, read, sameNS)
-		if !proof.Gone || proof.Alive || proof.Proof != "pid_absent" {
-			t.Fatalf("expected pid_absent, got %+v", proof)
+		if proof.Gone || proof.Alive || proof.Proof != "unproven" {
+			t.Fatalf("expected unproven for unattended legacy proof, got %+v", proof)
 		}
 	})
 
-	t.Run("absent_under_hidepid_is_unproven", func(t *testing.T) {
-		read := func(string) ([]byte, error) { return nil, os.ErrNotExist }
+	t.Run("unattended_linuxProof_keeps_legacy_present_unproven_without_ticks", func(t *testing.T) {
+		read := func(path string) ([]byte, error) {
+			if path == "/proc/4242/stat" {
+				return procStatLine(4242, 1, 999999), nil
+			}
+			return nil, os.ErrNotExist
+		}
 		proof := linuxProof(id, read, sameNS)
+		if proof.Gone || proof.Alive || proof.Proof != "unproven" {
+			t.Fatalf("expected unproven for legacy present row without ticks, got %+v", proof)
+		}
+	})
+
+	t.Run("legacy_absent_with_visible_procfs", func(t *testing.T) {
+		read := func(path string) ([]byte, error) {
+			if path == "/proc/1/stat" {
+				return procStatLine(1, 0, 10), nil
+			}
+			return nil, os.ErrNotExist
+		}
+		proof := linuxLegacyAbsentProof(id, read, sameNS)
+		if !proof.Gone || proof.Alive || proof.Proof != "legacy_pid_absent" {
+			t.Fatalf("expected legacy_pid_absent, got %+v", proof)
+		}
+	})
+
+	t.Run("legacy_absent_under_hidepid_is_unproven", func(t *testing.T) {
+		read := func(string) ([]byte, error) { return nil, os.ErrNotExist }
+		proof := linuxLegacyAbsentProof(id, read, sameNS)
 		if proof.Gone || proof.Alive || proof.Proof != "unproven" {
 			t.Fatalf("expected unproven under hidepid, got %+v", proof)
 		}
 	})
 
-	t.Run("absent_with_unvalidated_namespace_is_unproven", func(t *testing.T) {
+	t.Run("legacy_absent_with_unvalidated_namespace_is_unproven", func(t *testing.T) {
 		read := func(path string) ([]byte, error) {
 			if path == "/proc/1/stat" {
 				return procStatLine(1, 0, 10), nil
 			}
 			return nil, os.ErrNotExist
 		}
-		proof := linuxProof(id, read, badNS)
+		proof := linuxLegacyAbsentProof(id, read, badNS)
 		if proof.Gone || proof.Alive || proof.Proof != "unproven" {
 			t.Fatalf("expected unproven when namespace fails, got %+v", proof)
 		}
 	})
 
-	t.Run("reused_pid_detected_by_start_time", func(t *testing.T) {
-		reusedTicks := int64((1000 + 60) * 100)
+	t.Run("legacy_present_pid_stays_unproven", func(t *testing.T) {
 		read := func(path string) ([]byte, error) {
-			switch path {
-			case "/proc/4242/stat":
-				return procStatLine(4242, 1, reusedTicks), nil
-			case "/proc/stat":
-				return procStat, nil
-			default:
-				return nil, os.ErrNotExist
+			if path == "/proc/4242/stat" {
+				return procStatLine(4242, 1, 999999), nil
 			}
+			return nil, os.ErrNotExist
 		}
-		proof := linuxProof(id, read, sameNS)
-		if !proof.Gone || proof.Alive || !proof.Present || proof.Proof != "pid_reused" {
-			t.Fatalf("expected pid_reused, got %+v", proof)
+		proof := linuxLegacyAbsentProof(id, read, sameNS)
+		if proof.Gone || proof.Alive || !proof.Present || proof.Proof != "unproven" {
+			t.Fatalf("expected present+unproven for legacy present PID, got %+v", proof)
 		}
 	})
+}
 
-	t.Run("alive_pid_within_tolerance", func(t *testing.T) {
-		aliveTicks := int64((1000 + 1) * 100)
-		read := func(path string) ([]byte, error) {
-			switch path {
-			case "/proc/4242/stat":
-				return procStatLine(4242, 1, aliveTicks), nil
-			case "/proc/stat":
-				return procStat, nil
-			default:
-				return nil, os.ErrNotExist
-			}
-		}
-		proof := linuxProof(id, read, sameNS)
-		if !proof.Alive || proof.Gone || !proof.Present || proof.Proof != "pid_alive" {
-			t.Fatalf("expected pid_alive, got %+v", proof)
-		}
-	})
+func TestStallDetectionIgnoresRunnerHeartbeats(t *testing.T) {
+	root := testutil.TempDir(t)
+	journalPath := filepath.Join(root, "state", "journal.db")
+	now := time.Date(2026, 12, 29, 20, 0, 0, 0, time.UTC)
+	progressAt := now.Add(-45 * time.Minute)
+	heartbeatAt := now.Add(-2 * time.Second)
+
+	id := seedRunningExecution(t, journalPath, "codex", []string{"zhc-meta.heartbeat"}, heartbeatAt, &model.LaunchIdentity{PID: 5555, StartedAt: progressAt, StartTicks: 100, PIDNamespaceIno: 4026532353, ProcfsPIDNamespaceIno: 4026532353}, false)
+
+	// Set ProgressAt to 45m ago while Observation.ObservedAt stays 2s ago (runner lease heartbeat).
+	journal, err := store.Open(journalPath, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec, err := journal.GetExecution(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec.ProgressAt = &progressAt
+	exec.Observation.ObservedAt = heartbeatAt
+	if _, err := journal.UpdateExecution(context.Background(), exec, exec.Revision); err != nil {
+		t.Fatal(err)
+	}
+	_ = journal.Close()
+
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	a.now = func() time.Time { return now }
+	a.processProof = func(id processIdentity) processProof {
+		return processProof{PID: id.PID, Present: true, Alive: true, Proof: "pid_alive"}
+	}
+
+	code := a.run(context.Background(), []string{"--journal", journalPath, "await", id.String(), "--stall-timeout", "30m", "--timeout", "1m"})
+	if code != output.ExitCodeFor(output.CodeTimeout) {
+		t.Fatalf("expected timeout exit 9 on stalled execution with fresh heartbeat, got %d out=%s err=%s", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "execution_stalled") {
+		t.Fatalf("expected execution_stalled diagnostic, got %s", stdout.String())
+	}
 }
 
 func seedRunningExecution(t *testing.T, journalPath string, adapterName string, labels []string, observedAt time.Time, launch *model.LaunchIdentity, remote bool) ids.ExecutionID {

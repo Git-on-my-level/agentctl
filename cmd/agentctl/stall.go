@@ -17,25 +17,28 @@ const (
 	awaitDeadCheckGracePeriod = 5 * time.Second
 )
 
-func executionLastActivity(execution model.Execution) time.Time {
-	last := execution.Observation.ObservedAt
-	if execution.ProgressAt != nil && execution.ProgressAt.After(last) {
-		last = *execution.ProgressAt
+// executionLastProgress returns the last meaningful progress timestamp for
+// stall detection. Runner lease heartbeats and unchanged status polls refresh
+// Observation.ObservedAt without advancing ProgressAt, so ProgressAt takes
+// precedence whenever recorded.
+func executionLastProgress(execution model.Execution) time.Time {
+	if execution.ProgressAt != nil && !execution.ProgressAt.IsZero() {
+		return execution.ProgressAt.UTC()
 	}
-	if last.IsZero() && execution.StartedAt != nil {
-		last = *execution.StartedAt
+	if execution.StartedAt != nil && !execution.StartedAt.IsZero() {
+		return execution.StartedAt.UTC()
 	}
-	if last.IsZero() {
-		last = execution.UpdatedAt
+	if !execution.Observation.ObservedAt.IsZero() {
+		return execution.Observation.ObservedAt.UTC()
 	}
-	if last.IsZero() {
-		last = execution.CreatedAt
+	if !execution.UpdatedAt.IsZero() {
+		return execution.UpdatedAt.UTC()
 	}
-	return last.UTC()
+	return execution.CreatedAt.UTC()
 }
 
 func executionQuietAge(execution model.Execution, now time.Time) time.Duration {
-	last := executionLastActivity(execution)
+	last := executionLastProgress(execution)
 	if last.IsZero() {
 		return 0
 	}
@@ -50,7 +53,7 @@ func emitStallEvent(ctx context.Context, journal *store.Journal, execution model
 	if execution.State.Terminal() || execution.NativeRecoveryParked() {
 		return false, nil
 	}
-	lastActivity := executionLastActivity(execution)
+	lastActivity := executionLastProgress(execution)
 	state := execution.State
 	payload := map[string]any{
 		"reason":              "stalled",
@@ -95,7 +98,7 @@ func (a *app) checkAwaitLocalDead(ctx context.Context, c common, execution model
 		return false, processProof{}, execution
 	}
 	now := a.now()
-	if runnerLeaseActive(execution, now) || executionQuietAge(execution, now) < awaitDeadCheckGracePeriod {
+	if runnerLeaseActive(execution, now) || observationAge(execution, now) < awaitDeadCheckGracePeriod {
 		return false, processProof{}, execution
 	}
 	if host == "" || execution.OriginHostID != host {
@@ -109,19 +112,21 @@ func (a *app) checkAwaitLocalDead(ctx context.Context, c common, execution model
 	if !proof.Gone {
 		return false, proof, execution
 	}
-	// Re-open writable journal, re-read execution, and re-prove under the write
-	// lock so a concurrent terminal write always wins over orphan detection.
+	// Re-open writable journal, re-read execution, and recheck all orphan
+	// eligibility predicates under the write lock so a concurrent terminal
+	// write, recovery pause, or lease renewal always wins over orphan detection.
 	journal, problem := a.openWrite(c)
 	if problem != nil {
-		return true, proof, execution
+		return false, processProof{}, execution
 	}
 	defer journal.Close()
 	latest, err := journal.GetExecution(ctx, physical)
-	if err != nil || latest.State.Terminal() || latest.OriginHostID != host {
-		if err == nil && latest.State.Terminal() {
-			return false, proof, latest
-		}
-		return true, proof, execution
+	if err != nil {
+		return false, processProof{}, execution
+	}
+	now = a.now().UTC()
+	if latest.Authority != model.AuthorityNative || latest.RemoteForwarded() || latest.NativeRecoveryParked() || latest.State.Terminal() || runnerLeaseActive(latest, now) || latest.OriginHostID != host {
+		return false, processProof{}, latest
 	}
 	latestID, ok := recordedLaunch(latest)
 	if !ok {
@@ -131,10 +136,9 @@ func (a *app) checkAwaitLocalDead(ctx context.Context, c common, execution model
 	if !freshProof.Gone {
 		return false, freshProof, latest
 	}
-	now = a.now().UTC()
 	orphaned, err := commitOwnerLost(ctx, journal, latest, freshProof, observationAge(latest, now), now)
 	if err != nil {
-		return true, freshProof, latest
+		return false, freshProof, latest
 	}
 	return true, freshProof, orphaned
 }

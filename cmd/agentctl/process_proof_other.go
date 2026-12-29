@@ -17,3 +17,7 @@ func queuedProcessStart(pid int) processObservation {
 func inspectProcessPlatform(id processIdentity) processProof {
 	return processProof{Proof: "start_unproven"}
 }
+
+func inspectLegacyAbsentPlatform(id processIdentity) processProof {
+	return processProof{PID: id.PID, Proof: "unproven"}
+}

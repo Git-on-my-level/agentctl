@@ -1447,23 +1447,13 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 					WithActions(attentionNextActions(renderer.Mode, execution)...))
 			}
 		}
-		if !execution.State.Terminal() && executionQuietAge(execution, a.now()) >= awaitDeadCheckGracePeriod {
+		if !execution.State.Terminal() && observationAge(execution, a.now()) >= awaitDeadCheckGracePeriod {
 			if dead, proof, orphaned := a.checkAwaitLocalDead(ctx, c, execution, physical, host); dead {
 				problem := outcomeError(output.CodeExecutionUnknown, fmt.Sprintf("execution process is dead (%s); marked orphaned", proof.Proof), orphaned).
 					WithDetail("diagnostic_code", "execution_process_dead").
 					WithDetail("process_proof", proof).
 					WithDetail("observation_age_seconds", int(observationAge(orphaned, a.now()).Seconds()))
 				return a.deliverAwaitError(ctx, renderer, c, orphaned, physical, problem)
-			}
-		}
-		if stallTimeoutSet && !execution.State.Terminal() {
-			if age := executionQuietAge(execution, a.now()); age >= stallTimeout {
-				a.emitAwaitStall(ctx, c, execution, stallTimeout, age)
-				return a.fail(renderer, outcomeError(output.CodeTimeout, fmt.Sprintf("execution stalled (no progress for %s)", age.Round(time.Second)), execution).
-					WithDetail("diagnostic_code", "execution_stalled").
-					WithDetail("stalled", true).
-					WithDetail("observation_age_seconds", int(age.Seconds())).
-					WithDetail("stall_timeout_seconds", int(stallTimeout.Seconds())))
 			}
 		}
 		if !deadline.IsZero() && !a.now().Before(deadline) {
@@ -1500,6 +1490,16 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 			consecutiveMulticaReprobeErrors = 0
 			lastMulticaReprobe = a.now()
 			continue
+		}
+		if stallTimeoutSet && !execution.State.Terminal() {
+			if age := executionQuietAge(execution, a.now()); age >= stallTimeout {
+				a.emitAwaitStall(ctx, c, execution, stallTimeout, age)
+				return a.fail(renderer, outcomeError(output.CodeTimeout, fmt.Sprintf("execution stalled (no progress for %s)", age.Round(time.Second)), execution).
+					WithDetail("diagnostic_code", "execution_stalled").
+					WithDetail("stalled", true).
+					WithDetail("observation_age_seconds", int(age.Seconds())).
+					WithDetail("stall_timeout_seconds", int(stallTimeout.Seconds())))
+			}
 		}
 		timer := time.NewTimer(awaitPollPause(poll, deadline.Sub(a.now()), !deadline.IsZero()))
 		select {

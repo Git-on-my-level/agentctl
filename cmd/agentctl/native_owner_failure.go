@@ -154,6 +154,11 @@ func (a *app) orphanNativeIfGone(ctx context.Context, renderer output.Renderer, 
 		return output.NewError(output.CodeInvalidState, "native owner absence cannot be proved", false)
 	}
 	proof := a.proveProcess(identity)
+	if !proof.Gone && a.processProof == nil && identity.PIDNamespaceIno == 0 && identity.ProcfsPIDNamespaceIno == 0 && identity.StartTicks == 0 && !identity.StartedAt.IsZero() {
+		if legacy := inspectLegacyAbsentPlatform(identity); legacy.Gone {
+			proof = legacy
+		}
+	}
 	if !proof.Gone {
 		return output.NewError(output.CodeInvalidState, "recorded native process is alive or unproven", false).WithDetail("evidence", proof)
 	}

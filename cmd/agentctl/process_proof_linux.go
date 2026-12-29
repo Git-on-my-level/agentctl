@@ -45,3 +45,7 @@ func procNSInode(path string) (uint64, error) {
 	}
 	return uint64(st.Ino), nil
 }
+
+func inspectLegacyAbsentPlatform(id processIdentity) processProof {
+	return linuxLegacyAbsentProof(id, os.ReadFile, selfPIDNamespaceInode)
+}
