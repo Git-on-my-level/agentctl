@@ -47,7 +47,8 @@
         "terminal",
         "promoted",
         "superseded",
-        "acknowledged"
+        "acknowledged",
+        "stall"
       ]
     },
     "state": {

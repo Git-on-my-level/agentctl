@@ -73,3 +73,7 @@ func inspectProcessPlatform(id processIdentity) processProof {
 	proof.Proof = "start_unproven"
 	return proof
 }
+
+func inspectLegacyAbsentPlatform(id processIdentity) processProof {
+	return processProof{PID: id.PID, Proof: "unproven"}
+}

@@ -30,6 +30,7 @@ const (
 	EventPromoted     EventKind = "promoted"
 	EventSuperseded   EventKind = "superseded"
 	EventAcknowledged EventKind = "acknowledged"
+	EventStall        EventKind = "stall"
 )
 
 type SourcePosition struct {
@@ -108,7 +109,7 @@ func (e Event) Validate() error {
 
 func validEventKind(v EventKind) bool {
 	switch v {
-	case EventStarted, EventProgress, EventAttention, EventArtifact, EventHealth, EventTerminal, EventPromoted, EventSuperseded, EventAcknowledged:
+	case EventStarted, EventProgress, EventAttention, EventArtifact, EventHealth, EventTerminal, EventPromoted, EventSuperseded, EventAcknowledged, EventStall:
 		return true
 	}
 	return false

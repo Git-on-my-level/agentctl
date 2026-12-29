@@ -27,11 +27,15 @@ func captureProcessLaunch(pid int, started time.Time) ProcessLaunch {
 }
 
 func pidNamespaceInode() (uint64, error) {
-	return ProcPIDNamespace(func(path string) (uint64, error) {
+	statIno := func(path string) (uint64, error) {
 		var st unix.Stat_t
 		if err := unix.Stat(path, &st); err != nil {
 			return 0, err
 		}
 		return uint64(st.Ino), nil
-	})
+	}
+	if ino, err := ProcOwnPIDNamespace(os.Getpid(), os.ReadFile, statIno); err == nil {
+		return ino, nil
+	}
+	return ProcPIDNamespace(statIno)
 }

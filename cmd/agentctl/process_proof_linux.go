@@ -32,6 +32,9 @@ func queuedPIDNamespaceInode() (uint64, error) {
 }
 
 func selfPIDNamespaceInode() (uint64, error) {
+	if ino, err := linuxOwnProcNamespace(os.Getpid(), os.ReadFile, procNSInode); err == nil {
+		return ino, nil
+	}
 	return adapter.ProcPIDNamespace(procNSInode)
 }
 
@@ -41,4 +44,8 @@ func procNSInode(path string) (uint64, error) {
 		return 0, err
 	}
 	return uint64(st.Ino), nil
+}
+
+func inspectLegacyAbsentPlatform(id processIdentity) processProof {
+	return linuxLegacyAbsentProof(id, os.ReadFile, selfPIDNamespaceInode)
 }

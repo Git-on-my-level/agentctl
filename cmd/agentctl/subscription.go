@@ -209,11 +209,6 @@ func (a *app) subscribeCreate(ctx context.Context, renderer output.Renderer, c c
 		// A label scope spans many executions, so one terminal never ends it.
 		autoExpire = false
 	}
-	for _, kind := range kinds {
-		if kind == "stall" {
-			return output.NewError(output.CodeCapabilityUnavailable, "stall detection is specified but not implemented in this build", false).WithDetail("diagnostic_code", "stall_unavailable").WithDetail("kind", kind)
-		}
-	}
 	if executionID != "" {
 		if _, err := ids.ParseExecutionID(executionID); err != nil {
 			return output.Wrap(output.CodeUsage, "invalid execution ID", false, err)

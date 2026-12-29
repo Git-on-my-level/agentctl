@@ -143,6 +143,10 @@ func linuxAbsenceProven(recordedNS uint64, read func(string) ([]byte, error), ns
 	if !linuxNamespaceMatches(recordedNS, nsInode) {
 		return false
 	}
+	return linuxProcfsVisible(read)
+}
+
+func linuxProcfsVisible(read func(string) ([]byte, error)) bool {
 	if _, err := read("/proc/1/stat"); err == nil {
 		return true
 	}
@@ -164,4 +168,39 @@ func linuxNamespaceMatches(recordedNS uint64, nsInode func() (uint64, error)) bo
 	}
 	current, err := nsInode()
 	return err == nil && current != 0 && current == recordedNS
+}
+
+// linuxLegacyAbsentProof checks whether a pre-fix legacy Linux launch record
+// (missing PIDNamespaceIno and StartTicks) is absent from a validated, visible
+// current procfs. It is only invoked by explicit operator repair
+// (cancel --orphan-if-gone), never by unattended reconcile or await, and never
+// uses wall-clock btime comparisons to claim PID reuse.
+func linuxLegacyAbsentProof(id processIdentity, read func(string) ([]byte, error), nsInode func() (uint64, error)) processProof {
+	proof := processProof{PID: id.PID}
+	if id.PID <= 0 || id.PIDNamespaceIno != 0 || id.ProcfsPIDNamespaceIno != 0 || id.StartTicks != 0 || id.StartedAt.IsZero() {
+		proof.Proof = "unproven"
+		return proof
+	}
+	if nsInode == nil {
+		proof.Proof = "unproven"
+		return proof
+	}
+	current, err := nsInode()
+	if err != nil || current == 0 {
+		proof.Proof = "unproven"
+		return proof
+	}
+	_, err = read("/proc/" + strconv.Itoa(id.PID) + "/stat")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && linuxProcfsVisible(read) {
+			proof.Proof = "legacy_pid_absent"
+			proof.Gone = true
+			return proof
+		}
+		proof.Proof = "unproven"
+		return proof
+	}
+	proof.Present = true
+	proof.Proof = "unproven"
+	return proof
 }

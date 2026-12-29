@@ -67,7 +67,6 @@ func TestSubscribeLabelPrefixDeliversFutureLabeledExecutions(t *testing.T) {
 	}{
 		{args: []string{"--label-prefix", "lane.", "--execution", "exec-purple-monkey-dragon-river-candle-meadow"}, code: output.CodeUsage},
 		{args: []string{"--label-prefix", "Lane/"}, code: output.CodeUsage},
-		{args: []string{"--label-prefix", "lane.", "--kind", "terminal,stall"}, code: output.CodeCapabilityUnavailable},
 	} {
 		stdout.Reset()
 		args := append([]string{"--journal", journalPath, "subscribe", "create", "--destination", "file", "--target", destination}, test.args...)
