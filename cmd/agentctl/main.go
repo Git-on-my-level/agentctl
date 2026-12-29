@@ -1514,13 +1514,18 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 				openDeadline = probeDeadline
 			}
 			openCtx, cancelOpen := a.waitOpenContext(ctx, openDeadline)
-			if freshJournal, openProblem := a.openReadContext(openCtx, c); openProblem == nil {
-				if latest, getErr := freshJournal.GetExecution(openCtx, physical); getErr == nil {
-					execution = latest
-				}
-				_ = freshJournal.Close()
+			freshJournal, openProblem := a.openReadContext(openCtx, c)
+			if openProblem != nil {
+				cancelOpen()
+				return a.fail(renderer, openProblem)
 			}
+			latest, getErr := freshJournal.GetExecution(openCtx, physical)
+			_ = freshJournal.Close()
 			cancelOpen()
+			if getErr != nil {
+				return a.fail(renderer, mapStoreError("read execution", getErr))
+			}
+			execution = latest
 			if execution.State.Terminal() {
 				consecutiveMulticaReprobeErrors = 0
 				lastMulticaReprobe = a.now()
