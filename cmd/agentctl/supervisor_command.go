@@ -363,13 +363,17 @@ func (b pathSupervisorExecutions) Reprobe(ctx context.Context, execution supervi
 		}
 		return result, err
 	}
-	b.checkAndEmitStall(ctx, execution.ID)
 	err = b.withBridge(ctx, func(bridge agentruntime.SupervisorExecutions) error {
 		result, err = bridge.Reprobe(ctx, execution)
 		return err
 	})
 	if ctx.Err() != nil {
 		return supervisor.ProbeResult{}, ctx.Err()
+	}
+	// A failed probe has no new state to apply. Successful probes must
+	// publish their authority evidence before testing the quiet clock.
+	if err != nil {
+		b.checkAndEmitStall(ctx, execution.ID)
 	}
 	return result, err
 }
@@ -500,9 +504,13 @@ func (b pathSupervisorExecutions) checkAndEmitStall(ctx context.Context, id stri
 }
 
 func (b pathSupervisorExecutions) ApplyProbe(ctx context.Context, id string, result supervisor.ProbeResult) error {
-	return b.withBridge(ctx, func(bridge agentruntime.SupervisorExecutions) error {
+	err := b.withBridge(ctx, func(bridge agentruntime.SupervisorExecutions) error {
 		return bridge.ApplyProbe(ctx, id, result)
 	})
+	if err == nil && !result.AlreadyApplied {
+		b.checkAndEmitStall(ctx, id)
+	}
+	return err
 }
 
 type journalSupervisorOutbox struct{ path string }

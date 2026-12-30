@@ -615,3 +615,78 @@ func TestAwaitMulticaReloadsCompletionAfterHungRefreshAtStallThreshold(t *testin
 		t.Fatalf("must not report execution_stalled for concurrently completed execution: %s", stdout.String())
 	}
 }
+
+func TestAwaitUsesNewerRowAfterDeadProcessProof(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(testutil.TempDir(t), "state", "journal.db")
+	now := time.Date(2026, 12, 29, 20, 0, 0, 0, time.UTC)
+	start := now.Add(-10 * time.Minute)
+	id := seedRunningExecution(t, path, "codex", nil, start, &model.LaunchIdentity{PID: 5555, StartedAt: start}, false)
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	a.now = func() time.Time { return now }
+	a.processProof = func(identity processIdentity) processProof {
+		// The runner commits between await's initial read and its locked recheck.
+		j, err := store.Open(path, store.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer j.Close()
+		current, err := j.GetExecution(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.State = model.StateCompleted
+		current.Liveness = model.LivenessExited
+		current.TerminalAt = &now
+		current.UpdatedAt = now
+		current.RecordProgress(now)
+		if _, err := j.UpdateExecution(ctx, current, current.Revision); err != nil {
+			t.Fatal(err)
+		}
+		return processProof{PID: identity.PID, Gone: true, Proof: "pid_absent"}
+	}
+	code := a.run(ctx, []string{"--journal", path, "await", id.String(), "--stall-timeout", "5m"})
+	if code != 0 || strings.Contains(stdout.String(), "execution_stalled") {
+		t.Fatalf("expected completed execution, got exit %d: %s", code, stdout.String())
+	}
+}
+
+func TestAwaitMulticaCompletionDoesNotEmitStall(t *testing.T) {
+	ctx := context.Background()
+	root := testutil.TempDir(t)
+	path := filepath.Join(root, "state", "journal.db")
+	executable := filepath.Join(root, "fake-multica")
+	if err := os.WriteFile(executable, []byte(`#!/bin/sh
+printf '%s\n' '{"id":"issue-fixture","workspace_id":"workspace-test","status":"done"}'
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	execution := createMulticaCancelExecution(t, path, false)
+	j, err := store.Open(path, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution.SourceBindings[0] = testSourceBinding(t, "runtime_executable", ids.TypeSource, executable)
+	execution.State = model.StateRunning
+	execution.Liveness = model.LivenessAlive
+	execution.RecordProgress(execution.Observation.ObservedAt)
+	if _, err := j.UpdateExecution(ctx, execution, execution.Revision); err != nil {
+		t.Fatal(err)
+	}
+	_ = j.Close()
+
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	if code := a.run(ctx, []string{"--journal", path, "await", execution.ID.String(), "--stall-timeout", "5m"}); code != 0 {
+		t.Fatalf("expected completed execution, got exit %d: %s", code, stdout.String())
+	}
+	j, err = store.Open(path, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if _, found, err := j.LatestEventOfKind(ctx, execution.ID, model.EventStall); err != nil || found {
+		t.Fatalf("completion must suppress stall event: found=%v err=%v", found, err)
+	}
+}

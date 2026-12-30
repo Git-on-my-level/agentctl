@@ -1453,20 +1453,23 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 			}
 		}
 		if !execution.State.Terminal() && observationAge(execution, a.now()) >= awaitDeadCheckGracePeriod {
-			if dead, proof, orphaned := a.checkAwaitLocalDead(ctx, c, execution, physical, host); dead {
+			dead, proof, latest := a.checkAwaitLocalDead(ctx, c, execution, physical, host)
+			if dead {
+				orphaned := latest
 				problem := outcomeError(output.CodeExecutionUnknown, fmt.Sprintf("execution process is dead (%s); marked orphaned", proof.Proof), orphaned).
 					WithDetail("diagnostic_code", "execution_process_dead").
 					WithDetail("process_proof", proof).
 					WithDetail("observation_age_seconds", int(observationAge(orphaned, a.now()).Seconds()))
 				return a.deliverAwaitError(ctx, renderer, c, orphaned, physical, problem)
 			}
+			// A concurrent completion or progress update can defeat orphaning.
+			// Re-enter the state switch before diagnosing the old snapshot.
+			if latest.Revision != execution.Revision {
+				continue
+			}
 		}
 		if !deadline.IsZero() && !a.now().Before(deadline) {
-			problem, target, orphaned := a.awaitTimeoutError(ctx, c, execution, physical, host, stallTimeout, stallTimeoutSet)
-			if orphaned {
-				return a.deliverAwaitError(ctx, renderer, c, target, physical, problem)
-			}
-			return a.fail(renderer, problem)
+			return a.fail(renderer, a.awaitTimeoutError(ctx, c, execution, stallTimeout, stallTimeoutSet))
 		}
 		if execution.Authority == model.AuthorityMultica && !execution.State.Terminal() && (lastMulticaReprobe.IsZero() || a.now().Sub(lastMulticaReprobe) >= awaitMulticaReprobeInterval) {
 			probeCtx := ctx
@@ -1532,11 +1535,7 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 				continue
 			}
 			if !deadline.IsZero() && !a.now().Before(deadline) {
-				problem, target, orphaned := a.awaitTimeoutError(ctx, c, execution, physical, host, stallTimeout, stallTimeoutSet)
-				if orphaned {
-					return a.deliverAwaitError(ctx, renderer, c, target, physical, problem)
-				}
-				return a.fail(renderer, problem)
+				return a.fail(renderer, a.awaitTimeoutError(ctx, c, execution, stallTimeout, stallTimeoutSet))
 			}
 			if errors.Is(probeContextError, context.DeadlineExceeded) {
 				lastMulticaReprobe = a.now()
