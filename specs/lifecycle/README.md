@@ -103,7 +103,7 @@ a limited legacy absence check that unattended await lacks.
 
 TLC 2.19 (tla2tools v1.7.4, Java 21) was run on 2026-12-30 after the fixes.
 
-- `Fault = "none"`: no error. 5,133 states generated, 1,239 distinct states, search depth 14. All nine invariants and six temporal properties hold.
+- `Fault = "none"`: no error. 4,648 states generated, 946 distinct states, search depth 15. Await and supervisor reports are tracked separately, and only native runs commit a local result. All nine invariants and six temporal properties hold.
 - Negative control `Fault = "stale-read"`: `SafeStall` is violated (the historical stale-snapshot stall).
 - Negative control `Fault = "early-event"`: `SafeStall` is violated (the historical stall event before a completion probe is applied).
 
@@ -131,3 +131,5 @@ intended to violate `SafeStall`.
 Focused lifecycle tests and the race run passed. `make ci` passed formatting
 and vet, then failed in tests requiring TCP listeners or Unix socket options
 denied by the sandbox.
+
+The default configuration reaches the grace tick no later than lease expiry, so it does not separate explicit `cancel --orphan-if-gone` from unattended orphaning. The model still lets `CancelIfGone` run without the grace tick, and still requires dead-process proof and an expired lease.

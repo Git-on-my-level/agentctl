@@ -686,6 +686,9 @@ printf '%s\n' '{"id":"issue-fixture","workspace_id":"workspace-test","status":"d
 		t.Fatal(err)
 	}
 	defer j.Close()
+	if stored, err := j.GetExecution(ctx, execution.ID); err != nil || stored.State != model.StateCompleted {
+		t.Fatalf("expected stored state completed, got %v err=%v", stored.State, err)
+	}
 	if _, found, err := j.LatestEventOfKind(ctx, execution.ID, model.EventStall); err != nil || found {
 		t.Fatalf("completion must suppress stall event: found=%v err=%v", found, err)
 	}

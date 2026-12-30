@@ -161,7 +161,16 @@ func (a *app) emitAwaitStall(ctx context.Context, c common, execution model.Exec
 	_, _ = emitStallEvent(ctx, journal, latest, stallAfter, freshAge, now)
 }
 
-func (a *app) awaitTimeoutError(ctx context.Context, c common, execution model.Execution, stallTimeout time.Duration, stallTimeoutSet bool) *output.Error {
+func (a *app) awaitTimeoutError(ctx context.Context, c common, execution model.Execution, physical ids.ExecutionID, host ids.HostID, stallTimeout time.Duration, stallTimeoutSet bool) (*output.Error, model.Execution, bool) {
+	// A process that died since the loop's dead-process check still wins over a timeout or stall report.
+	if dead, proof, orphaned := a.checkAwaitLocalDead(ctx, c, execution, physical, host); dead {
+		age := int(observationAge(orphaned, a.now()).Seconds())
+		err := outcomeError(output.CodeExecutionUnknown, fmt.Sprintf("await deadline elapsed: execution process is dead (%s); marked orphaned", proof.Proof), orphaned).
+			WithDetail("diagnostic_code", "execution_process_dead").
+			WithDetail("process_proof", proof).
+			WithDetail("observation_age_seconds", age)
+		return err, orphaned, true
+	}
 	age := executionQuietAge(execution, a.now())
 	threshold := defaultStallThreshold
 	if stallTimeoutSet && stallTimeout > 0 {
@@ -174,11 +183,11 @@ func (a *app) awaitTimeoutError(ctx context.Context, c common, execution model.E
 			WithDetail("stalled", true).
 			WithDetail("observation_age_seconds", int(age.Seconds())).
 			WithDetail("stall_threshold_seconds", int(threshold.Seconds()))
-		return err
+		return err, execution, false
 	}
 	err := outcomeError(output.CodeTimeout, fmt.Sprintf("await deadline elapsed: execution still running (last progress %s ago)", age.Round(time.Second)), execution).
 		WithDetail("diagnostic_code", "await_timeout_running").
 		WithDetail("stalled", false).
 		WithDetail("observation_age_seconds", int(age.Seconds()))
-	return err
+	return err, execution, false
 }

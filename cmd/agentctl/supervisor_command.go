@@ -367,13 +367,13 @@ func (b pathSupervisorExecutions) Reprobe(ctx context.Context, execution supervi
 		result, err = bridge.Reprobe(ctx, execution)
 		return err
 	})
+	// A failed or timed-out probe has no new state to apply, so the last known
+	// row is still checked for a stall. The probe deadline must not skip that check.
+	if err != nil || ctx.Err() != nil {
+		b.checkAndEmitStall(context.WithoutCancel(ctx), execution.ID)
+	}
 	if ctx.Err() != nil {
 		return supervisor.ProbeResult{}, ctx.Err()
-	}
-	// A failed probe has no new state to apply. Successful probes must
-	// publish their authority evidence before testing the quiet clock.
-	if err != nil {
-		b.checkAndEmitStall(ctx, execution.ID)
 	}
 	return result, err
 }
@@ -508,7 +508,8 @@ func (b pathSupervisorExecutions) ApplyProbe(ctx context.Context, id string, res
 		return bridge.ApplyProbe(ctx, id, result)
 	})
 	if err == nil && !result.AlreadyApplied {
-		b.checkAndEmitStall(ctx, id)
+		// Stall bookkeeping after an applied probe must not fail because the probe deadline passed.
+		b.checkAndEmitStall(context.WithoutCancel(ctx), id)
 	}
 	return err
 }

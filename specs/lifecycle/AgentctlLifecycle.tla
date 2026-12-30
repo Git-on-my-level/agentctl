@@ -93,6 +93,7 @@ Finish(s, withResult) ==
 
 \* A runner may still commit a result after the process has exited.
 Commit ==
+    /\ Native
     /\ ~run.remoteDone
     /\ \E s \in {"completed", "cancelled", "failed"} :
         Finish(s, Native /\ s # "cancelled")
@@ -153,7 +154,7 @@ Report(isAwait) ==
     /\ IF isAwait THEN AwaitDue /\ ~history.awaited
                    ELSE SupervisorDue /\ ~history.emitted
     /\ history' = [history EXCEPT
-                    !.awaited = @ \/ isAwait, !.emitted = TRUE,
+                    !.awaited = @ \/ isAwait, !.emitted = @ \/ ~isAwait,
                     !.badReport = @ \/ (history.age < (IF isAwait THEN AwaitLimit
                                                                  ELSE SupervisorLimit))
                                     \/ (run.remoteDone /\ run.responsive)

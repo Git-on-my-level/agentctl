@@ -1465,11 +1465,21 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 			// A concurrent completion or progress update can defeat orphaning.
 			// Re-enter the state switch before diagnosing the old snapshot.
 			if latest.Revision != execution.Revision {
-				continue
+				// Diagnose the newer row. Keep looping only while the await deadline
+				// has not passed, or when the newer row is terminal and the state
+				// switch must deliver it; concurrent updates cannot extend --timeout.
+				if latest.State.Terminal() || deadline.IsZero() || a.now().Before(deadline) {
+					continue
+				}
+				execution = latest
 			}
 		}
 		if !deadline.IsZero() && !a.now().Before(deadline) {
-			return a.fail(renderer, a.awaitTimeoutError(ctx, c, execution, stallTimeout, stallTimeoutSet))
+			problem, target, orphaned := a.awaitTimeoutError(ctx, c, execution, physical, host, stallTimeout, stallTimeoutSet)
+			if orphaned {
+				return a.deliverAwaitError(ctx, renderer, c, target, physical, problem)
+			}
+			return a.fail(renderer, problem)
 		}
 		if execution.Authority == model.AuthorityMultica && !execution.State.Terminal() && (lastMulticaReprobe.IsZero() || a.now().Sub(lastMulticaReprobe) >= awaitMulticaReprobeInterval) {
 			probeCtx := ctx
@@ -1535,7 +1545,11 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 				continue
 			}
 			if !deadline.IsZero() && !a.now().Before(deadline) {
-				return a.fail(renderer, a.awaitTimeoutError(ctx, c, execution, stallTimeout, stallTimeoutSet))
+				problem, target, orphaned := a.awaitTimeoutError(ctx, c, execution, physical, host, stallTimeout, stallTimeoutSet)
+				if orphaned {
+					return a.deliverAwaitError(ctx, renderer, c, target, physical, problem)
+				}
+				return a.fail(renderer, problem)
 			}
 			if errors.Is(probeContextError, context.DeadlineExceeded) {
 				lastMulticaReprobe = a.now()
