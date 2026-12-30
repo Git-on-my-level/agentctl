@@ -17,6 +17,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
 	"github.com/Git-on-my-level/agentctl/internal/store"
+	"github.com/Git-on-my-level/agentctl/internal/supervisor"
 	"github.com/Git-on-my-level/agentctl/internal/testutil"
 )
 
@@ -617,38 +618,135 @@ func TestAwaitMulticaReloadsCompletionAfterHungRefreshAtStallThreshold(t *testin
 }
 
 func TestAwaitUsesNewerRowAfterDeadProcessProof(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(testutil.TempDir(t), "state", "journal.db")
-	now := time.Date(2026, 12, 29, 20, 0, 0, 0, time.UTC)
-	start := now.Add(-10 * time.Minute)
-	id := seedRunningExecution(t, path, "codex", nil, start, &model.LaunchIdentity{PID: 5555, StartedAt: start}, false)
-	var stdout, stderr bytes.Buffer
-	a := testApp(&stdout, &stderr)
-	a.now = func() time.Time { return now }
-	a.processProof = func(identity processIdentity) processProof {
-		// The runner commits between await's initial read and its locked recheck.
-		j, err := store.Open(path, store.Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer j.Close()
-		current, err := j.GetExecution(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		current.State = model.StateCompleted
-		current.Liveness = model.LivenessExited
-		current.TerminalAt = &now
-		current.UpdatedAt = now
-		current.RecordProgress(now)
-		if _, err := j.UpdateExecution(ctx, current, current.Revision); err != nil {
-			t.Fatal(err)
-		}
-		return processProof{PID: identity.PID, Gone: true, Proof: "pid_absent"}
+	for _, tc := range []struct {
+		name         string
+		timeout      bool
+		progressOnly bool
+		stallRecheck bool
+	}{
+		{name: "poll"},
+		{name: "stall_recheck", stallRecheck: true},
+		{name: "deadline_completion", timeout: true},
+		{name: "deadline_progress", timeout: true, progressOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			path := filepath.Join(testutil.TempDir(t), "state", "journal.db")
+			now := time.Date(2026, 12, 29, 20, 0, 0, 0, time.UTC)
+			start := now.Add(-10 * time.Minute)
+			id := seedRunningExecution(t, path, "codex", nil, start, &model.LaunchIdentity{PID: 5555, StartedAt: start}, false)
+			var stdout, stderr bytes.Buffer
+			a := testApp(&stdout, &stderr)
+			a.now = func() time.Time { return now }
+			proofs := 0
+			a.processProof = func(identity processIdentity) processProof {
+				proofs++
+				if tc.progressOnly && proofs == 3 {
+					// The locked proof sees the runner alive after its progress update.
+					return processProof{PID: identity.PID}
+				}
+				if tc.timeout && proofs == 1 {
+					// Cross the deadline after the ordinary poll, before the timeout recheck.
+					now = now.Add(2 * time.Second)
+					return processProof{PID: identity.PID}
+				}
+				// The runner commits between await's initial read and its locked recheck.
+				j, err := store.Open(path, store.Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer j.Close()
+				current, err := j.GetExecution(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !tc.progressOnly {
+					current.State = model.StateCompleted
+					current.Liveness = model.LivenessExited
+					current.TerminalAt = &now
+				}
+				current.UpdatedAt = now
+				current.RecordProgress(now)
+				if _, err := j.UpdateExecution(ctx, current, current.Revision); err != nil {
+					t.Fatal(err)
+				}
+				if tc.stallRecheck {
+					// Only the stall check will reload the completed row.
+					return processProof{PID: identity.PID}
+				}
+				return processProof{PID: identity.PID, Gone: true, Proof: "pid_absent"}
+			}
+			args := []string{"--journal", path, "await", id.String(), "--stall-timeout", "5m"}
+			if tc.timeout {
+				args = append(args, "--timeout", "1s")
+			}
+			code := a.run(ctx, args)
+			if tc.progressOnly {
+				if code != 9 || !strings.Contains(stdout.String(), "await_timeout_running") {
+					t.Fatalf("expected running timeout after progress, got exit %d: %s", code, stdout.String())
+				}
+			} else if code != 0 || strings.Contains(stdout.String(), "execution_stalled") {
+				t.Fatalf("expected completed execution, got exit %d: %s", code, stdout.String())
+			}
+		})
 	}
-	code := a.run(ctx, []string{"--journal", path, "await", id.String(), "--stall-timeout", "5m"})
-	if code != 0 || strings.Contains(stdout.String(), "execution_stalled") {
-		t.Fatalf("expected completed execution, got exit %d: %s", code, stdout.String())
+}
+
+func TestSupervisorStallAfterProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		apply             bool
+		cancel            bool
+		cancelDuringCheck bool
+	}{
+		{name: "expired_native_probe"},
+		{name: "cancelled_probe", cancel: true},
+		{name: "failed_apply", apply: true},
+		{name: "cancelled_apply", apply: true, cancel: true},
+		{name: "cancel_during_stall_check", apply: true, cancelDuringCheck: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			path := filepath.Join(testutil.TempDir(t), "state", "journal.db")
+			now := time.Date(2026, 12, 29, 20, 0, 0, 0, time.UTC)
+			id := seedRunningExecution(t, path, "codex", nil, now.Add(-time.Hour), nil, false)
+			a := testApp(&bytes.Buffer{}, &bytes.Buffer{})
+			a.now = func() time.Time {
+				if tc.cancelDuringCheck {
+					cancel()
+				}
+				return now
+			}
+			bridge := pathSupervisorExecutions{path: path, app: a, probeTimeout: time.Nanosecond}
+			if tc.cancel {
+				cancel()
+			}
+			var err error
+			if tc.cancelDuringCheck {
+				err = bridge.ApplyProbe(ctx, id.String(), supervisor.ProbeResult{State: "running", ObservedAt: now})
+				if err != nil || ctx.Err() == nil {
+					t.Fatalf("expected successful apply followed by cancellation, got %v, context=%v", err, ctx.Err())
+				}
+			} else if tc.apply {
+				err = bridge.ApplyProbe(ctx, id.String(), supervisor.ProbeResult{State: "invalid"})
+			} else {
+				_, err = bridge.Reprobe(ctx, supervisor.Execution{ID: id.String()})
+			}
+			if !tc.cancelDuringCheck && err == nil {
+				t.Fatal("expected probe failure")
+			}
+			j, err := store.Open(path, store.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			_, found, err := j.LatestEventOfKind(context.Background(), id, model.EventStall)
+			want := !tc.cancel && !tc.cancelDuringCheck
+			if err != nil || found != want {
+				t.Fatalf("stall event found=%v, want %v, err=%v", found, want, err)
+			}
+		})
 	}
 }
 

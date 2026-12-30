@@ -115,7 +115,7 @@ func (a *app) checkAwaitLocalDead(ctx context.Context, c common, execution model
 	// Re-open writable journal, re-read execution, and recheck all orphan
 	// eligibility predicates under the write lock so a concurrent terminal
 	// write, recovery pause, or lease renewal always wins over orphan detection.
-	journal, problem := a.openWrite(c)
+	journal, problem := a.openWriteContext(ctx, c)
 	if problem != nil {
 		return false, processProof{}, execution
 	}
@@ -143,51 +143,59 @@ func (a *app) checkAwaitLocalDead(ctx context.Context, c common, execution model
 	return true, freshProof, orphaned
 }
 
-func (a *app) emitAwaitStall(ctx context.Context, c common, execution model.Execution, stallAfter, _ time.Duration) {
-	journal, problem := a.openWrite(c)
+// Use the same locked snapshot for stall emission and the await diagnostic.
+func (a *app) recheckAwaitStall(ctx context.Context, c common, execution model.Execution, threshold, age time.Duration) (model.Execution, time.Duration) {
+	journal, problem := a.openWriteContext(ctx, c)
 	if problem != nil {
-		return
+		return execution, age
 	}
 	defer journal.Close()
 	latest, err := journal.GetExecution(ctx, execution.ID)
 	if err != nil {
-		return
+		return execution, age
 	}
 	now := a.now().UTC()
-	freshAge := executionQuietAge(latest, now)
-	if latest.State.Terminal() || latest.NativeRecoveryParked() || freshAge < stallAfter {
-		return
+	age = executionQuietAge(latest, now)
+	if age >= threshold && !latest.State.Terminal() && !latest.NativeRecoveryParked() {
+		_, _ = emitStallEvent(ctx, journal, latest, threshold, age, now)
 	}
-	_, _ = emitStallEvent(ctx, journal, latest, stallAfter, freshAge, now)
+	return latest, age
 }
 
-func (a *app) awaitTimeoutError(ctx context.Context, c common, execution model.Execution, physical ids.ExecutionID, host ids.HostID, stallTimeout time.Duration, stallTimeoutSet bool) (*output.Error, model.Execution, bool) {
+func (a *app) awaitTimeoutError(ctx context.Context, c common, execution model.Execution, physical ids.ExecutionID, host ids.HostID, stallTimeout time.Duration, stallTimeoutSet bool) (*output.Error, model.Execution) {
 	// A process that died since the loop's dead-process check still wins over a timeout or stall report.
-	if dead, proof, orphaned := a.checkAwaitLocalDead(ctx, c, execution, physical, host); dead {
-		age := int(observationAge(orphaned, a.now()).Seconds())
-		err := outcomeError(output.CodeExecutionUnknown, fmt.Sprintf("await deadline elapsed: execution process is dead (%s); marked orphaned", proof.Proof), orphaned).
+	dead, proof, latest := a.checkAwaitLocalDead(ctx, c, execution, physical, host)
+	if dead {
+		age := int(observationAge(latest, a.now()).Seconds())
+		err := outcomeError(output.CodeExecutionUnknown, fmt.Sprintf("await deadline elapsed: execution process is dead (%s); marked orphaned", proof.Proof), latest).
 			WithDetail("diagnostic_code", "execution_process_dead").
 			WithDetail("process_proof", proof).
 			WithDetail("observation_age_seconds", age)
-		return err, orphaned, true
+		return err, latest
 	}
+	execution = latest
 	age := executionQuietAge(execution, a.now())
 	threshold := defaultStallThreshold
 	if stallTimeoutSet && stallTimeout > 0 {
 		threshold = stallTimeout
 	}
+	if !execution.State.Terminal() && age >= threshold {
+		execution, age = a.recheckAwaitStall(ctx, c, execution, threshold, age)
+	}
+	if execution.State.Terminal() {
+		return nil, execution
+	}
 	if age >= threshold {
-		a.emitAwaitStall(ctx, c, execution, threshold, age)
 		err := outcomeError(output.CodeTimeout, fmt.Sprintf("await deadline elapsed: execution stalled (no progress for %s)", age.Round(time.Second)), execution).
 			WithDetail("diagnostic_code", "execution_stalled").
 			WithDetail("stalled", true).
 			WithDetail("observation_age_seconds", int(age.Seconds())).
 			WithDetail("stall_threshold_seconds", int(threshold.Seconds()))
-		return err, execution, false
+		return err, execution
 	}
 	err := outcomeError(output.CodeTimeout, fmt.Sprintf("await deadline elapsed: execution still running (last progress %s ago)", age.Round(time.Second)), execution).
 		WithDetail("diagnostic_code", "await_timeout_running").
 		WithDetail("stalled", false).
 		WithDetail("observation_age_seconds", int(age.Seconds()))
-	return err, execution, false
+	return err, execution
 }

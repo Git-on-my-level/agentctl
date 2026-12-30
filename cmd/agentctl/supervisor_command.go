@@ -352,28 +352,26 @@ func (b pathSupervisorExecutions) ListNonTerminal(ctx context.Context) (result [
 }
 
 func (b pathSupervisorExecutions) Reprobe(ctx context.Context, execution supervisor.Execution) (result supervisor.ProbeResult, err error) {
+	probeCtx := ctx
 	if b.probeTimeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, b.probeTimeout)
+		probeCtx, cancel = context.WithTimeout(ctx, b.probeTimeout)
 		defer cancel()
 	}
-	if result, handled, err := b.probeNativeOwner(ctx, execution.ID); handled || err != nil {
-		if err == nil {
-			b.checkAndEmitStall(ctx, execution.ID)
-		}
-		return result, err
+	result, handled, err := b.probeNativeOwner(probeCtx, execution.ID)
+	if !handled && err == nil {
+		err = b.withBridge(probeCtx, func(bridge agentruntime.SupervisorExecutions) error {
+			result, err = bridge.Reprobe(probeCtx, execution)
+			return err
+		})
 	}
-	err = b.withBridge(ctx, func(bridge agentruntime.SupervisorExecutions) error {
-		result, err = bridge.Reprobe(ctx, execution)
-		return err
-	})
-	// A failed or timed-out probe has no new state to apply, so the last known
-	// row is still checked for a stall. The probe deadline must not skip that check.
-	if err != nil || ctx.Err() != nil {
-		b.checkAndEmitStall(context.WithoutCancel(ctx), execution.ID)
+	// Native owner checks and failed probes have no pending ApplyProbe.
+	// Only the probe's own deadline may expire before stall bookkeeping.
+	if handled || err != nil || probeCtx.Err() != nil {
+		b.CheckStall(ctx, execution.ID)
 	}
-	if ctx.Err() != nil {
-		return supervisor.ProbeResult{}, ctx.Err()
+	if probeCtx.Err() != nil {
+		return supervisor.ProbeResult{}, probeCtx.Err()
 	}
 	return result, err
 }
@@ -467,7 +465,10 @@ func (b pathSupervisorExecutions) probeNativeOwner(ctx context.Context, id strin
 	return result, true, err
 }
 
-func (b pathSupervisorExecutions) checkAndEmitStall(ctx context.Context, id string) {
+func (b pathSupervisorExecutions) CheckStall(ctx context.Context, id string) {
+	if ctx.Err() != nil {
+		return
+	}
 	threshold := b.stallAfter
 	if threshold <= 0 {
 		threshold = defaultStallThreshold
@@ -507,9 +508,8 @@ func (b pathSupervisorExecutions) ApplyProbe(ctx context.Context, id string, res
 	err := b.withBridge(ctx, func(bridge agentruntime.SupervisorExecutions) error {
 		return bridge.ApplyProbe(ctx, id, result)
 	})
-	if err == nil && !result.AlreadyApplied {
-		// Stall bookkeeping after an applied probe must not fail because the probe deadline passed.
-		b.checkAndEmitStall(context.WithoutCancel(ctx), id)
+	if err != nil || !result.AlreadyApplied {
+		b.CheckStall(ctx, id)
 	}
 	return err
 }

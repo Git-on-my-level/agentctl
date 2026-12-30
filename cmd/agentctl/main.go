@@ -1406,53 +1406,24 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 			}
 			return 0
 		}
+		if execution.State.Terminal() {
+			return a.deliverAwaitTerminal(ctx, renderer, c, execution, physical, contentOnly)
+		}
 		if execution.Observation.Integrity == model.IntegrityConflicted {
 			return a.fail(renderer, outcomeError(output.CodeUnknownState, "execution evidence is conflicted", execution))
 		}
 		if len(execution.RecoveryChain) > 1 && execution.State == model.StateStarting && execution.Liveness == model.LivenessUnreachable {
 			return a.fail(renderer, outcomeError(output.CodeExecutionUnknown, "OpenCode recovery owner exited before recording the native launch", execution))
 		}
-		if execution.Authority == model.AuthorityMultica && execution.State.Terminal() {
-			// Await is a mutating observation path. Queue lifecycle evidence
-			// before collection; the helper never acknowledges the result.
-			a.anxRegisterTerminal(c, execution.ID)
+		if execution.State == model.StateAttention && stopAttention {
+			// The stop is only useful if the caller can escape it: point at
+			// the authority evidence, the read-only re-check, and the
+			// explicit wait that continues through attention.
+			return a.fail(renderer, outcomeError(output.CodeAttentionRequired, "execution requires attention", execution).
+				WithDetail("authority", string(execution.Authority)).
+				WithActions(attentionNextActions(renderer.Mode, execution)...))
 		}
-		switch execution.State {
-		case model.StateCompleted:
-			if contentOnly {
-				if problem := a.writeAwaitContent(ctx, renderer, c, execution, physical); problem != nil {
-					return a.fail(renderer, withRecoveryChain(problem, execution))
-				}
-				return 0
-			}
-			if problem := writeExecution(renderer, execution, "await"); problem != nil {
-				return a.fail(renderer, problem)
-			}
-			if problem := a.acknowledgeRecoveredExecution(ctx, c, execution, physical, store.AcknowledgementAwait); problem != nil {
-				_, _ = fmt.Fprintln(a.stderr, "agentctl: terminal state delivered but acknowledgement failed:", problem)
-			}
-			return 0
-		case model.StateFailed:
-			problem := outcomeError(output.CodeExecutionFailed, "execution failed", execution)
-			if execution.Adapter == "opencode" || execution.SourceState != nil && (*execution.SourceState == nativeApprovalWaitDiagnostic || *execution.SourceState == nativeCommandDeclinedDiagnostic) {
-				a.attachNativeFailure(ctx, c, physical, problem)
-			}
-			return a.deliverAwaitError(ctx, renderer, c, execution, physical, problem)
-		case model.StateCancelled:
-			return a.deliverAwaitError(ctx, renderer, c, execution, physical, outcomeError(output.CodeExecutionCancelled, "execution was cancelled", execution))
-		case model.StateOrphaned:
-			return a.deliverAwaitError(ctx, renderer, c, execution, physical, outcomeError(output.CodeExecutionUnknown, "execution is orphaned", execution))
-		case model.StateAttention:
-			if stopAttention {
-				// The stop is only useful if the caller can escape it: point at
-				// the authority evidence, the read-only re-check, and the
-				// explicit wait that continues through attention.
-				return a.fail(renderer, outcomeError(output.CodeAttentionRequired, "execution requires attention", execution).
-					WithDetail("authority", string(execution.Authority)).
-					WithActions(attentionNextActions(renderer.Mode, execution)...))
-			}
-		}
-		if !execution.State.Terminal() && observationAge(execution, a.now()) >= awaitDeadCheckGracePeriod {
+		if observationAge(execution, a.now()) >= awaitDeadCheckGracePeriod {
 			dead, proof, latest := a.checkAwaitLocalDead(ctx, c, execution, physical, host)
 			if dead {
 				orphaned := latest
@@ -1463,23 +1434,19 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 				return a.deliverAwaitError(ctx, renderer, c, orphaned, physical, problem)
 			}
 			// A concurrent completion or progress update can defeat orphaning.
-			// Re-enter the state switch before diagnosing the old snapshot.
+			// Deliver terminal rows directly, even after the deadline.
 			if latest.Revision != execution.Revision {
-				// Diagnose the newer row. Keep looping only while the await deadline
-				// has not passed, or when the newer row is terminal and the state
-				// switch must deliver it; concurrent updates cannot extend --timeout.
-				if latest.State.Terminal() || deadline.IsZero() || a.now().Before(deadline) {
+				if latest.State.Terminal() {
+					return a.deliverAwaitTerminal(ctx, renderer, c, latest, physical, contentOnly)
+				}
+				if deadline.IsZero() || a.now().Before(deadline) {
 					continue
 				}
 				execution = latest
 			}
 		}
 		if !deadline.IsZero() && !a.now().Before(deadline) {
-			problem, target, orphaned := a.awaitTimeoutError(ctx, c, execution, physical, host, stallTimeout, stallTimeoutSet)
-			if orphaned {
-				return a.deliverAwaitError(ctx, renderer, c, target, physical, problem)
-			}
-			return a.fail(renderer, problem)
+			return a.finishAwaitTimeout(ctx, renderer, c, execution, physical, host, stallTimeout, stallTimeoutSet, contentOnly)
 		}
 		if execution.Authority == model.AuthorityMultica && !execution.State.Terminal() && (lastMulticaReprobe.IsZero() || a.now().Sub(lastMulticaReprobe) >= awaitMulticaReprobeInterval) {
 			probeCtx := ctx
@@ -1540,16 +1507,10 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 			}
 			execution = latest
 			if execution.State.Terminal() {
-				consecutiveMulticaReprobeErrors = 0
-				lastMulticaReprobe = a.now()
-				continue
+				return a.deliverAwaitTerminal(ctx, renderer, c, execution, physical, contentOnly)
 			}
 			if !deadline.IsZero() && !a.now().Before(deadline) {
-				problem, target, orphaned := a.awaitTimeoutError(ctx, c, execution, physical, host, stallTimeout, stallTimeoutSet)
-				if orphaned {
-					return a.deliverAwaitError(ctx, renderer, c, target, physical, problem)
-				}
-				return a.fail(renderer, problem)
+				return a.finishAwaitTimeout(ctx, renderer, c, execution, physical, host, stallTimeout, stallTimeoutSet, contentOnly)
 			}
 			if errors.Is(probeContextError, context.DeadlineExceeded) {
 				lastMulticaReprobe = a.now()
@@ -1579,9 +1540,15 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 				continue
 			}
 		}
-		if stallTimeoutSet && !execution.State.Terminal() {
-			if age := executionQuietAge(execution, a.now()); age >= stallTimeout {
-				a.emitAwaitStall(ctx, c, execution, stallTimeout, age)
+		if stallTimeoutSet {
+			age := executionQuietAge(execution, a.now())
+			if age >= stallTimeout {
+				execution, age = a.recheckAwaitStall(ctx, c, execution, stallTimeout, age)
+				if execution.State.Terminal() {
+					return a.deliverAwaitTerminal(ctx, renderer, c, execution, physical, contentOnly)
+				}
+			}
+			if age >= stallTimeout {
 				return a.fail(renderer, outcomeError(output.CodeTimeout, fmt.Sprintf("execution stalled (no progress for %s)", age.Round(time.Second)), execution).
 					WithDetail("diagnostic_code", "execution_stalled").
 					WithDetail("stalled", true).
@@ -1597,6 +1564,55 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 		case <-timer.C:
 		}
 	}
+}
+
+func (a *app) finishAwaitTimeout(ctx context.Context, renderer output.Renderer, c common, execution model.Execution, physical ids.ExecutionID, host ids.HostID, stallTimeout time.Duration, stallTimeoutSet, contentOnly bool) int {
+	problem, target := a.awaitTimeoutError(ctx, c, execution, physical, host, stallTimeout, stallTimeoutSet)
+	if problem == nil {
+		return a.deliverAwaitTerminal(ctx, renderer, c, target, physical, contentOnly)
+	}
+	if target.State.Terminal() {
+		return a.deliverAwaitError(ctx, renderer, c, target, physical, problem)
+	}
+	return a.fail(renderer, problem)
+}
+
+func (a *app) deliverAwaitTerminal(ctx context.Context, renderer output.Renderer, c common, execution model.Execution, physical ids.ExecutionID, contentOnly bool) int {
+	if execution.Observation.Integrity == model.IntegrityConflicted {
+		return a.fail(renderer, outcomeError(output.CodeUnknownState, "execution evidence is conflicted", execution))
+	}
+	if execution.Authority == model.AuthorityMultica {
+		// Await is a mutating observation path. Queue lifecycle evidence
+		// before collection; the helper never acknowledges the result.
+		a.anxRegisterTerminal(c, execution.ID)
+	}
+	switch execution.State {
+	case model.StateCompleted:
+		if contentOnly {
+			if problem := a.writeAwaitContent(ctx, renderer, c, execution, physical); problem != nil {
+				return a.fail(renderer, withRecoveryChain(problem, execution))
+			}
+			return 0
+		}
+		if problem := writeExecution(renderer, execution, "await"); problem != nil {
+			return a.fail(renderer, problem)
+		}
+		if problem := a.acknowledgeRecoveredExecution(ctx, c, execution, physical, store.AcknowledgementAwait); problem != nil {
+			_, _ = fmt.Fprintln(a.stderr, "agentctl: terminal state delivered but acknowledgement failed:", problem)
+		}
+		return 0
+	case model.StateFailed:
+		problem := outcomeError(output.CodeExecutionFailed, "execution failed", execution)
+		if execution.Adapter == "opencode" || execution.SourceState != nil && (*execution.SourceState == nativeApprovalWaitDiagnostic || *execution.SourceState == nativeCommandDeclinedDiagnostic) {
+			a.attachNativeFailure(ctx, c, physical, problem)
+		}
+		return a.deliverAwaitError(ctx, renderer, c, execution, physical, problem)
+	case model.StateCancelled:
+		return a.deliverAwaitError(ctx, renderer, c, execution, physical, outcomeError(output.CodeExecutionCancelled, "execution was cancelled", execution))
+	case model.StateOrphaned:
+		return a.deliverAwaitError(ctx, renderer, c, execution, physical, outcomeError(output.CodeExecutionUnknown, "execution is orphaned", execution))
+	}
+	return a.fail(renderer, outcomeError(output.CodeUnknownState, "unknown terminal state", execution))
 }
 
 // Content collection succeeds only after delivery; missing content and output

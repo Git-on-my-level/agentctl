@@ -624,6 +624,13 @@ func (s *Supervisor) recoverWith(ctx context.Context, deps Dependencies) Recover
 		budgetExpired := probeCtx.Err() != nil && ctx.Err() == nil
 		cancelProbe()
 		if budgetExpired {
+			// The cycle budget expired before ApplyProbe. Check the last
+			// known row under the supervisor's still-cancellable context.
+			if checker, ok := deps.Executions.(interface {
+				CheckStall(context.Context, string)
+			}); ok {
+				checker.CheckStall(ctx, execution.ID)
+			}
 			// Even a result returned after the deadline (an adapter may map
 			// its own timeout to "unreachable") is not applied: the probe
 			// stalled, so record it and defer.
