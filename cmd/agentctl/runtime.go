@@ -154,7 +154,11 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	if !local && opts.keepLocal != "" {
 		return output.NewError(output.CodeUsage, "--keep-local requires a local native adapter", false)
 	}
-	busy := local && opts.keepLocal == "" && a.hostBusy()
+	var hostWait *model.HostLoadWait
+	if local && opts.keepLocal == "" {
+		hostWait = a.hostLoadWait()
+	}
+	busy := hostWait != nil
 	if busy && rawLoadEligible(opts) {
 		return a.spillRun(ctx, renderer, c, opts, *launchCWD, prompt)
 	}
@@ -216,8 +220,11 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	if admissionProblem != nil {
 		return admissionProblem
 	}
-	if busy && meta == nil {
-		meta = hostAdmission()
+	if busy {
+		if meta == nil {
+			meta = hostAdmission()
+		}
+		meta.HostLoad = hostWait
 	}
 	operationCtx := ctx
 	var operationCancel context.CancelFunc
@@ -436,7 +443,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 				}
 				if meta == nil || meta.Bucket != execution.Admission.Bucket {
 					changed := *execution.Admission
-					changed.Phase, changed.GrantedAt = "disabled", &now
+					changed.Phase, changed.GrantedAt, changed.HostLoad = "disabled", &now, nil
 					execution.Admission = &changed
 					if opts.timeout > 0 {
 						deadline := now.Add(opts.timeout)
@@ -2488,7 +2495,7 @@ func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journ
 	}
 	if execution.ProviderQueued() {
 		meta := *execution.Admission
-		meta.Phase, meta.Position = "aborted", 0
+		meta.Phase, meta.Position, meta.HostLoad = "aborted", 0, nil
 		execution.Admission = &meta
 	}
 	execution.State = toModelState(result.State)
@@ -2632,7 +2639,10 @@ func buildOutcome(execution model.Execution, result adapter.Result, now time.Tim
 			if stderrDiagnostic != nil && stderrDiagnostic.Validate() != nil {
 				stderrDiagnostic = nil
 			}
-			if stderrDiagnostic != nil && code == "native_execution_failed" && category == "" && nativeCode == "" {
+			// A transport warning cannot turn a recorded cloud turn failure into a retry.
+			explicitCloudFailure := execution.Adapter == "codex-cloud" && diagnosticCode == "cloud_turn_failed" &&
+				stderrDiagnostic != nil && (stderrDiagnostic.Code == "stream_disconnected" || stderrDiagnostic.Code == "cloud_turn_active")
+			if stderrDiagnostic != nil && !explicitCloudFailure && code == "native_execution_failed" && category == "" && nativeCode == "" {
 				code, kind, category, retryable = classifyOutcomeFailure(stderrDiagnostic.Message(), stderrDiagnostic.Code, "", execution.Adapter, "")
 			}
 			if execution.Adapter == "zcode" && structured && category == "" && kind == "unknown" {
@@ -2694,6 +2704,9 @@ const (
 // allowlistedFailureMessage returns constant diagnostic templates. Legacy
 // message_source=stderr never authorizes persisting or showing arbitrary text.
 func allowlistedFailureMessage(failure model.OutcomeFailure) string {
+	if failure.Source == "codex-cloud" && failure.Code == "stream_disconnected" {
+		return diagnostic.CodexCloudDisconnectMessage
+	}
 	if failure.Source == "antigravity-cloud" {
 		switch failure.Code {
 		case "antigravity_cloud_pty_timeout":
@@ -2750,7 +2763,7 @@ func allowlistedFailureMessage(failure model.OutcomeFailure) string {
 		return failureMessageApproval
 	case "quota_exceeded":
 		return failureMessageQuota
-	case "codex_git_repo_check_required", "model_not_found", "executable_not_found", "permission_denied", "network", "stream_disconnected", "invalid_arguments", "policy_refused":
+	case "codex_git_repo_check_required", "model_not_found", "executable_not_found", "permission_denied", "network", "stream_disconnected", "cloud_turn_active", "invalid_arguments", "policy_refused":
 		return (&diagnostic.Stderr{Code: failure.Code}).Message()
 	case "result_extraction_failed":
 		return failureMessageUnextracted
@@ -2920,6 +2933,8 @@ func classifyOutcomeFailure(message, diagnosticCode, nativeCode, harness, provid
 		return "policy_refused", "configuration", "", false
 	case strings.Contains(lower, "permission denied"):
 		return "permission_denied", "permission", "", false
+	case harness == "codex-cloud" && diagnosticCode == "cloud_turn_active":
+		return diagnosticCode, "provider", "", true
 	case (harness == "codex" || harness == "codex-cloud") && diagnosticCode == "stream_disconnected":
 		return diagnosticCode, "network", "", true
 	case diagnostic.NetworkFailure(message):

@@ -188,10 +188,21 @@ func TestHostLoadQueueAndKeepLocal(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(root, "launched")); !os.IsNotExist(err) {
 				t.Fatal("started before grant")
 			}
+			if h := e.Admission.HostLoad; h == nil || h.Load5 != saturatedLoad() || h.ReleaseBelow != saturatedLoad() || h.PollIntervalMS != 250 {
+				t.Fatalf("load gate: %+v", h)
+			}
 			if calls == 2 {
+				reader := delegateFixture{journal: c.journalPath}
+				if code, status := reader.command(t, "", "status", id.String()); code != 0 || !strings.Contains(status, `"host_load":{"load5":`) {
+					t.Fatalf("queued status %d: %s", code, status)
+				}
+				if code, out := reader.command(t, "", "await", id.String(), "--timeout", "20ms"); code != 9 ||
+					!strings.Contains(out, `"diagnostic_code":"admission_wait"`) || !strings.Contains(out, `"release_below":`) || !strings.Contains(out, `"poll_interval_ms":250`) {
+					t.Fatalf("queued await %d: %s", code, out)
+				}
 				return saturatedLoad()
 			}
-			return 0
+			return saturatedLoad() - 0.01
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		problem := a.runNative(ctx, output.Renderer{Writer: &bytes.Buffer{}, Mode: output.JSON}, c, argv)
@@ -212,7 +223,7 @@ func TestHostLoadQueueAndKeepLocal(t *testing.T) {
 			if e.KeepLocalReason != "live account check" || e.Admission != nil {
 				t.Fatalf("override %+v", e)
 			}
-		} else if calls < 3 || e.Admission == nil || e.Admission.Phase != "granted" || e.DeadlineAt.Sub(*e.Admission.GrantedAt) != 2*time.Second {
+		} else if calls < 3 || e.Admission == nil || e.Admission.Phase != "granted" || e.Admission.HostLoad != nil || e.DeadlineAt.Sub(*e.Admission.GrantedAt) != 2*time.Second {
 			t.Fatalf("grant %+v", e)
 		}
 	}
@@ -290,7 +301,7 @@ func TestHostLoadDetachedReservation(t *testing.T) {
 		}
 		defer j.Close()
 		rows, err := j.ListExecutions(context.Background(), true)
-		if err != nil || len(rows) != 1 || !rows[0].ProviderQueued() || rows[0].Admission.Bucket != hostLoadBucket || rows[0].DeadlineAt != nil || rows[0].Launch != nil {
+		if err != nil || len(rows) != 1 || !rows[0].ProviderQueued() || rows[0].Admission.Bucket != hostLoadBucket || rows[0].Admission.HostLoad == nil || rows[0].DeadlineAt != nil || rows[0].Launch != nil {
 			t.Fatalf("expected one queued reservation, got %d, err %v", len(rows), err)
 		}
 		inspected = true

@@ -269,6 +269,50 @@ func discoverGitWorkspace(ctx context.Context, cwd string) (*model.WorkspaceIden
 	}, nil
 }
 
+// codexWorktreeFlags grants the metadata paths Git needs to commit from a
+// linked checkout. Require reciprocal links so a stray .git file, submodule
+// or inherited Git environment alone cannot grant another directory.
+func codexWorktreeFlags(ctx context.Context, cwd string) []string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	raw, err := gitRead(ctx, cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
+	paths := strings.Split(raw, "\n")
+	if err != nil || len(paths) != 3 {
+		return nil
+	}
+	for i, name := range paths {
+		if !filepath.IsAbs(name) {
+			return nil
+		}
+		paths[i], err = filepath.EvalSymlinks(name)
+		if err != nil {
+			return nil
+		}
+	}
+	root, gitDir, common := paths[0], paths[1], paths[2]
+	if rel, err := filepath.Rel(root, cwd); err != nil || !filepath.IsLocal(rel) || gitDir == common {
+		return nil
+	}
+	pointsTo := func(base, file, prefix, want string) bool {
+		name := filepath.Join(base, file)
+		info, err := os.Lstat(name)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 64<<10 {
+			return false
+		}
+		target, err := filepath.EvalSymlinks(gitMetadataPath(base, name, prefix))
+		return err == nil && target == want
+	}
+	if !pointsTo(root, ".git", "gitdir: ", gitDir) || !pointsTo(gitDir, "gitdir", "", filepath.Join(root, ".git")) ||
+		!pointsTo(gitDir, "commondir", "", common) {
+		return nil
+	}
+	flags := []string{"--add-dir", common}
+	if rel, err := filepath.Rel(common, gitDir); err != nil || !filepath.IsLocal(rel) {
+		flags = append(flags, "--add-dir", gitDir)
+	}
+	return flags
+}
+
 func gitRead(ctx context.Context, cwd string, args ...string) (string, error) {
 	argv := append([]string{"-C", cwd, "--no-optional-locks"}, args...)
 	command := exec.CommandContext(ctx, "git", argv...)

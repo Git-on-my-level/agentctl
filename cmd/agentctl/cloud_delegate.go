@@ -119,6 +119,7 @@ func cloudPromptValid(prompt []byte) bool {
 
 const codexCloudHandoffFooter = "\n\n---\nagentctl handoff contract:\n" +
 	"Codex Cloud mounts .git read-only. Do not rely on git push or gh pr create.\n" +
+	"Send brief progress messages between steps and avoid commands that stay silent for more than 3 minutes (openai/codex#71581).\n" +
 	"In your final assistant message, summarize changes, verification and test results, and any patch or diff guidance needed to apply the work. agentctl returns this message via result --content or --wait --content.\n"
 
 // Use the frozen contract for plan replay. Older Codex launches had no footer.

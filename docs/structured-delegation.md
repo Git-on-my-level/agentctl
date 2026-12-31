@@ -108,7 +108,12 @@ adds Cursor `--force`, Claude Code and Grok Build `--permission-mode
 bypassPermissions`, OpenCode `--auto`, and Devin ACP one-operation permission
 approvals on coding launches (the default `settings.access`). Codex coding
 delegates stay in the `workspace-write` sandbox and explicitly set
-`approval_policy=never`, regardless of this grant. An approval wait is watched
+`approval_policy=never`, regardless of this grant. In a verified linked Git
+worktree, the coding plan adds `--add-dir` for the common Git directory and
+any separate worktree Git directory outside it. This allows commits and
+grants writes to shared repository metadata, including refs and objects.
+Ordinary checkouts and read-only delegates receive no extra directories.
+An approval wait is watched
 for ten minutes before cancellation and parent-visible failure. Read-only
 Codex uses `--sandbox read-only -c approval_policy="never"`; read-only launches
 never receive coding permission flags.
@@ -364,6 +369,15 @@ Recent launches come from this journal as of the selection scan. Other hosts'
 launches appear once the facts catch up. Account selection happens at launch.
 Following a provider limit error, later launches still select using the
 published usage and local launch debits.
+
+## Host load admission
+
+The [host load gate](fanout.md#host-load-and-portable-work) can hold local
+launches before provider admission. While waiting, `status` reports
+`admission.host_load` with the last published five-minute load, the exclusive
+release threshold and the polling interval. The owner checks every 250 ms.
+An explicit `await --timeout` that expires during this wait exits 9 with
+`admission_wait` and leaves the owner in the queue.
 
 ## Provider admission for native OpenCode
 
@@ -680,8 +694,9 @@ follow-up turn with `agentctl continue`; it resumes the same cloud thread
 with the frozen launcher, so a pooled turn keeps its account.
 Omit `selector.settings.effort`, `speed` and `branch`. The CLI rejects these
 overrides and the saved environment controls the ref. The default first-turn
-footer explains that `.git` is read-only and requests changes, verification
-results and patch guidance in the final message. `--plan` shows
+footer explains that `.git` is read-only, asks for brief progress between
+steps to avoid silent periods over three minutes, and requests changes,
+verification results and patch guidance in the final message. `--plan` shows
 `handoff_contract` and the exact `handoff_footer` when enabled.
 Content flags on `claude-cloud` return `delegate_cloud_content_unavailable`.
 

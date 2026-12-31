@@ -125,7 +125,7 @@ cat > prompt-stdin
 			Footer   string `json:"handoff_footer"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal([]byte(plan), &preview); err != nil || preview.Result.Contract != "default" || !strings.Contains(preview.Result.Footer, ".git read-only") || !strings.Contains(preview.Result.Footer, "git push or gh pr create") {
+	if err := json.Unmarshal([]byte(plan), &preview); err != nil || preview.Result.Contract != "default" || !strings.Contains(preview.Result.Footer, ".git read-only") || !strings.Contains(preview.Result.Footer, "git push or gh pr create") || !strings.Contains(preview.Result.Footer, "3 minutes (openai/codex#71581)") {
 		t.Fatalf("handoff preview: %v %s", err, plan)
 	}
 	if got := string(mustRead(t, filepath.Join(f.root, "prompt-stdin"))); got != "PRIVATE PROMPT"+preview.Result.Footer {

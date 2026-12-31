@@ -597,7 +597,7 @@ func (a *app) executeDelegate(ctx context.Context, renderer output.Renderer, c c
 		if rejected, ok := resolveErr.(*route.HostPoolRejection); ok {
 			candidateHost = rejected.Host
 		}
-		if candidateHost != "" && opts.spill == nil && targetHost == "" && portableWork(request.Selector.Work, state) && a.hostBusy() {
+		if candidateHost != "" && opts.spill == nil && targetHost == "" && portableWork(request.Selector.Work, state) && a.hostLoadWait() != nil {
 			// Only an otherwise local launch is eligible for load offload.
 			_, local, problem := resolveDelegateHost(candidateHost, profile)
 			if problem != nil {
@@ -856,6 +856,9 @@ func (a *app) executeDelegate(ctx context.Context, renderer output.Renderer, c c
 			problem.WithDetail("recipe_diagnostic", issue.Code)
 		}
 		return recoverAdmission(problem)
+	}
+	if selected.Harness == "codex" && resolvedAccess(access) == launchrecipe.AccessCoding {
+		recipe.Argv = slices.Insert(recipe.Argv, 2, codexWorktreeFlags(ctx, cwd)...)
 	}
 	if selected.Harness == "devin-cloud" {
 		if !strings.EqualFold(strings.TrimSpace(request.Selector.Harness), "devin-cloud") && strings.TrimSpace(request.Selector.Pool) == "" && strings.TrimSpace(request.Selector.Work) == "" {

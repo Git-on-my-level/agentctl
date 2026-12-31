@@ -133,3 +133,20 @@ func TestPolicyRefusedStderrDiagnostic(t *testing.T) {
 		t.Fatalf("policy refusal message should not look like approval_required: %q", got.Message())
 	}
 }
+
+func TestCodexCloudOnlyStderr(t *testing.T) {
+	for line, want := range map[string]string{
+		"Error: app-server stream disconnected":                     "stream_disconnected",
+		"Cloud stream ended. Reopen the conversation to reconnect.": "stream_disconnected",
+		"Error: remote thread already has an active turn":           "cloud_turn_active",
+	} {
+		if d := FromStderrLine([]byte(line), "codex-cloud"); d.Code != want || d.Validate() != nil {
+			t.Errorf("%q: %+v", line, d)
+		}
+		for _, harness := range []string{"codex", "cursor-cloud", "generic-process"} {
+			if d := FromStderrLine([]byte(line), harness); d.Code != "unclassified" {
+				t.Errorf("%s: %+v", harness, d)
+			}
+		}
+	}
+}

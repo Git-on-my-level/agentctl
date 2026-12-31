@@ -863,9 +863,11 @@ thread with `codex exec resume --cloud --skip-git-repo-check --json
 THREAD -`. It reuses the frozen launcher, so a pooled turn stays on its
 account, and omits `--env` and `-m`, which Codex 0.176 and later refuse
 on resume because the thread keeps its environment and model. After a
-verified `cloud_turn_incomplete` with a cloud thread UUID, inspect the remote
-thread before explicitly continuing with a new key. The remote turn may
-still be running. Authentication failures, explicit turn failures and
+verified `stream_disconnected` or `cloud_turn_incomplete` with a cloud thread
+UUID, inspect the remote thread and wait for any active turn to finish before
+explicitly continuing with a new key. A resume that reports `cloud_turn_active`
+before a receipt is retryable from the prior execution with another new key
+once remote work ends. Neither error triggers an automatic retry. Authentication failures, explicit turn failures and
 cancellations remain ineligible. Live steering is unavailable.
 A completed local execution
 means the launcher reported `turn.completed` and exited successfully.

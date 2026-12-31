@@ -397,20 +397,31 @@ func (r NativeRateLimit) Validate() error {
 // never valid; unknown provider namespaces become "unclassified" at the parser.
 var nativeRateLimitProviderErrorType = regexp.MustCompile(`^(?:unclassified|provider\.[a-z0-9][a-z0-9._-]{0,54})$`)
 
+// HostLoadWait records the owner's most recent published load gate sample.
+type HostLoadWait struct {
+	Load5          float64 `json:"load5"`
+	ReleaseBelow   float64 `json:"release_below"`
+	PollIntervalMS int64   `json:"poll_interval_ms"`
+}
+
 // ProviderAdmission is local scheduling evidence for a matched native launch.
 type ProviderAdmission struct {
-	Bucket    string     `json:"bucket"`
-	Priority  string     `json:"priority"`
-	Phase     string     `json:"phase"`
-	Position  int        `json:"position,omitempty"`
-	Window    int        `json:"window,omitempty"`
-	GrantedAt *time.Time `json:"granted_at,omitempty"`
-	Warning   string     `json:"warning,omitempty"`
+	HostLoad  *HostLoadWait `json:"host_load,omitempty"`
+	Bucket    string        `json:"bucket"`
+	Priority  string        `json:"priority"`
+	Phase     string        `json:"phase"`
+	Position  int           `json:"position,omitempty"`
+	Window    int           `json:"window,omitempty"`
+	GrantedAt *time.Time    `json:"granted_at,omitempty"`
+	Warning   string        `json:"warning,omitempty"`
 }
 
 func (a *ProviderAdmission) Validate() error {
 	if a == nil {
 		return nil
+	}
+	if h := a.HostLoad; h != nil && (h.ReleaseBelow <= 0 || h.Load5 < h.ReleaseBelow || h.PollIntervalMS <= 0) {
+		return errors.New("invalid host load admission metadata")
 	}
 	if !namePattern.MatchString(a.Bucket) || strings.Contains(a.Bucket, ".") ||
 		a.Priority != "interactive" && a.Priority != "background" || a.Position < 0 || a.Window < 0 || a.Window > 256 ||

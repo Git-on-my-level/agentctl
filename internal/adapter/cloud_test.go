@@ -260,3 +260,28 @@ func TestCloudStreamPreservesWhitespaceAndInvalidatesOversizedFinalAnswer(t *tes
 		t.Fatalf("stale intermediate answer survived oversized final agent_message: %q", stream.answer)
 	}
 }
+
+func TestCodexCloudStderrDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ stdout, stderr, code string }{
+		{cloudStarted, "Error: app-server stream disconnected: Cloud stream ended. Reopen the conversation to reconnect.", "stream_disconnected"},
+		{cloudStarted, "Cloud stream ended.", "stream_disconnected"},
+		{"", "Error: remote thread already has an active turn", "cloud_turn_active"},
+		{"", "Error: remote thread already has an active turn\nNot logged in", CodexCloudAuthRequired},
+		{cloudJSONL(cloudStarted, `{"type":"turn.failed"}`), "Error: app-server stream disconnected", "cloud_turn_failed"},
+		{"", "Error: some other active turn", "cloud_receipt_missing"},
+	} {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "launcher")
+		script := "#!/bin/sh\necho '" + tc.stdout + "'\necho 'private-value' >&2\necho '" + tc.stderr + "' >&2\nexit 1\n"
+		if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		got, err := NewCodexCloud().Launch(t.Context(), LaunchRequest{Argv: []string{bin, "exec", "--cloud", "--json"}})
+		if err != nil || got.Result == nil || got.Result.Data["diagnostic_code"] != tc.code || got.Result.Success {
+			t.Fatalf("%q: %+v %v", tc.stderr, got.Result, err)
+		}
+		if raw, err := json.Marshal(got.Result); err != nil || strings.Contains(string(raw), "private-value") || tc.stdout == "" && got.Result.Data["session_id"] != nil {
+			t.Fatalf("unsafe result: %s %v", raw, err)
+		}
+	}
+}

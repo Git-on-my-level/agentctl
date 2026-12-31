@@ -89,6 +89,23 @@ func codexCloudResumeArgv(base []string, sessionID, delivery string) ([]string, 
 	return []string{base[0], "exec", "resume", "--cloud", "--skip-git-repo-check", "--json", sessionID, "-"}, nil
 }
 
+// Apply only after both pipes have drained and auth evidence has been checked.
+// Stderr can explain a missing completion, never establish a thread receipt.
+func applyCodexCloudStderr(result *Result, stderr *diagnostic.Stderr) {
+	switch result.Data["diagnostic_code"] {
+	case "cloud_receipt_missing", "cloud_turn_incomplete":
+		switch stderr.Code {
+		case "stream_disconnected":
+			result.Error = diagnostic.CodexCloudDisconnectMessage
+		case "cloud_turn_active":
+			result.Error = stderr.Message()
+		default:
+			return
+		}
+		result.Data["diagnostic_code"] = stderr.Code
+	}
+}
+
 type cloudReceiptParser struct{ id *regexp.Regexp }
 
 func (p cloudReceiptParser) Name() string { return "cloud-receipt" }

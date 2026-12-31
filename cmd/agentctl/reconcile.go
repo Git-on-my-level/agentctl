@@ -643,7 +643,7 @@ func commitExpiredProviderQueue(ctx context.Context, journal *store.Journal, exe
 func commitNativeOrphan(ctx context.Context, journal *store.Journal, execution model.Execution, reason, message string, payload map[string]any, now time.Time) (model.Execution, error) {
 	if execution.ProviderQueued() {
 		meta := *execution.Admission
-		meta.Phase, meta.Position = "aborted", 0
+		meta.Phase, meta.Position, meta.HostLoad = "aborted", 0, nil
 		execution.Admission = &meta
 	}
 	execution.State = model.StateOrphaned

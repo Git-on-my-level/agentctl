@@ -30,9 +30,12 @@ with the same key and prompt recovers that turn, or launches it if the first
 attempt was refused because another turn was running.
 
 A Codex Cloud `stream_disconnected` failure can leave a remote turn running.
-Inspect the thread first. For a verified `cloud_turn_incomplete` terminal event
-with a cloud thread UUID, use an explicit `continue` with a new key to send a
-follow-up on the same account. Agentctl never automatically retries that turn.
+For `stream_disconnected` or `cloud_turn_incomplete` with a verified cloud
+thread UUID, inspect the thread and wait for remote work to finish before
+using `continue` with a new key on the same account. If a resume returns
+`cloud_turn_active`, wait for that active turn to finish, then retry from
+the prior execution with another new key. Reusing the failed attempt's key
+returns its failure. Agentctl never automatically retries that turn.
 
 Delegated Codex/ZCode/OpenCode network or explicit provider-capacity failures with a
 recorded native checkpoint park as `attention`/`blocked`, with source state

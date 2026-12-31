@@ -170,7 +170,7 @@ func TestHostLoadWithdrawsProviderWaiter(t *testing.T) {
 		}
 		rows, err := journal.ListExecutions(ctx, true)
 		journal.Close()
-		if err != nil || len(rows) != 1 || !rows[0].ProviderQueued() || rows[0].Admission.Position != 0 || rows[0].DeadlineAt != nil {
+		if err != nil || len(rows) != 1 || !rows[0].ProviderQueued() || rows[0].Admission.Position != 0 || rows[0].Admission.HostLoad == nil || rows[0].DeadlineAt != nil {
 			t.Fatalf("host wait should be queued without a provider position: %d rows, %v", len(rows), err)
 		}
 		if result := run(helper, "admission", "release", "--bucket", "morph", "--holder", "initial"); !strings.Contains(result, `"released":true`) {
@@ -196,7 +196,7 @@ func assertProviderGrant(t *testing.T, raw string) {
 		t.Fatal(err)
 	}
 	meta := doc.Result.Admission
-	if doc.Result.State != model.StateCompleted || meta == nil || meta.Phase != "granted" || meta.Warning != "" || meta.Priority != admission.Background || meta.Window != 1 {
+	if doc.Result.State != model.StateCompleted || meta == nil || meta.Phase != "granted" || meta.HostLoad != nil || meta.Warning != "" || meta.Priority != admission.Background || meta.Window != 1 {
 		t.Fatalf("expected counted provider grant, state %s, admission %+v", doc.Result.State, meta)
 	}
 }

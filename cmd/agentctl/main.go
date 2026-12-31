@@ -1434,7 +1434,7 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 			return 0
 		case model.StateFailed:
 			problem := outcomeError(output.CodeExecutionFailed, "execution failed", execution)
-			if execution.Adapter == "opencode" || execution.SourceState != nil && (*execution.SourceState == nativeApprovalWaitDiagnostic || *execution.SourceState == nativeCommandDeclinedDiagnostic) {
+			if execution.Adapter == "codex-cloud" || execution.Adapter == "opencode" || execution.SourceState != nil && (*execution.SourceState == nativeApprovalWaitDiagnostic || *execution.SourceState == nativeCommandDeclinedDiagnostic) {
 				a.attachNativeFailure(ctx, c, physical, problem)
 			}
 			return a.deliverAwaitError(ctx, renderer, c, execution, physical, problem)
@@ -2001,6 +2001,9 @@ func eventLine(e model.Event) output.Line {
 }
 func outcomeError(code output.Code, message string, e model.Execution) *output.Error {
 	problem := output.NewError(code, message, code == output.CodeTimeout || code == output.CodeExecutionUnknown || e.NativeRecoveryParked()).WithDetail("execution_id", e.ID.String()).WithDetail("state", e.State).WithDetail("revision", e.Revision)
+	if e.ProviderQueued() {
+		problem.WithDetail("admission", e.Admission)
+	}
 	if e.RateLimit != nil {
 		problem.WithDetail("rate_limit", e.RateLimit)
 	}

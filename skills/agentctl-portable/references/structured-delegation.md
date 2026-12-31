@@ -211,8 +211,11 @@ collection after delivery. `--content` returns exact answer text. Explicit
 `--require-result-source` and `--min-result-bytes` assertions are available.
 Native work is foreground-owned by default, with optional `--timeout`. For
 work that must survive the parent, use `delegate --detach` and retain its full
-`exec-*` handle. The parent journals admission before creating a worker. A
-normal receipt reports `launch_status: launched`; if the worker response is
+`exec-*` handle. The parent journals admission before creating a worker.
+While queued for host load, `status` and `await --timeout` report
+`admission.host_load`. The owner checks every 250 ms and releases when
+the five-minute load falls below `release_below` (one per logical CPU).
+A normal receipt reports `launch_status: launched`; if the worker response is
 lost or the collector is cancelled, `launch_status: admitted` returns that
 durable starting ID for status/await without claiming native launch. It returns
 without acknowledging collection. Collect once with `await <id> --content`;
@@ -307,6 +310,7 @@ for CLI errors. Gateway-backed `acp` is outside this adapter.
 - Claude Code coding grant adds --permission-mode bypassPermissions and reports permissions=full; without the grant no permission flag is added and permissions stay constrained
 - Cursor --trust requires delegation.cursor_workspace_trust; read_only delegation refuses before launch without this grant
 - ZCode --mode yolo bypasses ordinary approval prompts but retains native always-ask checks, so permissions=constrained regardless of the coding grant; harnesses without a reviewed unattended permission recipe are labeled permissions=unsupported and are not given an inferred flag
+- In linked Git worktrees, Codex coding plans add --add-dir for shared Git metadata and any separate worktree Git directory outside it. This permits writes to shared refs and objects. Read-only plans add no writable paths.
 - Codex delegate adds --skip-git-repo-check by default; coding stays workspace-write with approval_policy=never, read_only uses --sandbox read-only with approval_policy=never, and typed approval attention is cancelled after ten minutes with a parent-visible failure
 - omitted selector.settings.access means coding
 

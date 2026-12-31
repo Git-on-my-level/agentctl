@@ -264,3 +264,82 @@ func TestWorkspaceGroupAndSubcommandAgreeInHelp(t *testing.T) {
 		t.Fatalf("help topic=%#v", topic.Result)
 	}
 }
+
+func TestCodexWorktreePlan(t *testing.T) {
+	repo := initWorkspaceRepository(t)
+	root := testutil.TempDir(t)
+	t.Setenv("OMI_GIT_WRAPPER_ENV", filepath.Join(root, "missing-wrapper-env"))
+	t.Setenv("OMI_WORKTREES", root)
+	linked := filepath.Join(root, "linked dir")
+	runGit(t, repo, "worktree", "add", "--detach", linked)
+	sub := filepath.Join(linked, "nested")
+	if err := os.Mkdir(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f := recoveryFixture(t, "")
+	common := filepath.Join(repo, ".git")
+	for _, tc := range []struct {
+		cwd, access, sandbox, permissions string
+		dirs                              []string
+	}{
+		{repo, "coding", "workspace-write", "constrained", nil},
+		{linked, "read_only", "read-only", "read_only", nil},
+		{sub, "coding", "workspace-write", "constrained", []string{common}},
+	} {
+		f.selectRequest(t, `{"family":"sol","settings":{"access":"`+tc.access+`"}}`)
+		code, raw := f.command(t, "task", "delegate", "--cwd", tc.cwd, "--request-file", f.request, "--prompt-stdin", "--plan")
+		var plan struct {
+			Result struct {
+				Native struct {
+					Argv        []string
+					Permissions string
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(raw), &plan); code != 0 || err != nil {
+			t.Fatalf("plan %d: %s %v", code, raw, err)
+		}
+		native := plan.Result.Native
+		var dirs []string
+		var sandbox string
+		for i, arg := range native.Argv {
+			switch arg {
+			case "--add-dir":
+				dirs = append(dirs, native.Argv[i+1])
+			case "--sandbox":
+				sandbox = native.Argv[i+1]
+			}
+		}
+		if !reflect.DeepEqual(dirs, tc.dirs) || sandbox != tc.sandbox || native.Permissions != tc.permissions {
+			t.Fatalf("plan for %+v: %+v", tc, native)
+		}
+	}
+	if _, err := os.Stat(f.journal); !os.IsNotExist(err) {
+		t.Fatal("plan created journal")
+	}
+	// Relocate the per-worktree metadata outside the common directory.
+	ws, err := discoverGitWorkspace(t.Context(), linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("inherited Git environment", func(t *testing.T) {
+		t.Setenv("GIT_WORK_TREE", linked)
+		t.Setenv("GIT_DIR", ws.GitDir)
+		if got := codexWorktreeFlags(t.Context(), repo); len(got) != 0 {
+			t.Fatalf("unrelated checkout granted %q", got)
+		}
+	})
+	external := filepath.Join(root, "metadata")
+	if err := os.Rename(ws.GitDir, external); err != nil {
+		t.Fatal(err)
+	}
+	writeFanoutTestFile(t, external, "commondir", common+"\n", 0600)
+	writeFanoutTestFile(t, linked, ".git", "gitdir: ../metadata\n", 0600)
+	if got := codexWorktreeFlags(t.Context(), sub); !reflect.DeepEqual(got, []string{"--add-dir", common, "--add-dir", external}) {
+		t.Fatalf("external gitdir: %q", got)
+	}
+	writeFanoutTestFile(t, external, "gitdir", filepath.Join(repo, ".git")+"\n", 0600)
+	if got := codexWorktreeFlags(t.Context(), sub); len(got) != 0 {
+		t.Fatalf("mismatched backlink granted %q", got)
+	}
+}

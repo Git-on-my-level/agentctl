@@ -145,7 +145,10 @@ func (a *app) waitProviderAdmission(ctx context.Context, c common, execution mod
 		if ctx.Err() != nil {
 			break
 		}
-		if execution.KeepLocalReason == "" && a.hostBusy() {
+		if execution.KeepLocalReason == "" {
+			meta.HostLoad = a.hostLoadWait()
+		}
+		if meta.HostLoad != nil {
 			// An ineligible waiter at the front of the provider FIFO would
 			// block other callers even after a slot becomes free. Rejoin at
 			// the tail with a fresh provider wait budget when the host clears.
@@ -156,7 +159,7 @@ func (a *app) waitProviderAdmission(ctx context.Context, c common, execution mod
 				stopWait = nil
 				meta.Position = 0
 			}
-			if meta.Position != execution.Admission.Position || a.now().Sub(execution.Observation.ObservedAt) >= nativeRunnerHeartbeatEvery {
+			if execution.Admission.HostLoad == nil || meta.Position != execution.Admission.Position || a.now().Sub(execution.Observation.ObservedAt) >= nativeRunnerHeartbeatEvery {
 				refresh, stop := context.WithTimeout(ctx, admission.PollInterval)
 				updated, problem := a.updateProviderAdmission(refresh, c, execution, meta, false, nil)
 				expired := refresh.Err() != nil
@@ -224,7 +227,7 @@ func (a *app) waitProviderAdmission(ctx context.Context, c common, execution mod
 				continue
 			}
 		}
-		if meta.Position != execution.Admission.Position || a.now().Sub(execution.Observation.ObservedAt) >= nativeRunnerHeartbeatEvery {
+		if execution.Admission.HostLoad != nil || meta.Position != execution.Admission.Position || a.now().Sub(execution.Observation.ObservedAt) >= nativeRunnerHeartbeatEvery {
 			refreshCtx, stop := context.WithTimeout(attemptCtx, admission.PollInterval)
 			updated, problem := a.updateProviderAdmission(refreshCtx, c, execution, meta, false, nil)
 			expired := refreshCtx.Err() != nil
@@ -310,7 +313,7 @@ func (a *app) cancelProviderAdmission(c common, execution model.Execution, meta 
 	if problem != nil {
 		return execution, problem
 	}
-	meta.Phase, meta.Position = "cancelled", 0
+	meta.Phase, meta.Position, meta.HostLoad = "cancelled", 0, nil
 	current.Admission = &meta
 	if errors.Is(cause, errOpenCodeRecoveryClaimExpired) {
 		current.SourceState = stringPointer(openCodeRecoveryClaimExpired)
@@ -694,6 +697,9 @@ func projectAdmissionPlan(result map[string]any, native any) {
 
 func admissionTextFields(meta *model.ProviderAdmission) []output.Field {
 	fields := []output.Field{{Name: "admission", Value: meta.Phase}, {Name: "bucket", Value: meta.Bucket}, {Name: "priority", Value: meta.Priority}}
+	if h := meta.HostLoad; h != nil {
+		fields = append(fields, output.Field{Name: "load5", Value: h.Load5}, output.Field{Name: "release_below", Value: h.ReleaseBelow}, output.Field{Name: "poll_interval_ms", Value: h.PollIntervalMS})
+	}
 	if meta.Position != 0 {
 		fields = append(fields, output.Field{Name: "position", Value: meta.Position})
 	}

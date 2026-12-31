@@ -235,7 +235,7 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 		// A launcher warning can precede Grok's actual failure or a Codex
 		// disconnect. Keep the original correlation unless we recognize one.
 		if h := p.ref.Adapter; (h == "grok" || h == "codex" || h == "codex-cloud") && p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "unclassified" {
-			if d := diagnostic.FromStderrLine(line, h); d != nil && (d.Code == "stream_disconnected" || d.Code == "policy_refused" || h == "grok" && d.Code != "unclassified") {
+			if d := diagnostic.FromStderrLine(line, h); d != nil && (d.Code == "stream_disconnected" || d.Code == "cloud_turn_active" || d.Code == "policy_refused" || h == "grok" && d.Code != "unclassified") {
 				p.stderrDiagnostic = d
 			}
 		}
@@ -255,7 +255,7 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 			}
 			if diagnostic.AuthenticationRequired(string(prefix)) {
 				p.stderrAuthRequired = true
-				if p.stderrDiagnostic != nil && p.stderrDiagnostic.Code == "stream_disconnected" {
+				if p.stderrDiagnostic != nil && (p.stderrDiagnostic.Code == "stream_disconnected" || p.stderrDiagnostic.Code == "cloud_turn_active") {
 					harness := firstNonEmpty(p.ref.Adapter, strings.TrimSuffix(p.parser.Name(), "-json"))
 					if authDiag := diagnostic.FromStderrLine(line, harness); authDiag != nil {
 						p.stderrDiagnostic = authDiag
@@ -1065,6 +1065,9 @@ func (p *processRecord) finish(err error) {
 			p.result.Data = map[string]any{}
 		}
 		p.result.Data["stderr_diagnostic"] = p.stderrDiagnostic
+		if p.ref.Adapter == "codex-cloud" {
+			applyCodexCloudStderr(p.result, p.stderrDiagnostic)
+		}
 		if p.result.Error == "" {
 			p.result.Error = p.stderrDiagnostic.Message()
 		}
