@@ -152,10 +152,14 @@ func (p *processRecord) verifyCodexRollout(obs parsedObservation) parsedObservat
 // their newly-created rollout is consumed from its beginning.
 func codexResumeThreadID(argv []string) string {
 	for i, arg := range argv {
-		if arg != "resume" || i == 0 || argv[i-1] != "exec" {
+		if arg != "exec" {
 			continue
 		}
-		for j := i + 1; j < len(argv); j++ {
+		resume := i + 1 + codexExecPrefixLen(argv[i+1:])
+		if resume >= len(argv) || argv[resume] != "resume" {
+			continue
+		}
+		for j := resume + 1; j < len(argv); j++ {
 			arg := argv[j]
 			if arg == "--" {
 				return ""

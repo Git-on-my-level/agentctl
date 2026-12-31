@@ -18,6 +18,8 @@ type Stderr struct {
 	Bytes int    `json:"bytes"`
 }
 
+const CodexCloudDisconnectMessage = "Codex Cloud stream disconnected. Remote work may still be running. Use continue only if this execution has a verified thread receipt and the remote turn has finished."
+
 const CodexCapacityMessage = "Selected model is at capacity. Please try a different model."
 
 func IsCodexCapacity(message string) bool { return strings.TrimSpace(message) == CodexCapacityMessage }
@@ -58,6 +60,7 @@ var messages = map[string]string{
 	"executable_not_found":          "executable not found",
 	"permission_denied":             "permission denied",
 	"stream_disconnected":           "Codex stream disconnected before completion. Check the session before retrying.",
+	"cloud_turn_active":             "The remote Codex Cloud thread already has an active turn. Wait for it to finish before retrying continue from the prior execution with a new key.",
 	"network":                       "network connection failed",
 	"invalid_arguments":             "invalid native command arguments",
 	"policy_refused":                "command refused by wrapper or host policy",
@@ -99,6 +102,10 @@ func FromStderrLine(line []byte, harnesses ...string) *Stderr {
 		code = "executable_not_found"
 	case harness == "grok" && (grokHTTP429.MatchString(text) || containsAny(text, "too many requests", "rate_limit", "rate-limit", "usage limit", "weekly limit", "resource_exhausted", "resource exhausted")):
 		code = "quota_exceeded"
+	case harness == "codex-cloud" && containsAny(text, "app-server stream disconnected", "cloud stream ended"):
+		code = "stream_disconnected"
+	case harness == "codex-cloud" && strings.Contains(text, "remote thread already has an active turn"):
+		code = "cloud_turn_active"
 	case (harness == "codex" || harness == "codex-cloud") && containsAny(text,
 		"stream disconnected before completion", "idle timeout waiting for sse",
 		"idle timeout waiting for websocket", "stream closed before response.completed"):

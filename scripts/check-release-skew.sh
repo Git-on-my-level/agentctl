@@ -187,4 +187,37 @@ for execution in executions:
     if execution["state"] != "completed":
         sys.exit(f"{execution['labels']} ended {execution['state']}")
 EOF
+
+# The current writer must keep stderr correlation readable by older clients.
+# Use a separate journal so this failed launch stays out of the owner counts.
+cat >"$scratch/codex" <<'EOF'
+#!/bin/sh
+case "$1" in
+  --version) echo 0.176.0 ;;
+  login) echo 'Logged in using ChatGPT' >&2 ;;
+  exec)
+    cat >/dev/null
+    echo 'Error: remote thread already has an active turn' >&2
+    exit 1 ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod 700 "$scratch/codex"
+cat >"$scratch/cloud.json" <<EOF
+{"schema_version":1,"default_profile":"test","profiles":{"test":{
+ "adapters":{"codex-cloud":{"executable":"$scratch/codex","environment":"fixture-env"}},
+ "agent_preferences":{"mode":"advisory","preferred":[{"agent":"codex-cloud","family":"cloud","model":"fixture-model"}]}}}}
+EOF
+chmod 600 "$scratch/cloud.json"
+echo '{"schema_version":1,"request_key":"active","selector":{"harness":"codex-cloud","model":"fixture-model"}}' >active.json
+logs+=("$scratch/active.log" "$scratch/reader.log")
+echo task | "$bin" --config "$scratch/cloud.json" --journal "$state/cloud.db" --output json delegate --request-file active.json --prompt-stdin --wait >"$scratch/active.log" 2>&1
+[ "$?" -eq 11 ] || fail 'expected a failed active cloud turn'
+active=$("$bin" --config "$scratch/cloud.json" --journal "$state/cloud.db" --output json recent |
+  python3 -c 'import json,sys
+execution, = json.load(sys.stdin)["result"]["executions"]
+print(execution["id"])')
+[ -n "$active" ] || fail 'missing active turn execution id'
+"$previous" --config "$scratch/config.json" --journal "$state/cloud.db" --output json status "$active" >"$scratch/reader.log" 2>&1 || fail 'previous release could not read the active turn'
+grep -q '"code":"cloud_turn_active"' "$scratch/reader.log" || fail 'previous release lost the active turn failure'
 printf 'release skew: ok (epoch %s)\n' "$current_epoch"

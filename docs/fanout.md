@@ -33,8 +33,13 @@ parallel writers; the included example asks for independent read-only reviews.
 Before a local launch on macOS or Linux, `delegate`, `run` and each `fanout`
 child check the kernel's five-minute load average divided by logical CPUs.
 At 1.0 or higher, local work waits in the existing admission queue. A host-only
-wait reports `admission.bucket: host-load` and `phase: queued`. A matched
-provider bucket keeps its name and limits. If pressure rises while waiting
+wait reports `admission.bucket: host-load` and `phase: queued`. The owner
+polls every 250 ms without a maximum wait and publishes a sample on entry
+and at each 10-second heartbeat. `status` and `await --timeout` show
+`admission.host_load` with `load5`, `release_below` and `poll_interval_ms`.
+For example, 18 logical CPUs require a five-minute average strictly below 18.
+A host-blocked await timeout exits 9 with `admission_wait` and leaves the
+launch queued. A matched provider bucket keeps its name and limits. If pressure rises while waiting
 for a provider slot, the run gives up its queue position and rejoins at the
 tail with a fresh provider wait budget when load clears. The execution timeout
 starts at grant. Foreground commands continue to own and collect their runs. Use

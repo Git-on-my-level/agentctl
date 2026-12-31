@@ -61,7 +61,8 @@ func helpTopics() map[string]commandHelp {
 			Defaults: []string{
 				"the same profile, request key, and inputs recover the original work and never relaunch it; changed inputs conflict",
 				"the selector needs a family, model, or pool; selector.settings.access defaults to coding",
-				"at load5 >= 1 per CPU portable work prefers its cloud pool, other native launches queue. --keep-local records the reason and bypasses load only",
+				"at load5 >= 1 per CPU portable work prefers its cloud pool, other native launches queue. status shows admission.host_load and the release threshold. --keep-local records the reason and bypasses load only",
+				"Codex coding delegates in linked Git worktrees grant --add-dir for shared and worktree Git metadata. read_only never adds writable paths",
 				"foreground ownership and no execution timeout by default; --detach survives parent exit and excludes --wait",
 				"local plans never write state; remote native delegation uses SSH and always detaches",
 				"capacity pools, permissions, provider, cloud, and SSH contracts: agentctl help portable structured-delegation",
@@ -202,7 +203,7 @@ func helpTopics() map[string]commandHelp {
 				"Devin uses ACP session/load only when initialize advertises loadSession; absent support fails precisely without creating a new session; print mode cannot continue",
 				"launches the frozen recipe of the original delegate (same harness, model, settings, and permissions) in the original working directory",
 				"native mode can recover a verified failed or parked delegated turn with a recorded session and verified failed-turn persistence route; cancelled/orphaned turns remain ineligible; carry_forward still requires completed work",
-				"after codex-cloud reports cloud_turn_incomplete with a verified thread receipt, inspect remote progress before explicitly continuing with a new key. The remote turn may still be running",
+				"after codex-cloud stream_disconnected or cloud_turn_incomplete, continue with a new key only with a verified thread receipt and after remote work finishes. cloud_turn_active means wait and retry from the prior execution with a new key",
 				"eligible delegated Codex/ZCode/OpenCode transport or capacity failures with a known checkpoint park as attention/blocked (paused_network or paused_capacity) after child exit; same-key replay never relaunches; supply a new-key recovery instruction that reconciles prior tool effects",
 				"OpenCode native continuation requires recorded and current CLI versions on the 2.2.6/2.3.2 allowlist; execution checks session existence via a bounded native export with discarded output (plans do not); run --session uses only the recorded id; a background turn can finish after client loss, so ask recovery to inspect history and return its prior final answer if complete; await does not reconnect; process-interruption steering is unavailable",
 				"ZCode native continuation is verified for CLI 0.17.0 coding sessions only; disposable read_only session storage cannot be resumed; interrupted-process steering stays unavailable",

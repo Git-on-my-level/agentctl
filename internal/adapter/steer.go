@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path/filepath"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -465,12 +466,22 @@ var codexResumeFlags = map[string]bool{
 	"--output-schema": true, "-o": true, "--output-last-message": true,
 }
 
+// --add-dir belongs to exec and must precede the resume subcommand.
+func codexExecPrefixLen(argv []string) int {
+	i := 0
+	for i+1 < len(argv) && argv[i] == "--add-dir" && filepath.IsAbs(argv[i+1]) {
+		i += 2
+	}
+	return i
+}
+
 func codexResumeArgv(base []string, sessionID, delivery string) ([]string, error) {
 	if len(base) < 2 || base[1] != "exec" {
 		return nil, fmt.Errorf("codex session resume requires `codex exec`")
 	}
-	out := []string{base[0], "exec", "resume"}
-	rest := base[2:]
+	prefix := 2 + codexExecPrefixLen(base[2:])
+	out := append(append([]string(nil), base[:prefix]...), "resume")
+	rest := base[prefix:]
 	// An argv that already resumes carries the earlier session id as its one
 	// positional; drop both so the id the native CLI last reported is used.
 	resuming := len(rest) != 0 && rest[0] == "resume"

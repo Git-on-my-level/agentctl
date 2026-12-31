@@ -634,3 +634,15 @@ func TestOpenCodeContinuationRejectsAmbiguousRecipes(t *testing.T) {
 		t.Fatal("missing checkpoint accepted")
 	}
 }
+
+func TestCodexResumeWorktreeDirs(t *testing.T) {
+	const id = "550e8400-e29b-41d4-a716-446655440011"
+	base := []string{"codex", "exec", "--add-dir", "/repo/.git", "--add-dir", "/other/git dir", "--json", "--sandbox", "workspace-write", "-"}
+	want := []string{"codex", "exec", "--add-dir", "/repo/.git", "--add-dir", "/other/git dir", "resume", "--json", "-c", `sandbox_mode="workspace-write"`, id, "-"}
+	for _, argv := range [][]string{base, want} {
+		got, err := codexResumeArgv(argv, id, PromptDeliveryStdin)
+		if err != nil || !reflect.DeepEqual(got, want) || codexResumeThreadID(got) != id {
+			t.Fatalf("resume = %q err=%v", got, err)
+		}
+	}
+}

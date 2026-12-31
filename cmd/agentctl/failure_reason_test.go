@@ -540,7 +540,11 @@ func TestCodexStreamFailureOutcome(t *testing.T) {
 		result := adapter.Result{State: adapter.StateFailed, Error: metadata.Message(), Data: map[string]any{"stderr_diagnostic": metadata}}
 		execution := model.Execution{Adapter: harness, State: model.StateFailed}
 		got := buildOutcome(execution, result, time.Now(), false).Failure
-		if got == nil || got.Code != "stream_disconnected" || got.Kind != "network" || !got.Retryable || got.Message != metadata.Message() || got.Stderr != metadata {
+		want := metadata.Message()
+		if harness == "codex-cloud" {
+			want = diagnostic.CodexCloudDisconnectMessage
+		}
+		if got == nil || got.Code != "stream_disconnected" || got.Kind != "network" || !got.Retryable || got.Message != want || got.Stderr != metadata {
 			t.Fatalf("%s: %+v", harness, got)
 		}
 		result.Error = "401 Unauthorized"

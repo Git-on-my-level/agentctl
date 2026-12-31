@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Git-on-my-level/agentctl/internal/admission"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
 	"github.com/Git-on-my-level/agentctl/internal/delegation"
 	"github.com/Git-on-my-level/agentctl/internal/launchrecipe"
@@ -18,8 +19,15 @@ import (
 
 const hostLoadBucket = "host-load"
 
-func (a *app) hostBusy() bool {
-	return a.load5 != nil && a.load5()/float64(runtime.NumCPU()) >= route.BusyLoadPerCPU
+func (a *app) hostLoadWait() *model.HostLoadWait {
+	if a.load5 == nil {
+		return nil
+	}
+	threshold := float64(runtime.NumCPU()) * route.BusyLoadPerCPU
+	if load := a.load5(); load >= threshold {
+		return &model.HostLoadWait{Load5: load, ReleaseBelow: threshold, PollIntervalMS: admission.PollInterval.Milliseconds()}
+	}
+	return nil
 }
 
 func keepReason(raw string) (string, *output.Error) {

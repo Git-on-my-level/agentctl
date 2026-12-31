@@ -57,6 +57,26 @@ const codexCloudThread = "6b1b323c-e9dc-83ec-afaf-28589cd60159"
 
 const codexCloudJSONL = `printf '%s\n' '{"type":"thread.started","thread_id":"` + codexCloudThread + `"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"PRIVATE ANSWER"}}' '{"type":"turn.completed","usage":{}}'`
 
+func TestCodexCloudLegacyPlanReplay(t *testing.T) {
+	var plan model.DelegationNativePlan
+	if err := json.Unmarshal([]byte(`{"argv":["codex","exec","--cloud","--json","-"],"prompt_delivery":"stdin","cloud":{"handoff_contract":"default"}}`), &plan); err != nil {
+		t.Fatal(err)
+	}
+	binding := model.DelegationBinding{NativePlan: &plan}
+	binding.Resolved.Harness = "codex-cloud"
+	var buf bytes.Buffer
+	if problem := writeDelegatePlan(output.Renderer{Mode: output.JSON, Writer: &buf}, binding, nil, "exec-abandon-abandon-abandon-abandon-abandon-aisle"); problem != nil {
+		t.Fatal(problem)
+	}
+	const original = "\n\n---\nagentctl handoff contract:\n" +
+		"Codex Cloud mounts .git read-only. Do not rely on git push or gh pr create.\n" +
+		"In your final assistant message, summarize changes, verification and test results, and any patch or diff guidance needed to apply the work. agentctl returns this message via result --content or --wait --content.\n"
+	footer, _ := json.Marshal(original)
+	if !strings.Contains(buf.String(), `"handoff_footer":`+string(footer)) {
+		t.Fatalf("legacy footer changed: %s", buf.String())
+	}
+}
+
 func TestCodexCloudHandoffOptOut(t *testing.T) {
 	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", "cat > prompt-stdin\n"+codexCloudJSONL, false)
 	f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"handoff_contract":"none"}}`)
@@ -96,7 +116,7 @@ cat > prompt-stdin
 `+codexCloudJSONL, false)
 	code, plan := f.invoke("PRIVATE PROMPT", "--plan")
 	if code != 0 || !strings.Contains(plan, `"exec","--cloud","--env","default-env","--skip-git-repo-check","--json","-m","fixture-model","-"`) || !strings.Contains(plan, `"prompt_delivery":"stdin"`) ||
-		!strings.Contains(plan, `"cloud":{"repo":"owner/project","environment_id":"default-env","environment_key":"environment","handoff_contract":"default"}`) || !strings.Contains(plan, codexCloudCollection) {
+		!strings.Contains(plan, `"cloud":{"repo":"owner/project","environment_id":"default-env","environment_key":"environment","handoff_contract":"default","progress_reminder":true}`) || !strings.Contains(plan, codexCloudCollection) {
 		t.Fatalf("default plan %d %s", code, plan)
 	}
 	f.selectRequest(t, `{"harness":"codex-cloud","model":"fixture-model","settings":{"environment":"override-env","branch":"review/one"}}`)
@@ -125,7 +145,7 @@ cat > prompt-stdin
 			Footer   string `json:"handoff_footer"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal([]byte(plan), &preview); err != nil || preview.Result.Contract != "default" || !strings.Contains(preview.Result.Footer, ".git read-only") || !strings.Contains(preview.Result.Footer, "git push or gh pr create") {
+	if err := json.Unmarshal([]byte(plan), &preview); err != nil || preview.Result.Contract != "default" || !strings.Contains(preview.Result.Footer, ".git read-only") || !strings.Contains(preview.Result.Footer, "git push or gh pr create") || !strings.Contains(preview.Result.Footer, "3 minutes (openai/codex#71581)") {
 		t.Fatalf("handoff preview: %v %s", err, plan)
 	}
 	if got := string(mustRead(t, filepath.Join(f.root, "prompt-stdin"))); got != "PRIVATE PROMPT"+preview.Result.Footer {
@@ -152,10 +172,10 @@ cat > prompt-stdin
 		t.Fatalf("rollback decoder would see new selector fields: %s", execution.Delegation.Requested)
 	}
 	frozen := execution.Delegation.NativePlan
-	if frozen.Cloud == nil || *frozen.Cloud != (model.CloudTarget{Repo: "owner/project", EnvironmentID: "override-env", EnvironmentKey: explicitEnvironmentKey, HandoffContract: "default"}) || !slices.Contains(frozen.Argv, "override-env") {
+	if frozen.Cloud == nil || *frozen.Cloud != (model.CloudTarget{Repo: "owner/project", EnvironmentID: "override-env", EnvironmentKey: explicitEnvironmentKey, HandoffContract: "default", ProgressReminder: true}) || !slices.Contains(frozen.Argv, "override-env") {
 		t.Fatalf("launch overrides were not frozen: %+v", frozen)
 	}
-	if code, replay := f.invoke("PRIVATE PROMPT", "--plan"); code != 0 || !strings.Contains(replay, `"reused":true`) || !strings.Contains(replay, `"handoff_contract":"default"`) || !strings.Contains(replay, ".git read-only") {
+	if code, replay := f.invoke("PRIVATE PROMPT", "--plan"); code != 0 || !strings.Contains(replay, `"reused":true`) || !strings.Contains(replay, `"handoff_contract":"default"`) || !strings.Contains(replay, "3 minutes (openai/codex#71581)") {
 		t.Fatalf("replayed contract %d %s", code, replay)
 	}
 	if receipt := execution.CloudReceipt; receipt.EnvironmentID != "override-env" || receipt.Repo != "owner/project" || receipt.Account != "" {

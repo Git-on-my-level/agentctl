@@ -198,8 +198,13 @@ func incompleteCodexCloudSession(ctx context.Context, journal *store.Journal, so
 		return "", nil
 	}
 	event, found, err := journal.LatestEventOfKind(ctx, source.ID, model.EventTerminal)
-	if err != nil || !found || event.Payload["diagnostic_code"] != "cloud_turn_incomplete" {
+	if err != nil || !found {
 		return "", err
+	}
+	switch event.Payload["diagnostic_code"] {
+	case "cloud_turn_incomplete", "stream_disconnected":
+	default:
+		return "", nil
 	}
 	// Earlier launchers did not upgrade incomplete turns with auth stderr
 	// or EX_CONFIG to codex_cloud_auth_required.

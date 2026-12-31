@@ -841,6 +841,9 @@ results and any patch guidance in the final assistant message. Read it with
 `agentctl result <id> --content` or `--wait --content`. Set
 `selector.settings.handoff_contract` to `none` for unchanged prompt bytes.
 `--plan` shows `handoff_contract` and, for `default`, the exact `handoff_footer`.
+New default launches record `progress_reminder: true` in the frozen cloud
+target and SSH launch receipt. Replayed default plans without that flag use
+the earlier footer without the three-minute reminder.
 Follow-ups never append this footer.
 
 Codex Cloud plans show prompt-free argv, launch environment and the
@@ -863,9 +866,12 @@ thread with `codex exec resume --cloud --skip-git-repo-check --json
 THREAD -`. It reuses the frozen launcher, so a pooled turn stays on its
 account, and omits `--env` and `-m`, which Codex 0.176 and later refuse
 on resume because the thread keeps its environment and model. After a
-verified `cloud_turn_incomplete` with a cloud thread UUID, inspect the remote
-thread before explicitly continuing with a new key. The remote turn may
-still be running. Authentication failures, explicit turn failures and
+verified `stream_disconnected` or `cloud_turn_incomplete` with a cloud thread
+UUID, inspect the remote thread and wait for any active turn to finish before
+explicitly continuing with a new key. Without a verified thread receipt,
+that execution cannot be continued even after the turn finishes. A resume that reports `cloud_turn_active`
+before a receipt is retryable from the prior execution with another new key
+once remote work ends. Neither error triggers an automatic retry. Authentication failures, explicit turn failures and
 cancellations remain ineligible. Live steering is unavailable.
 A completed local execution
 means the launcher reported `turn.completed` and exited successfully.

@@ -170,6 +170,11 @@ func (a *app) awaitTimeoutError(ctx context.Context, c common, execution model.E
 			WithDetail("observation_age_seconds", age)
 		return err, orphaned, true
 	}
+	if execution.ProviderQueued() && execution.Admission.HostLoad != nil {
+		h := execution.Admission.HostLoad
+		message := fmt.Sprintf("await deadline elapsed while queued for host load (load5 %g, waiting for load5 below %g, polling every %d ms)", h.Load5, h.ReleaseBelow, h.PollIntervalMS)
+		return outcomeError(output.CodeTimeout, message, execution).WithDetail("diagnostic_code", "admission_wait").WithDetail("stalled", false), execution, false
+	}
 	age := executionQuietAge(execution, a.now())
 	threshold := defaultStallThreshold
 	if stallTimeoutSet && stallTimeout > 0 {

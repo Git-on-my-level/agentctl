@@ -117,9 +117,12 @@ func cloudPromptValid(prompt []byte) bool {
 	return utf8.Valid(prompt) && bytes.IndexByte(prompt, 0) < 0
 }
 
-const codexCloudHandoffFooter = "\n\n---\nagentctl handoff contract:\n" +
-	"Codex Cloud mounts .git read-only. Do not rely on git push or gh pr create.\n" +
-	"In your final assistant message, summarize changes, verification and test results, and any patch or diff guidance needed to apply the work. agentctl returns this message via result --content or --wait --content.\n"
+const codexCloudHandoffIntro = "\n\n---\nagentctl handoff contract:\n" +
+	"Codex Cloud mounts .git read-only. Do not rely on git push or gh pr create.\n"
+const codexCloudHandoffSummary = "In your final assistant message, summarize changes, verification and test results, and any patch or diff guidance needed to apply the work. agentctl returns this message via result --content or --wait --content.\n"
+const codexCloudHandoffFooter = codexCloudHandoffIntro +
+	"Send brief progress messages between steps and avoid commands that stay silent for more than 3 minutes (openai/codex#71581).\n" +
+	codexCloudHandoffSummary
 
 // Use the frozen contract for plan replay. Older Codex launches had no footer.
 func cloudHandoffFooter(harness string, cloud model.CloudTarget) string {
@@ -128,6 +131,9 @@ func cloudHandoffFooter(harness string, cloud model.CloudTarget) string {
 	}
 	switch harness {
 	case "codex-cloud":
+		if !cloud.ProgressReminder {
+			return codexCloudHandoffIntro + codexCloudHandoffSummary
+		}
 		return codexCloudHandoffFooter
 	case "claude-cloud":
 		return claudeCloudHandoffFooter(cloud.RunTag)

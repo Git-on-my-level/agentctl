@@ -492,6 +492,16 @@
         "bucket": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"},
         "priority": {"enum": ["interactive", "background"]},
         "phase": {"enum": ["planned", "queued", "granted", "bypassed", "disabled", "cancelled", "aborted"]},
+        "host_load": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["load5", "release_below", "poll_interval_ms"],
+          "properties": {
+            "load5": {"type": "number", "minimum": 0},
+            "release_below": {"type": "number", "exclusiveMinimum": 0},
+            "poll_interval_ms": {"type": "integer", "minimum": 1}
+          }
+        },
         "position": {"type": "integer", "minimum": 1},
         "window": {"type": "integer", "minimum": 1},
         "granted_at": {"type": "string", "format": "date-time"},

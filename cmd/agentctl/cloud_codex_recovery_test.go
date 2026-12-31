@@ -17,6 +17,7 @@ const incompleteCloudStart = `printf '%s\n' '{"type":"thread.started","thread_id
 
 func TestCodexCloudExplicitIncompleteRecovery(t *testing.T) {
 	for _, tc := range []struct{ name, stderr, code string }{
+		{"cloud stream ended", "echo 'Error: app-server stream disconnected: Cloud stream ended. Reopen the conversation to reconnect.' >&2", "stream_disconnected"},
 		{"clean EOF", "exit 0", "native_execution_failed"},
 		{"legacy generic failure", "echo 'opaque warning' >&2", "native_execution_failed"},
 		{"stream loss", "echo 'opaque warning' >&2\necho 'stream disconnected before completion: private-value' >&2", "stream_disconnected"},
@@ -36,7 +37,7 @@ fi
 			id := failureExecutionIDFromOutput(t, failure)
 			if tc.code == "stream_disconnected" {
 				_, status := f.command(t, "", "status", id)
-				for _, want := range []string{`"kind":"network"`, `"retryable":true`, `"stderr":{"code":"stream_disconnected"`, "Check the session before retrying"} {
+				for _, want := range []string{`"kind":"network"`, `"retryable":true`, `"stderr":{"code":"stream_disconnected"`, "Remote work may still be running", "Use continue only if this execution has a verified thread receipt and the remote turn has finished."} {
 					if !strings.Contains(status, want) || strings.Contains(status, "private-value") {
 						t.Fatalf("status missing %q or leaked stderr: %s", want, status)
 					}
@@ -75,6 +76,9 @@ echo 'stream disconnected before completion' >&2`},
 			code, failure := f.invoke("original", "--wait")
 			if code == 0 {
 				t.Fatalf("delegate succeeded: %s", failure)
+			}
+			if tc.name == "missing receipt" && !strings.Contains(failure, "only if this execution has a verified thread receipt") {
+				t.Fatalf("missing receipt guidance: %s", failure)
 			}
 			id := failureExecutionIDFromOutput(t, failure)
 			if code, out := f.command(t, "more", "continue", id, "--request-key", "follow", "--prompt-stdin"); code != 5 || !strings.Contains(out, "continue_route_unavailable") || f.launches(t) != 1 {
@@ -135,5 +139,42 @@ exit 1`
 	}
 	if code, out := f.command(t, "more", "continue", id, "--request-key", "follow", "--prompt-stdin"); code != 5 || !strings.Contains(out, "continue_route_unavailable") || f.launches(t) != 1 {
 		t.Fatalf("continue %d: %s", code, out)
+	}
+}
+
+func TestCodexCloudActiveResume(t *testing.T) {
+	f := cloudFixture(t, "codex-cloud", "git@github.com:owner/project.git", `if [ "$2" = "resume" ] && [ ! -f finished ]; then
+  echo 'private-value' >&2
+  echo 'Error: remote thread already has an active turn' >&2
+  exit 1
+fi
+`+codexCloudJSONL, false)
+	code, out := f.invoke("original", "--wait")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	id := resultID(t, out)
+	follow := func(key string) (int, string) {
+		return f.command(t, "follow up", "continue", id, "--request-key", key, "--prompt-stdin", "--wait")
+	}
+	code, failure := follow("early")
+	if code != 11 || !strings.Contains(failure, `"code":"cloud_turn_active"`) || !strings.Contains(failure, `"retryable":true`) || strings.Contains(failure, "private-value") {
+		t.Fatalf("early resume %d: %s", code, failure)
+	}
+	failedID := failureExecutionIDFromOutput(t, failure)
+	for _, command := range []string{"status", "await"} {
+		_, out := f.command(t, "", command, failedID)
+		if !strings.Contains(out, `"code":"cloud_turn_active"`) || !strings.Contains(out, `"stderr":{"code":"unclassified"`) || !strings.Contains(out, "Wait for it to finish") || strings.Contains(out, "private-value") {
+			t.Fatalf("%s: %s", command, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(f.root, "finished"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := follow("early"); code != 11 || f.launches(t) != 2 {
+		t.Fatalf("replay %d: %s", code, out)
+	}
+	if code, out := follow("later"); code != 0 || f.launches(t) != 3 {
+		t.Fatalf("retry %d: %s", code, out)
 	}
 }
