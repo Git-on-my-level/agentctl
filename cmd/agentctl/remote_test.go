@@ -1570,6 +1570,13 @@ func TestRemoteCodexPlanReplaysReportedHandoffOffline(t *testing.T) {
 			if code != 0 || !strings.Contains(plan, `"reused":true`) || strings.Contains(plan, "handoff_footer") != (contract == "default") || strings.Contains(plan, "handoff_contract") != (contract != "") {
 				t.Fatalf("replay %d %s", code, plan)
 			}
+			if contract == "default" {
+				// A pre-upgrade receipt reported only the contract.
+				legacy, _ := json.Marshal(codexCloudHandoffIntro + codexCloudHandoffSummary)
+				if !strings.Contains(plan, `"handoff_footer":`+string(legacy)) {
+					t.Fatalf("legacy footer changed: %s", plan)
+				}
+			}
 			if contract != "" && (!strings.Contains(plan, `"handoff_contract":"`+contract+`"`) || !strings.Contains(plan, codexCloudCollection)) {
 				t.Fatalf("missing reported contract: %s", plan)
 			}

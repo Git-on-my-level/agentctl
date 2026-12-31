@@ -44,8 +44,9 @@ Rules for changes that touch stored records:
 oldest and newest earlier releases in the epoch, since an owner can outlive
 several updates. It runs foreground and detached owners and a supervisor from that
 release, replaces the executable, restarts the supervisor, writes every subscription scope
-from the new release, and requires the owners to complete. It uses a fixture Cursor
-harness, so harness-specific paths such as steering are not covered.
+from the new release, and requires the owners to complete. It also checks that the older binary can read a Codex Cloud
+`cloud_turn_active` outcome written by the new release. These checks use
+fixture launchers and do not exercise live provider sessions.
 
 ## Managed macOS upgrades
 

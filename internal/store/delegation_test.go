@@ -181,11 +181,12 @@ func TestDelegationRecoversRemoteHandoffContractDroppedByLegacyProjection(t *tes
 	id, _ := ids.ParseExecutionID("exec-abandon-abandon-abandon-abandon-abandon-aisle")
 	host, _ := ids.ParseHostID("host-yard-total-plastic-uncover-drip-angry")
 	initial.Delegation.RemotePlan = &model.DelegationRemotePlan{
-		Host:            "m1-mac-studio",
-		SSHDestination:  "m1-mac-studio",
-		OriginHostID:    host,
-		ExecutionID:     id,
-		HandoffContract: "default",
+		Host:             "m1-mac-studio",
+		SSHDestination:   "m1-mac-studio",
+		OriginHostID:     host,
+		ExecutionID:      id,
+		HandoffContract:  "default",
+		ProgressReminder: true,
 	}
 	mutation := contracts.MutationKey{Scope: "execution:delegate", Key: "remote-handoff-01", InputDigest: hash('b')}
 	created, _, err := j.CreateExecution(ctx, initial, mutation)
@@ -199,6 +200,7 @@ func TestDelegationRecoversRemoteHandoffContractDroppedByLegacyProjection(t *tes
 			binding := *rewritten.Delegation
 			remote := *binding.RemotePlan
 			remote.HandoffContract = contract
+			remote.ProgressReminder = false
 			binding.RemotePlan = &remote
 			rewritten.Delegation = &binding
 			body, e := json.Marshal(rewritten)
@@ -213,7 +215,7 @@ func TestDelegationRecoversRemoteHandoffContractDroppedByLegacyProjection(t *tes
 	}
 	rewrite("")
 	recovered, err := j.GetExecution(ctx, created.ID)
-	if err != nil || recovered.Delegation == nil || recovered.Delegation.RemotePlan == nil || recovered.Delegation.RemotePlan.HandoffContract != "default" {
+	if err != nil || recovered.Delegation == nil || recovered.Delegation.RemotePlan == nil || recovered.Delegation.RemotePlan.HandoffContract != "default" || !recovered.Delegation.RemotePlan.ProgressReminder {
 		t.Fatalf("GetExecution recovered=%#v error=%v", recovered.Delegation, err)
 	}
 	byMutation, ok, err := j.GetExecutionByMutation(ctx, mutation)

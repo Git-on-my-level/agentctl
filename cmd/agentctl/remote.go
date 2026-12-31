@@ -221,7 +221,8 @@ func remoteResult(body []byte) (json.RawMessage, *output.Error) {
 }
 
 type remoteReceipt struct {
-	HandoffContract string `json:"handoff_contract"`
+	HandoffContract  string `json:"handoff_contract"`
+	ProgressReminder bool   `json:"progress_reminder,omitempty"`
 
 	CloudReceipt  *model.CloudReceipt         `json:"cloud_receipt"`
 	RecoveryChain []ids.ExecutionID           `json:"recovery_chain"`
@@ -455,6 +456,7 @@ func (a *app) recordRemote(ctx context.Context, renderer output.Renderer, c comm
 	resolved.Host = host
 	binding := &model.DelegationBinding{RemotePlan: &model.DelegationRemotePlan{Host: host, SSHDestination: destination, ExecutionID: receipt.ID, OriginHostID: receipt.OriginHostID}, RequestSHA256: mutation.InputDigest, ConfigurationSHA256: receipt.Provenance.ConfigurationSHA256, Requested: requested, RequestKey: key, Resolved: resolved, Defaulted: append([]string{}, receipt.Provenance.Defaulted...), Capacity: receipt.Capacity, Continuation: receipt.Continuation}
 	binding.RemotePlan.HandoffContract = receipt.HandoffContract
+	binding.RemotePlan.ProgressReminder = receipt.ProgressReminder
 	if err := binding.Validate(); err != nil {
 		return body.problem(delegateError(output.CodeRemoteFailure, "delegate_remote_receipt_invalid", "remote resolution binding is invalid"))
 	}

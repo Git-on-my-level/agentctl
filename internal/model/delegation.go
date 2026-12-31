@@ -40,7 +40,8 @@ type DelegationRemotePlan struct {
 	OriginHostID   ids.HostID      `json:"origin_host_id"`
 	// Only a destination that reported the first-turn Codex contract can
 	// attest to it. Older destinations and legacy bindings leave this empty.
-	HandoffContract string `json:"handoff_contract,omitempty"`
+	HandoffContract  string `json:"handoff_contract,omitempty"`
+	ProgressReminder bool   `json:"progress_reminder,omitempty"`
 }
 
 func (e Execution) RemoteForwarded() bool {
@@ -134,7 +135,8 @@ type CloudTarget struct {
 	EnvironmentKey string `json:"environment_key,omitempty"`
 	Account        string `json:"account,omitempty"`
 	// HandoffContract is "default" or "none" for codex-cloud or claude-cloud.
-	HandoffContract string `json:"handoff_contract,omitempty"`
+	HandoffContract  string `json:"handoff_contract,omitempty"`
+	ProgressReminder bool   `json:"progress_reminder,omitempty"`
 	// RunTag is the 8-hex-character Agentctl-Run trailer value of a
 	// claude-cloud launch, derived from the profile and request key.
 	RunTag string      `json:"run_tag,omitempty"`
@@ -292,6 +294,9 @@ func (b DelegationBinding) Validate() error {
 		}
 	}
 	if r := b.RemotePlan; r != nil {
+		if r.ProgressReminder && r.HandoffContract != delegation.HandoffContractDefault {
+			return errors.New("invalid remote progress reminder")
+		}
 		if r.HandoffContract != "" && (b.Resolved.Harness != "codex-cloud" || b.Continuation != nil ||
 			(r.HandoffContract != delegation.HandoffContractDefault && r.HandoffContract != delegation.HandoffContractNone)) {
 			return errors.New("invalid remote handoff contract")

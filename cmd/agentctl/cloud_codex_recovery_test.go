@@ -37,7 +37,7 @@ fi
 			id := failureExecutionIDFromOutput(t, failure)
 			if tc.code == "stream_disconnected" {
 				_, status := f.command(t, "", "status", id)
-				for _, want := range []string{`"kind":"network"`, `"retryable":true`, `"stderr":{"code":"stream_disconnected"`, "remote turn may still be running", "wait for the turn to finish before using continue"} {
+				for _, want := range []string{`"kind":"network"`, `"retryable":true`, `"stderr":{"code":"stream_disconnected"`, "Remote work may still be running", "Use continue only if this execution has a verified thread receipt and the remote turn has finished."} {
 					if !strings.Contains(status, want) || strings.Contains(status, "private-value") {
 						t.Fatalf("status missing %q or leaked stderr: %s", want, status)
 					}
@@ -76,6 +76,9 @@ echo 'stream disconnected before completion' >&2`},
 			code, failure := f.invoke("original", "--wait")
 			if code == 0 {
 				t.Fatalf("delegate succeeded: %s", failure)
+			}
+			if tc.name == "missing receipt" && !strings.Contains(failure, "only if this execution has a verified thread receipt") {
+				t.Fatalf("missing receipt guidance: %s", failure)
 			}
 			id := failureExecutionIDFromOutput(t, failure)
 			if code, out := f.command(t, "more", "continue", id, "--request-key", "follow", "--prompt-stdin"); code != 5 || !strings.Contains(out, "continue_route_unavailable") || f.launches(t) != 1 {
@@ -161,7 +164,7 @@ fi
 	failedID := failureExecutionIDFromOutput(t, failure)
 	for _, command := range []string{"status", "await"} {
 		_, out := f.command(t, "", command, failedID)
-		if !strings.Contains(out, `"stderr":{"code":"cloud_turn_active"`) || !strings.Contains(out, "Wait for it to finish") || strings.Contains(out, "private-value") {
+		if !strings.Contains(out, `"code":"cloud_turn_active"`) || !strings.Contains(out, `"stderr":{"code":"unclassified"`) || !strings.Contains(out, "Wait for it to finish") || strings.Contains(out, "private-value") {
 			t.Fatalf("%s: %s", command, out)
 		}
 	}

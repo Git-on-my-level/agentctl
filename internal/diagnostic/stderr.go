@@ -18,7 +18,7 @@ type Stderr struct {
 	Bytes int    `json:"bytes"`
 }
 
-const CodexCloudDisconnectMessage = "Codex Cloud stream disconnected. The remote turn may still be running. Check the session before retrying and wait for the turn to finish before using continue."
+const CodexCloudDisconnectMessage = "Codex Cloud stream disconnected. Remote work may still be running. Use continue only if this execution has a verified thread receipt and the remote turn has finished."
 
 const CodexCapacityMessage = "Selected model is at capacity. Please try a different model."
 

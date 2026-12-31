@@ -2652,6 +2652,13 @@ func buildOutcome(execution model.Execution, result adapter.Result, now time.Tim
 			}
 			message := allowlistedFailureMessage(model.OutcomeFailure{Code: code, Category: category, Source: execution.Adapter, NativeCode: nativeCode, Message: raw})
 			message, _ = boundedOutcomeText(message, model.NativeFailureMessageLimit)
+			// Older same-epoch readers validate stderr codes against a closed list.
+			// Keep the specific failure code and the original line's hash and size.
+			if stderrDiagnostic != nil && stderrDiagnostic.Code == "cloud_turn_active" {
+				correlation := *stderrDiagnostic
+				correlation.Code = "unclassified"
+				stderrDiagnostic = &correlation
+			}
 			outcome.Failure = &model.OutcomeFailure{Code: code, Kind: kind, Source: execution.Adapter, Retryable: retryable, Message: message, Category: category, NativeCode: nativeCode, Stderr: stderrDiagnostic}
 		}
 		if outcome.Content != nil || outcome.Failure != nil {
