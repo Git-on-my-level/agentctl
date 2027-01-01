@@ -64,6 +64,7 @@ func helpTopics() map[string]commandHelp {
 				"at load5 >= 1 per CPU portable work prefers its cloud pool, other native launches queue. status shows admission.host_load and the release threshold. --keep-local records the reason and bypasses load only",
 				"Codex coding delegates in linked Git worktrees grant --add-dir for shared and worktree Git metadata. read_only never adds writable paths",
 				"foreground ownership and no execution timeout by default; --detach survives parent exit and excludes --wait",
+				"OpenCode with explicit selector.model and label review or *-review defaults to 15m, logs private diagnostics and retries an unknown failure once on the same model",
 				"local plans never write state; remote native delegation uses SSH and always detaches",
 				"capacity pools, permissions, provider, cloud, and SSH contracts: agentctl help portable structured-delegation",
 			},
@@ -333,22 +334,23 @@ Example:
   agentctl delegate --request-file request.json --prompt-file task.md --wait --content
 
 Flags:
-  --work NAME          Routing policy work type
-  --state NAME         Placement state for --work (default code_only)
-  --keep-local REASON  Bypass host load and record the reason in the journal
-  --cwd PATH           Working directory; prompt files must be inside it
-  --plan               Show the resolved launch without starting it
-  --detach             Return an execution ID now; collect it with await
-  --wait               Block until the work succeeds or fails
-  --content            With --wait, print only the answer text
-  --timeout DURATION   Execution limit (default none)
-  --label NAME         Searchable label, repeatable; not a request field
+  --work NAME          Work type
+  --state NAME         Placement (default code_only)
+  --keep-local REASON  Bypass host load, record reason
+  --cwd PATH           Working directory containing prompt files
+  --plan               Preview launch
+  --detach             Return ID for await
+  --wait               Wait for outcome
+  --content            With --wait, print only the answer
+  --timeout DURATION   Execution limit (OpenCode reviews default to 15m)
+  --label NAME         Repeatable search label
+                       For explicit OpenCode models, review or *-review enables
+                       private diagnostics and one same-model unknown-failure retry
   --authority auto|native|multica
   --anx-card card:SLUG
   --require-result-source SOURCE, --min-result-bytes N   With --wait
 
-Retry with the same request_key and inputs: it recovers the original work and
-never launches twice. A new key starts new work.
+Same request_key and inputs recover the original work. New key starts new work.
 
 Pools, permissions, providers, cloud, and SSH:
   agentctl help portable structured-delegation

@@ -33,6 +33,7 @@ import (
 )
 
 type runOptions struct {
+	review                  bool
 	work, state, keepLocal  string
 	automaticContinuationOf *ids.ExecutionID
 	retryOf                 *ids.ExecutionID
@@ -390,6 +391,13 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 		mutation = *opts.mutationOverride
 	}
 	execution.Delegation = opts.delegation
+	if opts.review && opts.reservedExecution.IsZero() {
+		execution.ReviewLog, err = reviewLogPath(journal.Path())
+		if err != nil {
+			journal.Close()
+			return output.NewError(output.CodeInternal, "cannot resolve review log path", false)
+		}
+	}
 	adapter.RecordUsageIdentity(&execution, opts.argv, opts.env, opts.cwd)
 	if opts.reservedExecution.IsZero() {
 		// Recover metadata from a keyed replay before resolving this invocation's
@@ -609,7 +617,27 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			return recoveryClaimContextError(prelaunch, opts.recoveryClaimDeadline)
 		}
 	}
-	launch, err := runtime.Launch(launchCtx, launchRequest)
+	var launch adapter.LaunchResult
+	var launchErr error
+	if execution.ReviewLog != "" {
+		logPath := execution.ReviewLog
+		launchRequest.ReviewExit, launchErr = startReviewLog(launchCtx, execution)
+		if launchErr != nil {
+			launchErr = errors.New("cannot create private review log")
+		}
+		defer func() {
+			if runProblem != nil {
+				runProblem.WithDetail("review_log", logPath)
+			}
+		}()
+	}
+	if launchErr == nil {
+		launch, launchErr = runtime.Launch(launchCtx, launchRequest)
+	}
+	err = launchErr
+	if err != nil && launchRequest.ReviewExit != nil {
+		launchRequest.ReviewExit(adapter.ReviewDiagnostics{State: adapter.StateFailed})
+	}
 	if err != nil {
 		if !childBound {
 			// Start failed, or the native adapter reaped the child after a
@@ -782,11 +810,11 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 				return openProblem
 			}
 			if launchCtx.Err() == nil {
-				autoCapacity := false
+				scheduled := false
 				if opts.scheduledRecovery != nil && waitErr == nil {
-					current.OpenCodeRecovery, autoCapacity = a.planOpenCodeRecovery(c, writeJournal, current, result)
+					current.OpenCodeRecovery, scheduled = a.planOpenCodeRecovery(c, writeJournal, current, result)
 				}
-				if !autoCapacity {
+				if !scheduled {
 					parked, didPark, parkErr := a.parkNativeFailure(c, writeJournal, current, result)
 					if parkErr != nil || didPark {
 						writeJournal.Close()

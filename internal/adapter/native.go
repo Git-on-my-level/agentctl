@@ -91,6 +91,8 @@ type outputParser interface {
 }
 
 type processRecord struct {
+	reviewLastOutput       time.Time
+	reviewTimeoutHint      bool
 	mu                     sync.Mutex
 	cmd                    *exec.Cmd
 	parser                 outputParser
@@ -181,6 +183,14 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 		return
 	}
 	p.mu.Lock()
+	if p.launch.ReviewExit != nil {
+		p.reviewLastOutput = time.Now()
+		// Only inspect diagnostic frames. Answer text can discuss timeouts.
+		if stderr || bytes.Contains(line, []byte(`"error"`)) {
+			prefix := strings.ToLower(string(line[:min(len(line), 4096)]))
+			p.reviewTimeoutHint = p.reviewTimeoutHint || strings.Contains(prefix, "timeout") || strings.Contains(prefix, "timed out")
+		}
+	}
 	if p.maxOutput <= 0 {
 		p.maxOutput = defaultOutputLimit
 	}
@@ -1095,6 +1105,23 @@ func (p *processRecord) finish(err error) {
 		} else {
 			p.result.UsageWindow = codexUsageWindow(p.codexHome, threadID)
 		}
+	}
+	if p.launch.ReviewExit != nil {
+		last := p.reviewLastOutput
+		if last.IsZero() {
+			last = p.startedAt
+		}
+		stream := ReviewDiagnostics{
+			State: p.result.State, ExitCode: p.exitCode, ElapsedMS: time.Since(p.startedAt).Milliseconds(),
+			LastOutputMS: last.Sub(p.startedAt).Milliseconds(), StdoutBytes: p.stdoutBytes, StderrBytes: p.stderrBytes,
+			ProviderClass: p.opencodeProviderErrorType, TimeoutHint: p.reviewTimeoutHint || p.opencodeProviderErrorType == "provider.timeout", Cancelled: p.cancelled || *p.exitCode == 130 || *p.exitCode == 143 || *p.exitCode == -1,
+		}
+		if p.stderrDiagnostic != nil {
+			stream.StderrClass = p.stderrDiagnostic.Code
+		}
+		p.result.Review = &stream
+		p.launch.ReviewExit(stream)
+		p.launch.ReviewExit = nil
 	}
 	applyParseWarning(p.result, p.parseWarnings)
 	p.updatedAt = time.Now().UTC()

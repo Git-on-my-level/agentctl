@@ -221,6 +221,7 @@ func remoteResult(body []byte) (json.RawMessage, *output.Error) {
 }
 
 type remoteReceipt struct {
+	ReviewLog        string `json:"review_log"`
 	HandoffContract  string `json:"handoff_contract"`
 	ProgressReminder bool   `json:"progress_reminder,omitempty"`
 
@@ -549,6 +550,7 @@ func (a *app) statusRemote(ctx context.Context, renderer output.Renderer, execut
 	if problem != nil {
 		return problem
 	}
+	execution.ReviewLog = receipt.ReviewLog
 	execution.State = receipt.State
 	execution.CloudReceipt = receipt.CloudReceipt
 	execution.RecoveryChain = receipt.RecoveryChain

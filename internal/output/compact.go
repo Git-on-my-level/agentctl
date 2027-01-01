@@ -42,6 +42,9 @@ func (r Renderer) compactFailure(err *Error) error {
 			break
 		}
 	}
+	if path, ok := err.Details["review_log"].(string); ok {
+		line.Message += " (review_log " + path + ")"
+	}
 	if cause, ok := err.Details["cause"].(string); ok && cause != "" {
 		line.Message += ": " + cause
 	}

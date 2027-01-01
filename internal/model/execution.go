@@ -506,6 +506,7 @@ type Execution struct {
 	SourceState          *string            `json:"source_state,omitempty"`
 	SourceBindings       []SourceBinding    `json:"source_bindings"`
 	Capabilities         CapabilitySnapshot `json:"capabilities"`
+	ReviewLog            string             `json:"review_log,omitempty"`
 	Labels               []string           `json:"labels,omitempty"`
 	CWD                  *string            `json:"cwd,omitempty"`
 	Repository           *string            `json:"repository,omitempty"`
@@ -778,6 +779,9 @@ func ValidateTransition(previous, next Execution) error {
 	}
 	if previous.KeepLocalReason != next.KeepLocalReason {
 		return errors.New("execution keep_local_reason is immutable")
+	}
+	if previous.ReviewLog != next.ReviewLog {
+		return errors.New("review log reference cannot change")
 	}
 	if !slices.Equal(previous.Labels, next.Labels) {
 		return errors.New("execution labels are immutable")

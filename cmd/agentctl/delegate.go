@@ -919,6 +919,12 @@ func (a *app) executeDelegate(ctx context.Context, renderer output.Renderer, c c
 	admissionRecorded := false
 	run := runOptions{keepLocal: opts.keepLocal, collectionWaiter: opts.wait, env: append([]string(nil), recipe.Env...), adapter: selected.Harness, cwd: cwd, argv: append([]string(nil), recipe.Argv...), preparedPrompt: prompt,
 		plan: opts.plan, timeout: opts.timeout, labels: opts.labels, delegation: binding, mutationOverride: &mutation, admissionReused: &admissionReused, admissionRecorded: &admissionRecorded}
+	if selected.Harness == "opencode" && reviewDelegate(opts, request.Selector.Model) {
+		run.review = true
+		if run.timeout == 0 {
+			run.timeout = reviewTimeout
+		}
+	}
 	if raw := opts.spill; raw != nil {
 		// Preserve run/fanout identity and output. Only the launch recipe changes.
 		run.executionID, run.mutationOverride, run.noStoreResult = raw.executionID, raw.mutationOverride, raw.noStoreResult
@@ -1340,6 +1346,9 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 			if execution.DeadlineAt != nil {
 				result["deadline_at"] = execution.DeadlineAt
 			}
+		}
+		if execution.ReviewLog != "" {
+			result["review_log"] = execution.ReviewLog
 		}
 		if len(execution.RecoveryChain) != 0 {
 			result["recovery_chain"] = execution.RecoveryChain

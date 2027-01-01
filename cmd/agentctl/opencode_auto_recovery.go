@@ -55,7 +55,7 @@ func (a *app) runNativeRecovering(ctx context.Context, renderer output.Renderer,
 	opts.scheduledRecovery = &source
 	problem := a.runNativeOptions(ctx, renderer, c, nil, opts)
 	if !source.ID.IsZero() {
-		a.runOpenCodeRecovery(ctx, c, source)
+		a.runOpenCodeRecovery(ctx, c, source, opts.preparedPrompt)
 		if problem == nil && ctx.Err() != nil {
 			return interruptedRunError(ctx.Err(), source)
 		}
@@ -65,8 +65,17 @@ func (a *app) runNativeRecovering(ctx context.Context, renderer output.Renderer,
 
 // planOpenCodeRecovery runs only for a reaped child and returns a schedule to
 // commit atomically with the physical outcome. The second result selects the
-// automatic path for a scheduled 429. Other eligible 429s park for recovery.
+// automatic path for a scheduled 429 or unknown review failure. Other
+// eligible 429s park for recovery.
 func (a *app) planOpenCodeRecovery(c common, journal *store.Journal, source model.Execution, result adapter.Result) (*model.OpenCodeRecovery, bool) {
+	if source.ReviewLog != "" {
+		if a.getenv("MULTICA_TASK_ID") != "" || c.contextFile != "" || source.RetryOf != nil {
+			return nil, false
+		}
+		if recovery := reviewRecovery(source, result, a.now().UTC()); recovery != nil {
+			return recovery, true
+		}
+	}
 	if source.Authority != model.AuthorityNative || source.Adapter != "opencode" || result.State != adapter.StateFailed ||
 		source.Delegation == nil || source.Delegation.NativePlan == nil || !verifiedOpenCodeExecution(source) ||
 		nativeSessionID(source) == "" || c.contextFile != "" || a.getenv("MULTICA_TASK_ID") != "" {
@@ -196,7 +205,7 @@ func (a *app) openCodeRecoveryEnabled(c common, kind model.OpenCodeRecoveryKind)
 	return flag == nil || *flag
 }
 
-func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Execution) {
+func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Execution, original *promptPayload) {
 	schedule := source.OpenCodeRecovery
 	if source.DeadlineAt != nil {
 		var cancel context.CancelFunc
@@ -206,6 +215,14 @@ func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Ex
 	diagnostic := ""
 	defer func() { a.closeOpenCodeRecovery(c, source.ID, diagnostic) }()
 	if !a.waitOpenCodeRecovery(ctx, c, source) {
+		return
+	}
+	if schedule.Kind == model.OpenCodeReview {
+		if original != nil && a.claimOpenCodeRecovery(ctx, c, source.ID) {
+			if problem := a.retryReview(ctx, c, source, original); problem != nil {
+				diagnostic = openCodeRecoveryLaunchDiagnostic(problem)
+			}
+		}
 		return
 	}
 	if !a.openCodeRecoveryEnabled(c, schedule.Kind) || !a.claimOpenCodeRecovery(ctx, c, source.ID) {
@@ -382,6 +399,9 @@ func (a *app) followOpenCodeRecovery(ctx context.Context, journal *store.Journal
 }
 
 func withRecoveryChain(problem *output.Error, execution model.Execution) *output.Error {
+	if execution.ReviewLog != "" && problem.Details["review_log"] == nil {
+		problem.WithDetail("review_log", execution.ReviewLog)
+	}
 	if len(execution.RecoveryChain) != 0 {
 		problem.WithDetail("recovery_chain", execution.RecoveryChain)
 	}

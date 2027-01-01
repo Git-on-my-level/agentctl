@@ -11,6 +11,7 @@ type OpenCodeRecoveryKind string
 const (
 	OpenCodeRateLimit   OpenCodeRecoveryKind = "rate_limit"
 	OpenCodeFinalAnswer OpenCodeRecoveryKind = "final_answer"
+	OpenCodeReview      OpenCodeRecoveryKind = "review_unknown"
 	OpenCodeRetryLimit                       = 3
 )
 
@@ -23,7 +24,7 @@ const (
 
 func (k OpenCodeRecoveryKind) validAttempt(n int) bool {
 	return k == OpenCodeRateLimit && n >= 1 && n <= OpenCodeRetryLimit ||
-		k == OpenCodeFinalAnswer && n == 1
+		(k == OpenCodeFinalAnswer || k == OpenCodeReview) && n == 1
 }
 
 // OpenCodeRecovery takes effect only after the physical turn has exited.
