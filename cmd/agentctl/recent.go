@@ -91,7 +91,7 @@ func (a *app) recent(ctx context.Context, renderer output.Renderer, c common, ar
 		acks               store.AcknowledgementIndex
 		matched, remaining int
 	)
-	summary := recentUsageSummary{ByAdapter: map[string]int{}, ByAuthority: map[string]int{}, ByState: map[string]int{}, ByCaller: map[string]int{}, ByModel: map[string]int{}, TokenUsageByModel: map[string]model.TokenUsage{}}
+	summary := newRecentUsageSummary()
 	if recentHeaderOnly(opts) && !recentForceFullScan {
 		selected, err = journal.SelectExecutions(ctx, func(headers []store.ExecutionHeader) []ids.ExecutionID {
 			partial := make([]model.Execution, len(headers))
@@ -167,7 +167,7 @@ func (a *app) recent(ctx context.Context, renderer output.Renderer, c common, ar
 	}
 	if opts.summary {
 		result["summary"] = summary
-		lines = append(lines, output.Line{Lead: "recent.summary", Fields: []output.Field{{Name: "total", Value: matched}, {Name: "unreconciled", Value: summary.Unreconciled}, {Name: "by_adapter", Value: summary.ByAdapter}, {Name: "by_authority", Value: summary.ByAuthority}, {Name: "by_state", Value: summary.ByState}, {Name: "by_caller", Value: summary.ByCaller}, {Name: "by_model", Value: summary.ByModel}, {Name: "token_usage_by_model", Value: summary.TokenUsageByModel}}})
+		lines = append(lines, output.Line{Lead: "recent.summary", Fields: []output.Field{{Name: "total", Value: matched}, {Name: "unreconciled", Value: summary.Unreconciled}, {Name: "by_adapter", Value: summary.ByAdapter}, {Name: "by_authority", Value: summary.ByAuthority}, {Name: "by_state", Value: summary.ByState}, {Name: "by_caller", Value: summary.ByCaller}, {Name: "by_model", Value: summary.ByModel}, {Name: "token_usage_by_model", Value: summary.TokenUsageByModel}, {Name: "token_usage_by_account", Value: summary.TokenUsageByAccount}, {Name: "runs_without_token_usage_by_adapter", Value: summary.RunsWithoutTokenUsageByAdapter}}})
 	}
 	if err := renderer.Success(output.Success{Result: result, Lines: lines}); err != nil {
 		return output.Wrap(output.CodeInternal, "write recent executions", false, err)
@@ -213,6 +213,18 @@ func selectRecent(executions []model.Execution, opts recentOptions, cursor *rece
 				usage := summary.TokenUsageByModel[modelName]
 				usage.Add(*execution.TokenUsage)
 				summary.TokenUsageByModel[modelName] = usage
+				account := execution.UsageAccount
+				if account == "" && execution.Delegation != nil && execution.Delegation.Capacity != nil {
+					account = execution.Delegation.Capacity.Account
+				}
+				if account == "" {
+					account = execution.Adapter
+				}
+				usage = summary.TokenUsageByAccount[account]
+				usage.Add(*execution.TokenUsage)
+				summary.TokenUsageByAccount[account] = usage
+			} else if execution.State.Terminal() {
+				summary.RunsWithoutTokenUsageByAdapter[execution.Adapter]++
 			}
 			if acks.Unreconciled(execution) {
 				summary.Unreconciled++
@@ -229,14 +241,26 @@ func selectRecent(executions []model.Execution, opts recentOptions, cursor *rece
 	return page, matched, remaining
 }
 
+func newRecentUsageSummary() recentUsageSummary {
+	return recentUsageSummary{
+		ByAdapter: map[string]int{}, ByAuthority: map[string]int{}, ByState: map[string]int{},
+		ByCaller: map[string]int{}, ByModel: map[string]int{},
+		TokenUsageByModel:              map[string]model.TokenUsage{},
+		TokenUsageByAccount:            map[string]model.TokenUsage{},
+		RunsWithoutTokenUsageByAdapter: map[string]int{},
+	}
+}
+
 type recentUsageSummary struct {
-	ByAdapter         map[string]int              `json:"by_adapter"`
-	ByAuthority       map[string]int              `json:"by_authority"`
-	ByState           map[string]int              `json:"by_state"`
-	ByCaller          map[string]int              `json:"by_caller"`
-	ByModel           map[string]int              `json:"by_model"`
-	TokenUsageByModel map[string]model.TokenUsage `json:"token_usage_by_model"`
-	Unreconciled      int                         `json:"unreconciled"`
+	ByAdapter                      map[string]int              `json:"by_adapter"`
+	ByAuthority                    map[string]int              `json:"by_authority"`
+	ByState                        map[string]int              `json:"by_state"`
+	ByCaller                       map[string]int              `json:"by_caller"`
+	ByModel                        map[string]int              `json:"by_model"`
+	TokenUsageByAccount            map[string]model.TokenUsage `json:"token_usage_by_account"`
+	RunsWithoutTokenUsageByAdapter map[string]int              `json:"runs_without_token_usage_by_adapter"`
+	TokenUsageByModel              map[string]model.TokenUsage `json:"token_usage_by_model"`
+	Unreconciled                   int                         `json:"unreconciled"`
 }
 
 // Cursors carry a creation boundary, not a persisted snapshot. State and

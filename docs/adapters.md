@@ -1260,3 +1260,19 @@ entry makes it `degraded`: exit 0 with `cloud_auth_account_required`,
 `cloud_auth_expiring_soon` or `cloud_auth_unverified` warnings carrying
 each account's `refresh_command` and `guardrail`. Text output adds
 `config.cloud_auth` and one `config.cloud_auth_check` line per entry.
+
+## Subscription token accounting
+
+Codex sums the numeric usage in `turn.completed` and `turn.failed` events,
+including turns followed by a failed rollout check or a nonzero process exit.
+Input subtracts cached input with a floor of zero. Cached input, cache writes,
+output and reasoning output have separate counters. The adapter reads the last
+rate limits in the bounded tail of the thread rollout for `usage_window`.
+Missing or unreadable usage data leaves the run outcome unchanged. Cumulative
+thread totals are excluded because a resumed thread can span executions.
+
+Claude Code takes the last stream JSON `result` as the run total. Input and
+output come directly from the result. Cache reads and cache creation populate
+the respective cache counters. Usage metadata contains only counters.
+
+Subscription runs have $0 marginal cost and are counted in tokens only.

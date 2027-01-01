@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Git-on-my-level/agentctl/internal/cloudauth"
+	"github.com/Git-on-my-level/agentctl/internal/model"
 )
 
 const (
@@ -497,4 +499,85 @@ func validCodexAdditionalPermissions(raw any) bool {
 		}
 	}
 	return requested
+}
+
+// Read only the bounded tail of this thread. Usage is advisory and independent
+// of the launch checkpoint used for policy verification.
+func codexUsageWindow(home, threadID string) *model.UsageWindow {
+	if home == "" || !validCodexThreadID(threadID) {
+		return nil
+	}
+	file, found, err := latestCodexRollout(home, threadID)
+	if err != nil || !found {
+		return nil
+	}
+	f, err := os.Open(file.Path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() != file.Size {
+		return nil
+	}
+	offset := max(0, file.Size-codexRolloutMaxLineBytes)
+	scanner := bufio.NewScanner(io.NewSectionReader(f, offset, file.Size-offset))
+	scanner.Buffer(make([]byte, 64<<10), codexRolloutMaxLineBytes)
+	if offset > 0 {
+		// Discard a potentially partial first record.
+		scanner.Scan()
+	}
+	var last json.RawMessage
+	for records := 0; scanner.Scan(); records++ {
+		if records >= codexRolloutMaxRecords {
+			return nil
+		}
+		var event struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Type   string          `json:"type"`
+				Limits json.RawMessage `json:"rate_limits"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &event) == nil && event.Type == "event_msg" && event.Payload.Type == "token_count" && len(event.Payload.Limits) > 0 {
+			last = event.Payload.Limits
+		}
+	}
+	if scanner.Err() != nil {
+		return nil
+	}
+	return codexRateLimits(last)
+}
+
+func codexRateLimits(raw json.RawMessage) *model.UsageWindow {
+	type limit struct {
+		Percent *float64 `json:"used_percent"`
+		Minutes int64    `json:"window_minutes"`
+		Reset   int64    `json:"resets_at"`
+	}
+	var limits struct {
+		Plan               string `json:"plan_type"`
+		Primary, Secondary limit
+	}
+	if json.Unmarshal(raw, &limits) != nil {
+		return nil
+	}
+	reset := func(seconds int64) *time.Time {
+		if seconds <= 0 || seconds > 253402300799 {
+			return nil
+		}
+		t := time.Unix(seconds, 0).UTC()
+		return &t
+	}
+	w := model.UsageWindow{
+		PrimaryUsedPercent: limits.Primary.Percent, PrimaryWindowMinutes: limits.Primary.Minutes, PrimaryResetsAt: reset(limits.Primary.Reset),
+		SecondaryUsedPercent: limits.Secondary.Percent, SecondaryWindowMinutes: limits.Secondary.Minutes, SecondaryResetsAt: reset(limits.Secondary.Reset),
+	}
+	if model.ValidUsageIdentifier(limits.Plan) {
+		w.Plan = limits.Plan
+	}
+	if w == (model.UsageWindow{}) || w.Validate() != nil {
+		return nil
+	}
+	return &w
 }

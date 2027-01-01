@@ -166,3 +166,23 @@ func TestRecentExportSummaryCallerAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestRecentSummaryUsageAccounts(t *testing.T) {
+	legacy := &model.DelegationBinding{Capacity: &model.DelegationCapacity{Account: "pool-a"}}
+	usage := &model.TokenUsage{Input: 3}
+	rows := []model.Execution{
+		{Adapter: "codex", UsageAccount: "codex-2", Delegation: legacy, TokenUsage: usage},
+		{Adapter: "codex", UsageAccount: "codex-2", TokenUsage: usage},
+		{Adapter: "codex", Delegation: legacy, TokenUsage: usage},
+		{Adapter: "claude-code", TokenUsage: usage},
+		{Adapter: "codex", State: model.StateFailed},
+		{Adapter: "codex", State: model.StateRunning},
+		{Adapter: "codex", State: model.StateCompleted, TokenUsage: &model.TokenUsage{}},
+	}
+	summary := newRecentUsageSummary()
+	selectRecent(rows, recentOptions{summary: true}, nil, time.Now(), store.AcknowledgementIndex{}, &summary)
+	accounts := summary.TokenUsageByAccount
+	if len(accounts) != 4 || accounts["codex-2"].Input != 6 || accounts["pool-a"].Input != 3 || accounts["claude-code"].Input != 3 || summary.TokenUsageByModel["unknown"].Input != 12 || summary.RunsWithoutTokenUsageByAdapter["codex"] != 1 {
+		t.Fatalf("summary = %+v", summary)
+	}
+}

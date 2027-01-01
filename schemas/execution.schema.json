@@ -419,6 +419,21 @@
         }
       }
     },
+    "usage_account": {"type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$"},
+    "billing": {"const": "subscription"},
+    "usage_window": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plan": {"type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$"},
+        "primary_used_percent": {"type": "number", "minimum": 0, "maximum": 100},
+        "primary_window_minutes": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "primary_resets_at": {"type": "string", "format": "date-time"},
+        "secondary_used_percent": {"type": "number", "minimum": 0, "maximum": 100},
+        "secondary_window_minutes": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "secondary_resets_at": {"type": "string", "format": "date-time"}
+      }
+    },
     "token_usage": {"$ref": "#/$defs/token_usage"},
     "keep_local_reason": {"type":"string", "minLength":1, "maxLength":256},
     "admission": {"$ref": "#/$defs/provider_admission"},

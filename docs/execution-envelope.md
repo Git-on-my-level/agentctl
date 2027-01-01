@@ -74,6 +74,18 @@ fingerprints follow [Identifiers](identifiers.md).
 Optional `token_usage` retains native numeric input, output, cache read/write and
 reasoning counters, never token or reasoning text. Aggregation is bounded by the
 exact-JSON-integer range; `saturated: true` explicitly marks an exceeded bound.
+Delegated executions record a short `usage_account` label. A pool account takes
+precedence over the effective Codex or Claude home basename, the OpenCode model
+provider, or the harness label. Remote receipts use routing information available
+locally. `billing: "subscription"` identifies Codex, Codex Cloud, Claude Code,
+Claude Cloud and OpenCode with Morph. These runs have $0 marginal cost and are
+counted in tokens only.
+
+Optional `usage_window` records the last Codex rollout rate-limit snapshot.
+`plan` is a short identifier. Each of `primary` and `secondary` can supply
+`_used_percent`, `_window_minutes` and `_resets_at` (UTC RFC3339). Zero percent
+is a valid reading. The percentages describe account usage at that point in time.
+
 Optional `rate_limit` retains
 the latest structured OpenCode 429 retry: attempt, `retry_after_ms`,
 `next_retry_at`, an allowlisted content-free provider error type and numeric

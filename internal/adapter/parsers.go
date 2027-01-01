@@ -108,6 +108,10 @@ func codexStructuredFailure(line []byte) (parsedObservation, bool) {
 	if message == "" && code == "" {
 		return parsedObservation{}, false
 	}
+	var usage *TokenUsage
+	if source == "turn.failed" {
+		usage = subscriptionUsage(value, true)
+	}
 	data := map[string]any{"family": "codex", "failure_structured": true}
 	if code != "" {
 		data["native_code"] = code
@@ -116,6 +120,7 @@ func codexStructuredFailure(line []byte) (parsedObservation, bool) {
 		SessionID:   firstString(value, "thread_id"),
 		Kind:        "terminal",
 		SourceState: source,
+		TokenUsage:  usage,
 		State:       StateFailed,
 		Liveness:    LivenessExited,
 		Terminal:    true,
@@ -628,6 +633,9 @@ func parseAgentJSON(line []byte, stderr bool, family string, sessionKeys, termin
 	}
 	typ := strings.ToLower(firstString(value, "type", "event", "kind", "subtype", "status"))
 	obs.SourceState = boundedString(typ, 128)
+	if family == "codex" && (typ == "turn.completed" || typ == "turn.failed") || family == "claude" && typ == "result" {
+		obs.TokenUsage = subscriptionUsage(value, family == "codex")
+	}
 	if obs.SourceState == "" {
 		obs.SourceState = family + ".observation"
 	}
@@ -1101,6 +1109,34 @@ func opencodeSafeProviderErrorType(value string) string {
 		return "unclassified"
 	}
 	return value
+}
+
+func subscriptionUsage(event map[string]any, codex bool) *TokenUsage {
+	raw, _ := event["usage"].(map[string]any)
+	usage := &TokenUsage{}
+	fields := map[string]*int64{"input_tokens": &usage.Input, "output_tokens": &usage.Output}
+	if codex {
+		fields["cached_input_tokens"] = &usage.CacheRead
+		fields["cache_write_input_tokens"] = &usage.CacheWrite
+		fields["reasoning_output_tokens"] = &usage.Reasoning
+	} else {
+		fields["cache_read_input_tokens"] = &usage.CacheRead
+		fields["cache_creation_input_tokens"] = &usage.CacheWrite
+	}
+	valid := false
+	for key, target := range fields {
+		if count, ok := opencodeNonnegativeInt(raw[key]); ok {
+			*target = count
+			valid = true
+		}
+	}
+	if !valid {
+		return nil
+	}
+	if codex {
+		usage.Input = max(0, usage.Input-usage.CacheRead)
+	}
+	return usage
 }
 
 func opencodeTokenUsage(part map[string]any) *TokenUsage {
