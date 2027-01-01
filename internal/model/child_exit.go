@@ -22,6 +22,7 @@ type UncollectedChild struct {
 // ChildExitGuard records a bounded historical exit snapshot. A continuation is
 // claimed before launch and is never retried automatically after owner loss.
 type ChildExitGuard struct {
+	OpenAwaitID    *ids.ExecutionID `json:"open_await_id,omitempty"`
 	CheckedAt      time.Time        `json:"checked_at"`
 	CheckError     string           `json:"check_error,omitempty"`
 	AutoContinue   string           `json:"auto_continue"`
@@ -67,6 +68,11 @@ func (g ChildExitGuard) Validate() error {
 		ChildExitOpenCodeRecoveryPending, ChildExitOpenCodeRecoverySuppressed:
 	default:
 		return errors.New("invalid child exit continuation state")
+	}
+	if g.OpenAwaitID != nil {
+		if _, err := ids.ParseExecutionID(g.OpenAwaitID.String()); err != nil {
+			return err
+		}
 	}
 	if g.ContinuationID != nil {
 		if _, err := ids.ParseExecutionID(g.ContinuationID.String()); err != nil {

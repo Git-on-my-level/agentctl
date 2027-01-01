@@ -68,13 +68,18 @@ func (a *app) checkChildExit(ctx context.Context, c common, journal *store.Journ
 	check, err := journal.CheckChildCollection(queryCtx, store.ChildrenScope{Parent: &execution.ID}, now)
 	children := check.Children
 	execution.ChildExitRecheck = check.Recheck || err != nil
-	if err == nil && len(children) == 0 {
+	if err == nil && len(children) == 0 && check.OpenAwaitID == nil {
 		return execution
 	}
 	guard := &model.ChildExitGuard{CheckedAt: now, AutoContinue: "unavailable"}
 	execution.ChildExitGuard = guard
 	if err != nil {
 		guard.CheckError = "children_query_incomplete"
+		return execution
+	}
+	guard.OpenAwaitID = check.OpenAwaitID
+	if len(children) == 0 {
+		// A live await still covers collection. Warn without launching a second collector.
 		return execution
 	}
 	collectionScope := c
@@ -252,6 +257,13 @@ func childExitWarnings(e model.Execution) []output.Warning {
 		return nil
 	}
 	code, message := "uncollected_children", "this turn exited with outstanding child work; collect the named children"
+	if e.ChildExitGuard.OpenAwaitID != nil {
+		code = "open_child_await"
+		message = fmt.Sprintf("this turn exited with a live await attributed to it for %s; wait for delivery before ending the turn", e.ChildExitGuard.OpenAwaitID)
+		if len(e.UncollectedChildren) > 0 {
+			message += "; also collect the outstanding children"
+		}
+	}
 	if e.ChildExitGuard.CheckError != "" {
 		code, message = "children_query_incomplete", "child collection coverage could not be established; query children before considering this turn settled"
 	}

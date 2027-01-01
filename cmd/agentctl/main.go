@@ -1384,7 +1384,11 @@ func (a *app) await(ctx context.Context, renderer output.Renderer, c common, arg
 				_ = waiter.Close()
 			}
 			waiterID = physical
-			waiter, _ = store.RegisterWaiter(ctx, journal.Path(), physical)
+			var caller ids.ExecutionID
+			if a.getenv != nil {
+				caller, _ = ids.ParseExecutionID(a.getenv("AGENTCTL_EXECUTION_ID"))
+			}
+			waiter, _ = store.RegisterAwait(ctx, journal.Path(), physical, caller)
 		}
 		poll = nextAwaitPoll(poll, execution.Revision != lastRevision)
 		lastRevision = execution.Revision

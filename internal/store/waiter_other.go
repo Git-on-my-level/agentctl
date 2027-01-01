@@ -13,4 +13,9 @@ type Waiter struct{}
 
 func (*Waiter) Close() error                                                   { return nil }
 func RegisterWaiter(context.Context, string, ids.ExecutionID) (*Waiter, error) { return nil, nil }
-func hasLiveWaiter(context.Context, string, ids.ExecutionID) (bool, error)     { return false, nil }
+func RegisterAwait(context.Context, string, ids.ExecutionID, ids.ExecutionID) (*Waiter, error) {
+	return nil, nil
+}
+func probeWaiters(context.Context, string, ids.ExecutionID, ids.ExecutionID) (waiterCoverage, error) {
+	return waiterCoverage{}, nil
+}

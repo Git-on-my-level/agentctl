@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Git-on-my-level/agentctl/internal/ids"
@@ -35,8 +36,18 @@ func (w *Waiter) Close() error {
 // RegisterWaiter records an exact-ID await using a process-held exclusive lock.
 // Exit (including process death) releases it. Multiple awaits may coexist.
 func RegisterWaiter(ctx context.Context, journalPath string, id ids.ExecutionID) (*Waiter, error) {
+	return RegisterAwait(ctx, journalPath, id, "")
+}
+
+// RegisterAwait tags the existing lock with a typed caller hint when available.
+// The hint only informs warnings. Coverage depends solely on the live lock.
+func RegisterAwait(ctx context.Context, journalPath string, id ids.ExecutionID, caller ids.ExecutionID) (*Waiter, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	prefix := "await-"
+	if _, err := ids.ParseExecutionID(caller.String()); err == nil {
+		prefix += caller.String() + "-"
 	}
 	path, err := waiterDirectory(journalPath, id)
 	if err != nil {
@@ -51,7 +62,7 @@ func RegisterWaiter(ctx context.Context, journalPath string, id ids.ExecutionID)
 	if err := verifyOwnerDirectory(path); err != nil {
 		return nil, err
 	}
-	file, err := os.CreateTemp(path, "await-")
+	file, err := os.CreateTemp(path, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -92,50 +103,50 @@ func waiterDirectory(journalPath string, id ids.ExecutionID) (string, error) {
 	return path, rejectSymlinks(path)
 }
 
-// hasLiveWaiter never creates files or changes journal state. Shared probes
+// probeWaiters never creates files or changes journal state. Shared probes
 // coexist; only a registered waiter's exclusive lock proves coverage. Unlocked
 // files left by SIGKILL do not count. Bounds fail closed on excessive residue.
-func hasLiveWaiter(ctx context.Context, journalPath string, id ids.ExecutionID) (bool, error) {
+func probeWaiters(ctx context.Context, journalPath string, id, parent ids.ExecutionID) (waiterCoverage, error) {
 	path, err := waiterDirectory(journalPath, id)
 	if err != nil {
-		return false, err
+		return waiterCoverage{}, err
 	}
 	dir, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return waiterCoverage{}, nil
 	}
 	if err != nil {
-		return false, err
+		return waiterCoverage{}, err
 	}
 	defer dir.Close()
 	if err := verifyOwnerDirectory(path); err != nil {
-		return false, err
+		return waiterCoverage{}, err
 	}
 	names, err := dir.Readdirnames(129)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return false, err
+		return waiterCoverage{}, err
 	}
 	if len(names) > 128 {
-		return false, ErrChildrenBounded
+		return waiterCoverage{}, ErrChildrenBounded
 	}
-	live := false
+	var coverage waiterCoverage
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return waiterCoverage{}, err
 		}
 		filePath := filepath.Join(path, name)
 		if err := verifyOwnerFile(filePath); err != nil {
 			if errors.Is(err, ErrNotFound) {
 				continue
 			} // waiter just exited
-			return false, err
+			return waiterCoverage{}, err
 		}
 		file, err := os.OpenFile(filePath, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return false, err
+			return waiterCoverage{}, err
 		}
 		for {
 			err = unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB)
@@ -145,10 +156,13 @@ func hasLiveWaiter(ctx context.Context, journalPath string, id ids.ExecutionID) 
 		}
 		_ = file.Close()
 		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
-			live = true
+			coverage.live = true
+			if parent != "" && strings.HasPrefix(name, "await-"+parent.String()+"-") {
+				coverage.parentAwait = true
+			}
 		} else if err != nil {
-			return false, err
+			return waiterCoverage{}, err
 		}
 	}
-	return live, nil
+	return coverage, nil
 }
