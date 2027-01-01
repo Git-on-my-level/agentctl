@@ -210,9 +210,10 @@ Devin CLIs whether each preferred model and effort is offered now, with no promp
 collection after delivery. `--content` returns exact answer text. Explicit
 `--require-result-source` and `--min-result-bytes` assertions are available.
 Native work is foreground-owned by default, with optional `--timeout`.
-For an explicit OpenCode model, use `--label review` or a label ending in
-`-review` to enable a shared 15m budget (overridden by `--timeout`), private
-`review_log` diagnostics in status and failure details, and one fresh retry
+For OpenCode, select `{"pool":"review"}` or use an explicit model with
+`--label review` or a label ending in `-review`. This enables a shared 15m
+budget (overridden by `--timeout`), private redacted debug diagnostics in
+`review_log` on the execution host, and one fresh retry across automatic turns
 on an unknown failure with the same model and prompt. For large diffs, give
 each component and its tests a separate request key and the same base and head
 commits. Check cross-component effects after collecting the findings.

@@ -1583,3 +1583,24 @@ func TestRemoteCodexPlanReplaysReportedHandoffOffline(t *testing.T) {
 		})
 	}
 }
+
+func TestAwaitAnyRemoteReviewLog(t *testing.T) {
+	f := newRemoteFixture(t)
+	for name, path := range map[string]string{"receipt": "/remote/review-first.jsonl", "terminal": "/remote/review-last.jsonl"} {
+		var doc struct{ Result map[string]any }
+		if err := json.Unmarshal(mustRead(t, filepath.Join(f.root, name)), &doc); err != nil {
+			t.Fatal(err)
+		}
+		doc.Result["review_log"] = path
+		f.writeJSON(t, name, doc.Result)
+	}
+	code, out := f.invoke("fixture-prompt")
+	if code != 0 || !strings.Contains(out, "/remote/review-first.jsonl") {
+		t.Fatal("admission omitted review log")
+	}
+	id := remoteLocalID(t, out)
+	code, out = f.command("", "await-any", "--execution", id, "--timeout", "5s")
+	if code != 0 || !strings.Contains(out, "/remote/review-last.jsonl") || f.execution(t, id).ReviewLog != "/remote/review-last.jsonl" {
+		t.Fatalf("remote collection exit %d", code)
+	}
+}

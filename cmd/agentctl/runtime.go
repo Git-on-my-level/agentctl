@@ -621,7 +621,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	var launchErr error
 	if execution.ReviewLog != "" {
 		logPath := execution.ReviewLog
-		launchRequest.ReviewExit, launchErr = startReviewLog(launchCtx, execution)
+		launchErr = startReviewLog(launchCtx, execution, &launchRequest)
 		if launchErr != nil {
 			launchErr = errors.New("cannot create private review log")
 		}

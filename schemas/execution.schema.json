@@ -31,7 +31,7 @@
     "auto_continuation_of": {"$ref": "#/properties/id", "description": "Immutable provenance on an automatic collection turn; suppresses recursive automatic continuation."},
     "review_log": {"type":"string", "minLength":1, "description":"Host-local path to private review diagnostics for the current physical attempt."},
     "retry_of": {"$ref": "#/properties/id", "description": "Predecessor of an admitted automatic OpenCode recovery attempt."},
-    "recovery_chain": {"type": "array", "minItems": 1, "maxItems": 5, "uniqueItems": true, "items": {"$ref": "#/properties/id"}, "description": "Ordered physical OpenCode turns beginning at the requested execution (or its bound remote execution)."},
+    "recovery_chain": {"type": "array", "minItems": 1, "maxItems": 6, "uniqueItems": true, "items": {"$ref": "#/properties/id"}, "description": "Ordered physical OpenCode turns beginning at the requested execution (or its bound remote execution)."},
     "opencode_recovery": {
       "type": "object",
       "additionalProperties": false,

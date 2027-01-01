@@ -98,6 +98,7 @@ case "$(printf %s "$TEST_OPENCODE_TURNS" | cut -c "$step")" in
     fi
     printf '{"type":"error","sessionID":"ses_recover","error":{"type":"provider.rate-limit","message":"private-provider-body","status":429,"retryAfterMs":%s}}\n' "${TEST_OPENCODE_RETRY_AFTER_MS:-90000}"
     exit 1 ;;
+  u) exit 1 ;;
   e) printf '%s\n' '{"type":"reasoning","sessionID":"ses_recover","part":{"type":"reasoning","text":"private-reasoning"}}' ;;
   *) printf '%s\n' '{"type":"text","sessionID":"ses_recover","part":{"type":"text","text":"recovered answer","time":{"end":1}}}' ;;
 esac

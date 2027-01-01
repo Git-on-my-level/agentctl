@@ -283,6 +283,12 @@ func parseRemoteReceipt(body []byte) (remoteReceipt, *output.Error) {
 	return receipt, nil
 }
 
+func (r remoteReceipt) projectReviewLog(execution *model.Execution) {
+	if r.ReviewLog != "" {
+		execution.ReviewLog = r.ReviewLog
+	}
+}
+
 func (r remoteReceipt) projectOpenCodePause(execution *model.Execution) {
 	if execution.Adapter == "opencode" && r.SourceState == "paused_capacity" &&
 		r.State == model.StateAttention && r.Liveness == model.LivenessBlocked &&
@@ -475,6 +481,7 @@ func (a *app) recordRemote(ctx context.Context, renderer output.Renderer, c comm
 		execution.TerminalAt = &now
 	}
 	adapter.RecordUsageIdentity(&execution, nil, nil, "")
+	execution.ReviewLog = receipt.ReviewLog
 	execution.Admission = receipt.Admission
 	if execution.Admission != nil {
 		execution.DeadlineAt = receipt.DeadlineAt
@@ -550,7 +557,7 @@ func (a *app) statusRemote(ctx context.Context, renderer output.Renderer, execut
 	if problem != nil {
 		return problem
 	}
-	execution.ReviewLog = receipt.ReviewLog
+	receipt.projectReviewLog(&execution)
 	execution.State = receipt.State
 	execution.CloudReceipt = receipt.CloudReceipt
 	execution.RecoveryChain = receipt.RecoveryChain
@@ -622,7 +629,7 @@ func (a *app) observeRemoteTerminal(ctx context.Context, c common, execution mod
 		}
 		if _, err := journal.GetOutcome(ctx, latest.ID); err == nil {
 			if awaitProblem != nil {
-				awaitProblem.WithDetail("remote_terminal_collected", true)
+				withRecoveryChain(awaitProblem, latest).WithDetail("remote_terminal_collected", true)
 			}
 			return latest, awaitProblem
 		} else if !errors.Is(err, store.ErrNotFound) {
@@ -632,6 +639,8 @@ func (a *app) observeRemoteTerminal(ctx context.Context, c common, execution mod
 	now := a.now().UTC()
 	next := latest
 	next.State, next.Liveness, next.UpdatedAt, next.TerminalAt = receipt.State, model.LivenessExited, now, &now
+	next.ReviewLog = execution.ReviewLog
+	receipt.projectReviewLog(&next)
 	next.RecoveryChain = receipt.RecoveryChain
 	next.CloudReceipt = receipt.CloudReceipt
 	if receipt.Admission != nil {
@@ -655,7 +664,7 @@ func (a *app) observeRemoteTerminal(ctx context.Context, c common, execution mod
 		return execution, mapStoreError("record remote terminal outcome", err)
 	}
 	if awaitProblem != nil {
-		awaitProblem.WithDetail("remote_terminal_collected", true)
+		withRecoveryChain(awaitProblem, next).WithDetail("remote_terminal_collected", true)
 	}
 	return next, awaitProblem
 }

@@ -7,12 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/contracts"
+	"github.com/Git-on-my-level/agentctl/internal/delegation"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
@@ -20,8 +22,14 @@ import (
 
 const reviewTimeout = 15 * time.Minute
 
-func reviewDelegate(opts delegateOptions, modelID string) bool {
-	if opts.spill != nil || modelID == "" {
+func reviewDelegate(opts delegateOptions, selector delegation.Selector) bool {
+	if opts.spill != nil {
+		return false
+	}
+	if selector.Pool == "review" {
+		return true
+	}
+	if selector.Model == "" {
 		return false
 	}
 	for _, label := range opts.labels {
@@ -34,17 +42,20 @@ func reviewDelegate(opts delegateOptions, modelID string) bool {
 
 // Reuse the admitted recipe and in-memory prompt. A failed process may have
 // produced no usable session. Never resolve a new target or resume that session.
-func (a *app) retryReview(ctx context.Context, c common, source model.Execution, prompt *promptPayload) *output.Error {
+func (a *app) retryReview(ctx context.Context, c common, source model.Execution, prompt *promptPayload, launched *bool) *output.Error {
 	binding := *source.Delegation
-	plan := binding.NativePlan
+	plan := *binding.NativePlan
+	plan.Argv = append([]string(nil), plan.Recipe()...)
+	binding.NativePlan = &plan
 	binding.RequestKey = "agentctl-review/" + source.ID.String()
 	mutation := contracts.MutationKey{
 		Scope:       "execution:opencode-recovery",
 		Key:         sha256Digest([]byte(binding.RequestKey)),
 		InputDigest: binding.RequestSHA256,
 	}
-	return a.runNativeOptions(ctx, output.Renderer{Mode: output.JSON, Writer: io.Discard}, c, nil, runOptions{
-		review: true, adapter: source.Adapter, cwd: *source.CWD, labels: source.Labels,
+	return a.runNativeRecovering(ctx, output.Renderer{Mode: output.JSON, Writer: io.Discard}, c, runOptions{
+		recoveryLaunched: launched,
+		review:           true, adapter: source.Adapter, cwd: *source.CWD, labels: source.Labels,
 		argv: append([]string(nil), plan.Argv...), env: plan.Env, preparedPrompt: prompt,
 		delegation: &binding, mutationOverride: &mutation, keepLocal: source.KeepLocalReason,
 		retryOf: &source.ID, supersedes: []ids.ExecutionID{source.ID},
@@ -54,6 +65,7 @@ func (a *app) retryReview(ctx context.Context, c common, source model.Execution,
 
 func reviewRecovery(source model.Execution, result adapter.Result, now time.Time) *model.OpenCodeRecovery {
 	if source.Authority != model.AuthorityNative || source.Adapter != "opencode" ||
+		localCompletionDiagnostic(stringData(result.Data, "diagnostic_code")) ||
 		result.State != adapter.StateFailed || result.Review == nil || result.Review.Cancelled || source.Delegation == nil || source.Delegation.NativePlan == nil ||
 		source.CWD == nil || source.DeadlineAt == nil || !source.DeadlineAt.After(now) {
 		return nil
@@ -79,29 +91,87 @@ func reviewLogPath(journal string) (string, error) {
 	return filepath.Abs(filepath.Join(filepath.Dir(journal), "review-"+rand.Text()+".jsonl"))
 }
 
-// Only fixed classifications, numeric observations and timestamps reach disk.
-func startReviewLog(ctx context.Context, execution model.Execution) (func(adapter.ReviewDiagnostics), error) {
+// OpenCode may include request bodies, tool output and credentials anywhere
+// in a log line. Only copy known diagnostic phrases, never free-form fields.
+var reviewMessage = regexp.MustCompile(`(?i)\b(?:` +
+	`(?:connection|stream) reset by peer|upstream (?:failed|error|timeout|unavailable|disconnected|closed|reset|crashed)|` +
+	`(?:request|connection|stream|provider|network|socket|fetch|read|write|handshake|operation|gateway|internal server|api|http|rate limit|service|process|worker|server|client|response|proxy|dns|tls|session|model|authentication|authorization|permission|context|deadline|transport|runtime|backend|llm) ` +
+	`(?:error|failed|failure|refused|closed|reset|aborted|terminated|denied|exceeded|unavailable|timeout|timed out|interrupted|disconnected|lost|expired|not found|too large|crashed|stalled|cancelled|unreachable|unresponsive)|` +
+	`failed to (?:connect|fetch|read|write|parse|decode|resolve|authenticate)|socket hang up|out of memory|heap limit|broken pipe|unexpected (?:end of (?:json input|stream|file)|eof|error)|` +
+	`too many requests|bad gateway|timeout|timed out|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EPIPE|ENOTFOUND|EAI_AGAIN|ENOMEM|EHOSTUNREACH|ENETUNREACH|ERR_(?:HTTP|STREAM|SOCKET|TLS|CONNECT)_TIMEOUT|HTTP [45][0-9]{2}|status(?:Code)?[=: ]+[45][0-9]{2})\b`)
+var reviewDebug = regexp.MustCompile(`^(DEBUG|INFO|WARN|WARNING|ERROR|FATAL|TRACE)\s+(?:[0-9T:.+Z-]+(?:ms)?\s+)*(?:service=(session(?:\.processor|\.prompt|\.llm)?|llm|provider|server|http|config|plugin|bus|tool|opencode|default|run)\b)?`)
+var reviewAction = regexp.MustCompile(`^\s+(?:event=)?(start(?:ed|ing)?|stop(?:ped|ping)?|finish(?:ed)?|retry(?:ing)?|request|response|stream|process|connect(?:ed|ing)?|disconnect(?:ed)?|load(?:ing|ed)?|init|dispose|publish|session\.(?:idle|status|error|updated)|message\.(?:updated|part\.updated))\b`)
+var reviewPayload = regexp.MustCompile(`(?i)\b(?:prompt|answer|text|content|messages|body|payload|env(?:ironment)?|headers|authorization|bearer|api[_-]?key|password|secret|token)\s*["']?\s*[:=]`)
+
+func startReviewLog(ctx context.Context, execution model.Execution, launch *adapter.LaunchRequest) error {
 	file, err := os.OpenFile(execution.ReviewLog, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	encoder := json.NewEncoder(file)
 	if err := encoder.Encode(map[string]any{"at": time.Now().UTC(), "execution_id": execution.ID, "deadline": execution.DeadlineAt, "retry_of": execution.RetryOf}); err != nil {
 		file.Close()
-		return nil, err
+		return err
 	}
-	var once sync.Once
-	return func(stream adapter.ReviewDiagnostics) {
-		once.Do(func() {
-			defer file.Close()
-			reason := "process_exit"
-			switch ctx.Err() {
-			case context.Canceled:
-				reason = "cancelled"
-			case context.DeadlineExceeded:
-				reason = "deadline"
+	var mu sync.Mutex
+	remaining := 1024
+	launch.ReviewEvent = func(event, message string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if remaining == 0 {
+			return
+		}
+		record := map[string]any{"at": time.Now().UTC(), "event": event}
+		if event == "stderr" {
+			if fields := reviewDebug.FindStringSubmatch(message); fields != nil {
+				record["level"] = fields[1]
+				if fields[2] != "" {
+					record["service"] = fields[2]
+					if action := reviewAction.FindStringSubmatch(message[len(fields[0]):]); action != nil {
+						record["action"] = action[1]
+					}
+				}
+				if fields[1] != "ERROR" && fields[1] != "FATAL" && fields[1] != "WARN" && fields[1] != "WARNING" {
+					message = ""
+				}
 			}
-			_ = encoder.Encode(map[string]any{"at": time.Now().UTC(), "reason": reason, "stream": stream})
-		})
-	}, nil
+		}
+		if message != "" {
+			if payload := reviewPayload.FindStringIndex(message); payload != nil {
+				message = message[:payload[0]]
+			}
+			phrases := reviewMessage.FindAllString(message, 4)
+			if len(phrases) > 0 {
+				record["message"] = strings.Join(phrases, " ")
+			} else {
+				record["message"] = "[REDACTED]"
+			}
+		}
+		remaining--
+		if remaining == 0 {
+			record["truncated"] = true
+		}
+		// Encode writes directly to the file, even if the owner never reaches exit.
+		_ = encoder.Encode(record)
+	}
+
+	launch.ReviewExit = func(stream adapter.ReviewDiagnostics) {
+		mu.Lock()
+		defer mu.Unlock()
+		remaining = 0
+		if file == nil {
+			return
+		}
+		defer func() { file = nil }()
+		defer file.Close()
+		reason := "process_exit"
+		switch ctx.Err() {
+		case context.Canceled:
+			reason = "cancelled"
+		case context.DeadlineExceeded:
+			reason = "deadline"
+		}
+		_ = encoder.Encode(map[string]any{"at": time.Now().UTC(), "reason": reason, "stream": stream})
+	}
+	return nil
 }

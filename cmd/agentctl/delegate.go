@@ -919,7 +919,7 @@ func (a *app) executeDelegate(ctx context.Context, renderer output.Renderer, c c
 	admissionRecorded := false
 	run := runOptions{keepLocal: opts.keepLocal, collectionWaiter: opts.wait, env: append([]string(nil), recipe.Env...), adapter: selected.Harness, cwd: cwd, argv: append([]string(nil), recipe.Argv...), preparedPrompt: prompt,
 		plan: opts.plan, timeout: opts.timeout, labels: opts.labels, delegation: binding, mutationOverride: &mutation, admissionReused: &admissionReused, admissionRecorded: &admissionRecorded}
-	if selected.Harness == "opencode" && reviewDelegate(opts, request.Selector.Model) {
+	if selected.Harness == "opencode" && reviewDelegate(opts, request.Selector) {
 		run.review = true
 		if run.timeout == 0 {
 			run.timeout = reviewTimeout

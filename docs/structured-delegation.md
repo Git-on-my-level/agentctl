@@ -248,18 +248,18 @@ do not automatically weaken a failed structured request into an expert launch.
 
 ## OpenCode reviews
 
-Use an explicit model and label the delegation `review` or end a label in
-`-review` (case sensitive). This works without `--work`.
+Use `{"pool":"review"}` or select an explicit model and label the delegation
+`review` or end a label in `-review` (case sensitive). This works without `--work`.
 
 ```sh
 agentctl delegate --request-json '{"schema_version":1,"request_key":"review-api-01","selector":{"model":"morph/morph-dsv41flash-1214"}}' --label api-review --prompt-file review.md --wait
 ```
 
-The native owner applies a 15-minute execution budget shared by both attempts.
+The native owner applies a 15-minute execution budget shared across automatic recovery attempts.
 An explicit `--timeout` overrides it. Queued work starts its budget at admission.
 `--plan` shows the effective timeout without creating a log. The policy applies
 to foreground and detached OpenCode delegates, including on the target host
-for SSH. Other labels, family or pool selection, expert `run`, and Multica
+for SSH. Other labels, family or other pool selection, expert `run`, and Multica
 dispatch keep their usual behavior.
 
 After the process exits, an unclassified `native_execution_failed` with kind
@@ -267,14 +267,19 @@ After the process exits, an unclassified `native_execution_failed` with kind
 provider/model. Cancellation, deadline expiry, recognized failures and
 Multica-owned tasks skip this retry. The native owner needs the original
 in-memory prompt and an active recovery claim. Replaying the request key
-recovers the same logical execution. `recovery_chain` lists physical executions
+recovers the same logical execution. Automatic rate-limit and final-answer continuations
+inherit review diagnostics and share the single unknown-failure retry.
+`recovery_chain` lists physical executions
 in order. Each keeps its reported token usage for `recent --summary`. The
 last attempt determines the result and exit status.
 
-`status` and failure details expose `review_log` for the current attempt.
+`status`, `await-any` and failure details expose `review_log` for the current attempt.
 Use the execution host to read the private (0600) JSON Lines file beside its
 journal. Each attempt has its own file. The first record gives the execution
-ID and deadline. The exit record gives elapsed time, last observed output time
+ID and deadline. OpenCode runs with `--print-logs --log-level debug`. The owner
+writes up to 1,024 timestamped events as they arrive, including step boundaries,
+recognized log levels and services, and allowlisted error phrases and codes.
+Unrecognized message text is redacted. The exit record gives elapsed time, last observed output time
 in milliseconds from launch, stream byte counts, exit code, fixed diagnostic
 classes and a timeout hint when detected. A gap measures silence in the
 observed streams. It cannot establish a provider idle timeout. The log

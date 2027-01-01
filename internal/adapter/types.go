@@ -288,6 +288,7 @@ type ContextInput struct {
 type ReviewDiagnostics struct {
 	State         State  `json:"state"`
 	ExitCode      *int   `json:"exit_code"`
+	Signal        string `json:"signal,omitempty"`
 	ElapsedMS     int64  `json:"elapsed_ms"`
 	LastOutputMS  int64  `json:"last_output_ms"`
 	StdoutBytes   int    `json:"stdout_bytes"`
@@ -299,11 +300,12 @@ type ReviewDiagnostics struct {
 }
 
 type LaunchRequest struct {
-	ReviewExit func(ReviewDiagnostics)
-	Argv       []string
-	Stdin      []byte
-	Cwd        string
-	Env        []string
+	ReviewEvent func(event, message string)
+	ReviewExit  func(ReviewDiagnostics)
+	Argv        []string
+	Stdin       []byte
+	Cwd         string
+	Env         []string
 	// PromptDelivery is "argv", "stdin", "stream", or empty when the caller
 	// embedded the prompt in Argv itself. PromptArgs counts the trailing Argv
 	// elements agentctl appended for argv delivery. With "stream", Stdin holds

@@ -69,10 +69,10 @@ func (a *app) runNativeRecovering(ctx context.Context, renderer output.Renderer,
 // eligible 429s park for recovery.
 func (a *app) planOpenCodeRecovery(c common, journal *store.Journal, source model.Execution, result adapter.Result) (*model.OpenCodeRecovery, bool) {
 	if source.ReviewLog != "" {
-		if a.getenv("MULTICA_TASK_ID") != "" || c.contextFile != "" || source.RetryOf != nil {
+		if a.getenv("MULTICA_TASK_ID") != "" || c.contextFile != "" {
 			return nil, false
 		}
-		if recovery := reviewRecovery(source, result, a.now().UTC()); recovery != nil {
+		if recovery := reviewRecovery(source, result, a.now().UTC()); recovery != nil && reviewRecoveryAttempt(journal, source, model.OpenCodeReview) == 1 {
 			return recovery, true
 		}
 	}
@@ -97,33 +97,40 @@ func (a *app) planOpenCodeRecovery(c common, journal *store.Journal, source mode
 	}
 	autoCapacity := kind == model.OpenCodeRateLimit
 	attempt := 1
-	all, err := journal.ListExecutions(context.Background(), false)
-	if err != nil {
-		return nil, false // preserve explicit parking when the lineage cannot be checked
-	}
-	root := continuationRoot(all, source)
-	lineage := continuationSuccessors(all, root)
-	for _, previous := range all {
-		if previous.ID == root {
-			lineage = append(lineage, previous)
-			break
+	if source.ReviewLog != "" {
+		attempt = reviewRecoveryAttempt(journal, source, kind)
+		if attempt == 0 {
+			return nil, false
 		}
-	}
-	admitted := make(map[ids.ExecutionID]ids.ExecutionID)
-	for _, successor := range lineage {
-		if successor.RetryOf != nil {
-			admitted[*successor.RetryOf] = successor.ID
+	} else {
+		all, err := journal.ListExecutions(context.Background(), false)
+		if err != nil {
+			return nil, false // preserve explicit parking when the lineage cannot be checked
 		}
-	}
-	for _, previous := range lineage {
-		r := previous.OpenCodeRecovery
-		if r == nil || r.Kind != kind || nativeSessionID(previous) != nativeSessionID(source) {
-			continue
+		root := continuationRoot(all, source)
+		lineage := continuationSuccessors(all, root)
+		for _, previous := range all {
+			if previous.ID == root {
+				lineage = append(lineage, previous)
+				break
+			}
 		}
-		if autoCapacity && (previous.SupersededBy == nil || admitted[previous.ID] != *previous.SupersededBy) {
-			continue
+		admitted := make(map[ids.ExecutionID]ids.ExecutionID)
+		for _, successor := range lineage {
+			if successor.RetryOf != nil {
+				admitted[*successor.RetryOf] = successor.ID
+			}
 		}
-		attempt++
+		for _, previous := range lineage {
+			r := previous.OpenCodeRecovery
+			if r == nil || r.Kind != kind || nativeSessionID(previous) != nativeSessionID(source) {
+				continue
+			}
+			if autoCapacity && (previous.SupersededBy == nil || admitted[previous.ID] != *previous.SupersededBy) {
+				continue
+			}
+			attempt++
+		}
 	}
 	now := a.now().UTC()
 	notBefore := now
@@ -160,6 +167,26 @@ func (a *app) planOpenCodeRecovery(c common, journal *store.Journal, source mode
 		return nil, false
 	}
 	return &model.OpenCodeRecovery{Kind: kind, Attempt: attempt, NotBefore: notBefore, ExpiresAt: expires}, autoCapacity
+}
+
+// A fresh review retry can change sessions. Follow only automatic edges,
+// including continuations that reused the session, to enforce the shared cap.
+func reviewRecoveryAttempt(journal *store.Journal, source model.Execution, kind model.OpenCodeRecoveryKind) int {
+	attempt := 1
+	for hops := 0; source.RetryOf != nil; hops++ {
+		if hops >= model.OpenCodeRecoveryChainLimit-1 {
+			return 0
+		}
+		parent, err := journal.GetExecution(context.Background(), *source.RetryOf)
+		if err != nil || parent.OpenCodeRecovery == nil || parent.SupersededBy == nil || *parent.SupersededBy != source.ID {
+			return 0
+		}
+		if parent.OpenCodeRecovery.Kind == kind {
+			attempt++
+		}
+		source = parent
+	}
+	return attempt
 }
 
 func openCodeRetryFloorMS(terminalRetryAfter int64, retry *model.NativeRateLimit, now time.Time) int64 {
@@ -219,7 +246,8 @@ func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Ex
 	}
 	if schedule.Kind == model.OpenCodeReview {
 		if original != nil && a.claimOpenCodeRecovery(ctx, c, source.ID) {
-			if problem := a.retryReview(ctx, c, source, original); problem != nil {
+			launched := false
+			if problem := a.retryReview(ctx, c, source, original, &launched); problem != nil && !launched {
 				diagnostic = openCodeRecoveryLaunchDiagnostic(problem)
 			}
 		}
@@ -359,7 +387,7 @@ func (a *app) followOpenCodeRecovery(ctx context.Context, journal *store.Journal
 		if next.RetryOf == nil || *next.RetryOf != active.ID {
 			break
 		}
-		if len(chain) >= model.OpenCodeRetryLimit+2 {
+		if len(chain) >= model.OpenCodeRecoveryChainLimit {
 			return model.Execution{}, "", fmt.Errorf("%w: OpenCode recovery chain exceeds its turn limit", store.ErrCorrupt)
 		}
 		if active.OpenCodeRecovery.Diagnostic != "" {

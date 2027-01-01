@@ -780,7 +780,8 @@ func ValidateTransition(previous, next Execution) error {
 	if previous.KeepLocalReason != next.KeepLocalReason {
 		return errors.New("execution keep_local_reason is immutable")
 	}
-	if previous.ReviewLog != next.ReviewLog {
+	// A remote recovery can advance to a new physical attempt and log.
+	if previous.ReviewLog != next.ReviewLog && !(previous.RemoteForwarded() && next.State.Terminal() && next.ReviewLog != "") {
 		return errors.New("review log reference cannot change")
 	}
 	if !slices.Equal(previous.Labels, next.Labels) {

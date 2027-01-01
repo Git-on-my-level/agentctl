@@ -64,7 +64,7 @@ func helpTopics() map[string]commandHelp {
 				"at load5 >= 1 per CPU portable work prefers its cloud pool, other native launches queue. status shows admission.host_load and the release threshold. --keep-local records the reason and bypasses load only",
 				"Codex coding delegates in linked Git worktrees grant --add-dir for shared and worktree Git metadata. read_only never adds writable paths",
 				"foreground ownership and no execution timeout by default; --detach survives parent exit and excludes --wait",
-				"OpenCode with explicit selector.model and label review or *-review defaults to 15m, logs private diagnostics and retries an unknown failure once on the same model",
+				"OpenCode with selector.pool review or explicit selector.model and label review or *-review defaults to 15m, logs private debug diagnostics and retries an unknown failure once on the same model",
 				"local plans never write state; remote native delegation uses SSH and always detaches",
 				"capacity pools, permissions, provider, cloud, and SSH contracts: agentctl help portable structured-delegation",
 			},

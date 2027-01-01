@@ -39,6 +39,7 @@ const (
 )
 
 var (
+	openCodeLogLine         = regexp.MustCompile(`^(DEBUG|INFO|WARN|WARNING|ERROR|FATAL|TRACE)\s+`)
 	secretAssignmentPattern = regexp.MustCompile(`(?i)\b(api[_-]?key|authorization|bearer|password|secret|token)(\s*[:=]?\s+|\s*=\s*)\S+`)
 	urlCredentialPattern    = regexp.MustCompile(`(?i)(https?://)[^/@\s]+@`)
 )
@@ -93,6 +94,7 @@ type outputParser interface {
 type processRecord struct {
 	reviewLastOutput       time.Time
 	reviewTimeoutHint      bool
+	reviewDebugBytes       int
 	mu                     sync.Mutex
 	cmd                    *exec.Cmd
 	parser                 outputParser
@@ -208,7 +210,18 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 			p.outputPrefix = append(p.outputPrefix, part...)
 		}
 	}
-	overLimit := p.stdoutBytes+p.stderrBytes > p.maxOutput
+	// Verbose OpenCode logs are telemetry. They must not consume the answer
+	// budget or turn log text into permission or authentication evidence.
+	if stderr && p.launch.ReviewEvent != nil {
+		message := string(line[:min(len(line), 4096)])
+		p.launch.ReviewEvent("stderr", message)
+		if openCodeLogLine.MatchString(message) {
+			p.reviewDebugBytes += len(line)
+			p.mu.Unlock()
+			return
+		}
+	}
+	overLimit := p.stdoutBytes+p.stderrBytes-p.reviewDebugBytes > p.maxOutput
 	if overLimit {
 		p.addParseWarningLocked(diagnosticStreamLimitExceeded)
 	}
@@ -225,6 +238,12 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 		}
 	} else {
 		obs = p.parser.Parse(line, false)
+		if p.launch.ReviewEvent != nil {
+			switch obs.SourceState {
+			case "opencode.step_start", "opencode.step_finish", "opencode.retry", "opencode.error", "malformed_output":
+				p.launch.ReviewEvent(obs.SourceState, obs.Error)
+			}
+		}
 		if p.parser != nil && p.parser.Name() == "codex-json" {
 			if obs.TokenUsage != nil {
 				p.mu.Lock()
@@ -1114,7 +1133,10 @@ func (p *processRecord) finish(err error) {
 		stream := ReviewDiagnostics{
 			State: p.result.State, ExitCode: p.exitCode, ElapsedMS: time.Since(p.startedAt).Milliseconds(),
 			LastOutputMS: last.Sub(p.startedAt).Milliseconds(), StdoutBytes: p.stdoutBytes, StderrBytes: p.stderrBytes,
-			ProviderClass: p.opencodeProviderErrorType, TimeoutHint: p.reviewTimeoutHint || p.opencodeProviderErrorType == "provider.timeout", Cancelled: p.cancelled || *p.exitCode == 130 || *p.exitCode == 143 || *p.exitCode == -1,
+			ProviderClass: p.opencodeProviderErrorType, TimeoutHint: p.reviewTimeoutHint || p.opencodeProviderErrorType == "provider.timeout", Cancelled: p.cancelled || *p.exitCode == 130 || *p.exitCode == 143,
+		}
+		if *p.exitCode == -1 && p.cmd != nil && p.cmd.ProcessState != nil {
+			stream.Signal, _ = strings.CutPrefix(p.cmd.ProcessState.String(), "signal: ")
 		}
 		if p.stderrDiagnostic != nil {
 			stream.StderrClass = p.stderrDiagnostic.Code
@@ -1531,7 +1553,13 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		acp = session
 		argv = acpExecArgv(argv)
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
+	// Keep the pinned recipe and parser invocation intact. These flags are
+	// launch-only and precede the prompt and any continuation separator.
+	execArgv := argv
+	if req.ReviewEvent != nil && a.Name() == "opencode" && len(argv) > 1 && argv[1] == "run" {
+		execArgv = append([]string{argv[0], "run", "--print-logs", "--log-level", "debug"}, argv[2:]...)
+	}
+	cmd := exec.Command(execArgv[0], execArgv[1:]...)
 	if req.Cwd != "" {
 		cmd.Dir = req.Cwd
 	}
