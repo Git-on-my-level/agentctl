@@ -55,7 +55,11 @@ func (a *app) runNativeRecovering(ctx context.Context, renderer output.Renderer,
 	opts.scheduledRecovery = &source
 	problem := a.runNativeOptions(ctx, renderer, c, nil, opts)
 	if !source.ID.IsZero() {
-		a.runOpenCodeRecovery(ctx, c, source, opts.preparedPrompt)
+		original := opts.originalReview
+		if original == nil && opts.review && source.Delegation != nil && source.Delegation.Continuation == nil {
+			original = &reviewInput{prompt: opts.preparedPrompt, requestSHA256: source.Delegation.RequestSHA256}
+		}
+		a.runOpenCodeRecovery(ctx, c, source, original)
 		if problem == nil && ctx.Err() != nil {
 			return interruptedRunError(ctx.Err(), source)
 		}
@@ -232,7 +236,7 @@ func (a *app) openCodeRecoveryEnabled(c common, kind model.OpenCodeRecoveryKind)
 	return flag == nil || *flag
 }
 
-func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Execution, original *promptPayload) {
+func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Execution, original *reviewInput) {
 	schedule := source.OpenCodeRecovery
 	if source.DeadlineAt != nil {
 		var cancel context.CancelFunc
@@ -245,7 +249,7 @@ func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Ex
 		return
 	}
 	if schedule.Kind == model.OpenCodeReview {
-		if original != nil && a.claimOpenCodeRecovery(ctx, c, source.ID) {
+		if original != nil && original.prompt != nil && a.claimOpenCodeRecovery(ctx, c, source.ID) {
 			launched := false
 			if problem := a.retryReview(ctx, c, source, original, &launched); problem != nil && !launched {
 				diagnostic = openCodeRecoveryLaunchDiagnostic(problem)
@@ -265,7 +269,8 @@ func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Ex
 	bytes := []byte(instruction)
 	prompt := &promptPayload{Bytes: bytes, Digest: sha256Digest(bytes), Source: "opencode_recovery"}
 	launched := false
-	opts := delegateOptions{authority: "native", continuationMode: "native", automaticRecovery: true, recoveryLaunched: &launched}
+	opts := delegateOptions{authority: "native", continuationMode: "native", automaticRecovery: true,
+		originalReview: original, recoveryLaunched: &launched}
 	// A preflight refusal leaves the persisted physical failure as the result.
 	// Once admitted, even a failed or cancelled successor is the next outcome.
 	problem := a.continuePrepared(ctx, output.Renderer{Mode: output.JSON, Writer: io.Discard}, c, source.ID, key, opts, prompt, nil)

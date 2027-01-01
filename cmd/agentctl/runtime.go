@@ -34,6 +34,7 @@ import (
 
 type runOptions struct {
 	review                  bool
+	originalReview          *reviewInput
 	work, state, keepLocal  string
 	automaticContinuationOf *ids.ExecutionID
 	retryOf                 *ids.ExecutionID

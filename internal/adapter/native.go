@@ -40,6 +40,7 @@ const (
 
 var (
 	openCodeLogLine         = regexp.MustCompile(`^(DEBUG|INFO|WARN|WARNING|ERROR|FATAL|TRACE)\s+`)
+	openCodeLogPayload      = regexp.MustCompile(`(?i)\b(?:prompt|answer|text|content|messages|body|payload|env(?:ironment)?|headers|authorization|bearer|api[_-]?key|password|secret|token)\s*["']?\s*[:=]`)
 	secretAssignmentPattern = regexp.MustCompile(`(?i)\b(api[_-]?key|authorization|bearer|password|secret|token)(\s*[:=]?\s+|\s*=\s*)\S+`)
 	urlCredentialPattern    = regexp.MustCompile(`(?i)(https?://)[^/@\s]+@`)
 )
@@ -95,6 +96,7 @@ type processRecord struct {
 	reviewLastOutput       time.Time
 	reviewTimeoutHint      bool
 	reviewDebugBytes       int
+	reviewLogError         *diagnostic.Stderr
 	mu                     sync.Mutex
 	cmd                    *exec.Cmd
 	parser                 outputParser
@@ -180,6 +182,14 @@ type processRecord struct {
 	lastTurn *Result
 }
 
+// OpenCode logs can include request bodies and credentials after the diagnostic.
+func OpenCodeDiagnosticPrefix(message string) string {
+	if payload := openCodeLogPayload.FindStringIndex(message); payload != nil {
+		return message[:payload[0]]
+	}
+	return message
+}
+
 func (p *processRecord) ingest(line []byte, stderr bool) {
 	if len(bytes.TrimSpace(line)) == 0 {
 		return
@@ -210,13 +220,17 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 			p.outputPrefix = append(p.outputPrefix, part...)
 		}
 	}
-	// Verbose OpenCode logs are telemetry. They must not consume the answer
-	// budget or turn log text into permission or authentication evidence.
+	// Keep verbose logs outside the answer budget and normal stderr parser.
 	if stderr && p.launch.ReviewEvent != nil {
 		message := string(line[:min(len(line), 4096)])
 		p.launch.ReviewEvent("stderr", message)
-		if openCodeLogLine.MatchString(message) {
+		if level := openCodeLogLine.FindStringSubmatch(message); level != nil {
 			p.reviewDebugBytes += len(line)
+			if level[1] == "ERROR" || level[1] == "FATAL" {
+				if d := diagnostic.FromStderrLine([]byte(OpenCodeDiagnosticPrefix(message)), "opencode"); d.Code != "unclassified" {
+					p.reviewLogError = d
+				}
+			}
 			p.mu.Unlock()
 			return
 		}
@@ -559,6 +573,10 @@ func (p *processRecord) ingestObservationLocked(obs parsedObservation) {
 	openCodeRetryAdvanced := obs.SourceState == "opencode.text" && p.opencodeHTTPStatus == 429
 	if strings.HasPrefix(obs.SourceState, "opencode.") {
 		p.sawOpenCode = true
+		// A provider can log a transient failure before retrying or making progress.
+		if obs.SourceState == "opencode.retry" || obs.SourceState == "opencode.step_start" || obs.SourceState == "opencode.text" {
+			p.reviewLogError = nil
+		}
 		switch obs.SourceState {
 		case "opencode.retry", "opencode.error":
 			p.opencodeHTTPStatus, _ = obs.Data["http_status"].(int64)
@@ -1031,6 +1049,11 @@ func (p *processRecord) finish(err error) {
 		} else if structured, _ := p.result.Data["failure_structured"].(bool); !structured {
 			p.result = p.zcodeFailureResultLocked()
 		}
+	}
+	// Use a recognized terminal log error as a fallback for ordinary stderr.
+	if !p.cancelled && p.reviewLogError != nil && (*p.exitCode != 0 || p.result != nil && p.result.State == StateFailed) &&
+		(p.stderrDiagnostic == nil || p.stderrDiagnostic.Code == "unclassified") {
+		p.stderrDiagnostic = p.reviewLogError
 	}
 	// A recognized stderr cause (authentication, network, capacity) is more
 	// actionable than "no events"; only unexplained early exits get this code.
@@ -2426,6 +2449,9 @@ func (a *NativeAdapter) Steer(ctx context.Context, req SteerRequest) (SteerResul
 		return SteerResult{}, capabilityError(CapabilitySteer, err.Error())
 	}
 	next := launch
+	// The interrupted process owns the review log. Avoid requesting debug
+	// output for a closed sink on the replacement process.
+	next.ReviewEvent, next.ReviewExit = nil, nil
 	next.StartOnly = true
 	if next.Argv, next.PromptArgs, next.Stdin, err = attachPrompt(argv, launch.PromptDelivery, req.Message); err != nil {
 		return SteerResult{}, err

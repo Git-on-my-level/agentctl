@@ -40,10 +40,19 @@ func reviewDelegate(opts delegateOptions, selector delegation.Selector) bool {
 	return false
 }
 
+// Automatic continuations have their own instructions and request digests.
+// Keep the original review input in memory for a possible fresh session.
+type reviewInput struct {
+	prompt        *promptPayload
+	requestSHA256 string
+}
+
 // Reuse the admitted recipe and in-memory prompt. A failed process may have
 // produced no usable session. Never resolve a new target or resume that session.
-func (a *app) retryReview(ctx context.Context, c common, source model.Execution, prompt *promptPayload, launched *bool) *output.Error {
+func (a *app) retryReview(ctx context.Context, c common, source model.Execution, original *reviewInput, launched *bool) *output.Error {
 	binding := *source.Delegation
+	binding.Continuation = nil
+	binding.RequestSHA256 = original.requestSHA256
 	plan := *binding.NativePlan
 	plan.Argv = append([]string(nil), plan.Recipe()...)
 	binding.NativePlan = &plan
@@ -56,7 +65,7 @@ func (a *app) retryReview(ctx context.Context, c common, source model.Execution,
 	return a.runNativeRecovering(ctx, output.Renderer{Mode: output.JSON, Writer: io.Discard}, c, runOptions{
 		recoveryLaunched: launched,
 		review:           true, adapter: source.Adapter, cwd: *source.CWD, labels: source.Labels,
-		argv: append([]string(nil), plan.Argv...), env: plan.Env, preparedPrompt: prompt,
+		argv: append([]string(nil), plan.Argv...), env: plan.Env, preparedPrompt: original.prompt,
 		delegation: &binding, mutationOverride: &mutation, keepLocal: source.KeepLocalReason,
 		retryOf: &source.ID, supersedes: []ids.ExecutionID{source.ID},
 		recoveryClaimDeadline: source.OpenCodeRecovery.ExpiresAt,
@@ -101,7 +110,6 @@ var reviewMessage = regexp.MustCompile(`(?i)\b(?:` +
 	`too many requests|bad gateway|timeout|timed out|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EPIPE|ENOTFOUND|EAI_AGAIN|ENOMEM|EHOSTUNREACH|ENETUNREACH|ERR_(?:HTTP|STREAM|SOCKET|TLS|CONNECT)_TIMEOUT|HTTP [45][0-9]{2}|status(?:Code)?[=: ]+[45][0-9]{2})\b`)
 var reviewDebug = regexp.MustCompile(`^(DEBUG|INFO|WARN|WARNING|ERROR|FATAL|TRACE)\s+(?:[0-9T:.+Z-]+(?:ms)?\s+)*(?:service=(session(?:\.processor|\.prompt|\.llm)?|llm|provider|server|http|config|plugin|bus|tool|opencode|default|run)\b)?`)
 var reviewAction = regexp.MustCompile(`^\s+(?:event=)?(start(?:ed|ing)?|stop(?:ped|ping)?|finish(?:ed)?|retry(?:ing)?|request|response|stream|process|connect(?:ed|ing)?|disconnect(?:ed)?|load(?:ing|ed)?|init|dispose|publish|session\.(?:idle|status|error|updated)|message\.(?:updated|part\.updated))\b`)
-var reviewPayload = regexp.MustCompile(`(?i)\b(?:prompt|answer|text|content|messages|body|payload|env(?:ironment)?|headers|authorization|bearer|api[_-]?key|password|secret|token)\s*["']?\s*[:=]`)
 
 func startReviewLog(ctx context.Context, execution model.Execution, launch *adapter.LaunchRequest) error {
 	file, err := os.OpenFile(execution.ReviewLog, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -137,10 +145,7 @@ func startReviewLog(ctx context.Context, execution model.Execution, launch *adap
 			}
 		}
 		if message != "" {
-			if payload := reviewPayload.FindStringIndex(message); payload != nil {
-				message = message[:payload[0]]
-			}
-			phrases := reviewMessage.FindAllString(message, 4)
+			phrases := reviewMessage.FindAllString(adapter.OpenCodeDiagnosticPrefix(message), 4)
 			if len(phrases) > 0 {
 				record["message"] = strings.Join(phrases, " ")
 			} else {

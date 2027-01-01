@@ -489,6 +489,7 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 		delegation: binding, supersedes: []ids.ExecutionID{id}, mutationOverride: &mutation, admissionReused: &admissionReused, admissionRecorded: &admissionRecorded}
 	if opts.automaticRecovery {
 		run.review = source.ReviewLog != ""
+		run.originalReview = opts.originalReview
 		run.retryOf = &id
 		run.recoveryLaunched = opts.recoveryLaunched
 		run.recoveryClaimDeadline = source.OpenCodeRecovery.ExpiresAt

@@ -720,6 +720,40 @@ func TestOpenCodeProgressAfterRetryClearsCapacityEvidence(t *testing.T) {
 	}
 }
 
+func TestOpenCodeReviewLogErrorClearedByProgress(t *testing.T) {
+	record := &processRecord{
+		parser: opencodeJSONParser{}, done: make(chan struct{}), ref: SourceRef{Adapter: "opencode"},
+		maxOutput: 256,
+		launch: LaunchRequest{
+			ReviewEvent: func(string, string) {},
+			ReviewExit:  func(ReviewDiagnostics) {},
+		},
+	}
+	record.ingest([]byte("ERROR service=provider error=connection reset "+strings.Repeat("x", 1024)), true)
+	record.ingest([]byte(`{"type":"step_start","sessionID":"ses_fixture","part":{"type":"step-start"}}`), false)
+	record.ingest([]byte("FATAL service=provider body=permission denied"), true)
+	record.finish(errors.New("exit status 1"))
+	if record.result.Review.StderrClass != "" || len(record.parseWarnings) != 0 {
+		t.Fatal("transient error or payload affected the failure, or logs consumed the output budget")
+	}
+}
+
+func TestOpenCodeReviewLogErrorOnStructuredFailure(t *testing.T) {
+	record := &processRecord{
+		parser: opencodeJSONParser{}, done: make(chan struct{}), ref: SourceRef{Adapter: "opencode"},
+		launch: LaunchRequest{
+			ReviewEvent: func(string, string) {},
+			ReviewExit:  func(ReviewDiagnostics) {},
+		},
+	}
+	record.ingest([]byte("FATAL service=provider error=permission denied body=private"), true)
+	record.ingest([]byte(`{"type":"error","error":{"type":"provider.error","message":"failed"}}`), false)
+	record.finish(nil)
+	if record.result.State != StateFailed || record.result.Review.StderrClass != "permission_denied" {
+		t.Fatal("missing diagnostic for structured failure")
+	}
+}
+
 func TestOpenCodeTerminalRateLimitFailureHasExplicitCapacityEvidence(t *testing.T) {
 	record := &processRecord{parser: opencodeJSONParser{}, done: make(chan struct{}), ref: SourceRef{Adapter: "opencode"}}
 	record.ingest([]byte(`{"type":"retry","attempt":2,"error":{"type":"provider.rate-limit","status":429,"retryAfterMs":26000}}`), false)

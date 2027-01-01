@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,10 @@ func TestOpenCodeReview(t *testing.T) {
 		{"ordinary", "implementation", "fail", 1, false},
 		{"cancelled", "review", "cancel", 1, false},
 		{"known", "review", "known", 1, false},
+		{"logged-permission", "review", "permission", 1, false},
+		{"logged-auth", "review", "auth", 1, false},
+		{"logged-policy", "review", "policy", 1, false},
+		{"logged-network", "review", "network", 1, false},
 		{"deadline", "review", "sleep", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -61,7 +66,13 @@ case " $* " in
 esac
 echo launch >> "$TEST_REVIEW_COUNT"
 echo 'DEBUG 2027-01-01T00:00:00Z +12ms service=session.processor retrying prompt=fixture-prompt token=fixture-private' >&2
-echo 'ERROR service=provider error=connection reset by peer token=fixture-private' >&2
+echo 'WARN service=provider error=connection reset by peer token=fixture-private' >&2
+echo 'DEBUG service=provider authentication required' >&2
+echo 'ERROR service=provider body=permission denied fixture-private' >&2
+if [ "$TEST_REVIEW_ACTION" = permission ]; then echo 'ERROR service=provider error=permission denied token=fixture-private' >&2; exit 1; fi
+if [ "$TEST_REVIEW_ACTION" = auth ]; then echo 'FATAL service=provider error=authentication required body=fixture-private' >&2; exit 1; fi
+if [ "$TEST_REVIEW_ACTION" = policy ]; then echo 'ERROR service=provider error=refused by host policy' >&2; exit 1; fi
+if [ "$TEST_REVIEW_ACTION" = network ]; then echo 'ERROR service=provider error=connection refused' >&2; exit 1; fi
 if [ "$TEST_REVIEW_ACTION" = sleep ]; then sleep 30; fi
 if [ "$TEST_REVIEW_ACTION" = cancel ]; then exit 130; fi
 if [ "$TEST_REVIEW_ACTION" = known ]; then echo 'permission denied' >&2; exit 1; fi
@@ -143,6 +154,16 @@ exit 1
 				if row.OpenCodeRecovery != nil && row.OpenCodeRecovery.Diagnostic != "" {
 					t.Fatal("launched retry reported launch failure")
 				}
+				wantClass := map[string]string{
+					"permission": "permission_denied", "auth": "authentication_required",
+					"policy": "policy_refused", "network": "network",
+				}[tc.action]
+				if wantClass != "" && (!bytes.Contains(log, []byte(`"stderr_class":"`+wantClass+`"`)) || !strings.Contains(out, wantClass)) {
+					t.Fatalf("missing terminal diagnostic %s", wantClass)
+				}
+				if strings.Contains(out, "fixture-private") || strings.Contains(out, "fixture-prompt") {
+					t.Fatal("leaked diagnostic payload")
+				}
 				if tc.action == "signal" && !bytes.Contains(log, []byte(`"signal":`)) {
 					t.Fatal("missing signal")
 				}
@@ -223,24 +244,43 @@ func TestOpenCodeReviewContinuation(t *testing.T) {
 }
 
 func TestOpenCodeReviewUnknownAfterContinuation(t *testing.T) {
-	f := automaticOpenCodeFixture(t, "reuu")
-	f.selectRequest(t, `{"model":"provider/test-model"}`)
-	path := filepath.Join(f.root, "cursor-agent")
-	script := string(mustRead(t, path))
-	script = strings.Replace(script, `case "$step" in`, `if [ "$step" -ge 4 ]; then
+	for _, turns := range []string{"ru", "eu", "reu"} {
+		t.Run(turns, func(t *testing.T) {
+			f := automaticOpenCodeFixture(t, turns)
+			f.selectRequest(t, `{"model":"provider/test-model"}`)
+			path := filepath.Join(f.root, "cursor-agent")
+			script := string(mustRead(t, path))
+			script = strings.Replace(script, `case "$step" in`, `if [ "$step" -gt `+strconv.Itoa(len(turns))+` ]; then
  case " $* " in *" --session "*) exit 25;; esac
- [ "$instruction" = '`+openCodeFinalAnswerInstruction+`' ] || exit 27
+ [ "$instruction" = private-original-task ] || exit 27
  echo '{"type":"step_start","sessionID":"ses_fresh","part":{"type":"step-start"}}'
  exit 1
 fi
 case "$step" in`, 1)
 
-	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	code, out := invokeAutomaticOpenCode(context.Background(), f, func(int, int64) time.Duration { return 0 }, "--label", "review", "--wait")
-	if code == 0 || len(openCodeChain(t, out)) != 4 || f.launches(t) != 4 {
-		t.Fatalf("exit %d, launches %d", code, f.launches(t))
+			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			code, out := invokeAutomaticOpenCode(context.Background(), f, func(int, int64) time.Duration { return 0 }, "--label", "review", "--wait")
+			chain := openCodeChain(t, out)
+			if code == 0 || len(chain) != len(turns)+1 || f.launches(t) != len(chain) {
+				t.Fatalf("exit %d, launches %d", code, f.launches(t))
+			}
+			j, err := store.Open(f.journal, store.Options{ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			root, err := j.GetExecution(context.Background(), chain[0])
+			if err != nil || root.Delegation == nil {
+				t.Fatal("missing original review")
+			}
+			retry, err := j.GetExecution(context.Background(), chain[len(turns)])
+			if err != nil || retry.Delegation == nil || retry.Delegation.Continuation != nil || retry.AutoContinuationOf != nil ||
+				retry.Delegation.RequestSHA256 != root.Delegation.RequestSHA256 || nativeSessionID(retry) != "ses_fresh" {
+				t.Fatal("expected a fresh review with the original task")
+			}
+		})
 	}
 }
 
@@ -257,6 +297,11 @@ func TestOpenCodeReviewPool(t *testing.T) {
 		"file":  filepath.Join(f.root, "capacity.json"),
 		"pools": map[string]any{"review": map[string]any{"candidates": []any{candidate}}},
 	}
+	profile["routing_policy"] = map[string]any{
+		"schema_version": 1,
+		"work_types":     map[string]any{"review": map[string]any{"pools": []string{"review"}, "task_length": "short"}},
+	}
+	t.Setenv("AGENTCTL_ROUTE_OVERRIDES", filepath.Join(f.root, "overrides.json"))
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -264,11 +309,16 @@ func TestOpenCodeReviewPool(t *testing.T) {
 	if err := os.WriteFile(f.config, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(f.request, []byte(`{"schema_version":1,"request_key":"review-pool","selector":{"pool":"review"}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	code, out := f.invoke("fixture-prompt", "--wait")
-	if code != 0 || !strings.Contains(out, `"review_log"`) {
-		t.Fatalf("review pool exit %d", code)
+	for _, request := range []string{
+		`{"schema_version":1,"request_key":"review-pool","selector":{"pool":" Review "}}`,
+		`{"schema_version":1,"request_key":"review-work","selector":{"work":"review"}}`,
+	} {
+		if err := os.WriteFile(f.request, []byte(request), 0600); err != nil {
+			t.Fatal(err)
+		}
+		code, out := f.invoke("fixture-prompt", "--wait")
+		if code != 0 || !strings.Contains(out, `"review_log"`) {
+			t.Fatalf("review pool exit %d for %s: %s", code, request, out)
+		}
 	}
 }
