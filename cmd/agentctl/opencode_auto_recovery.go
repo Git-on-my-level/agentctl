@@ -59,7 +59,9 @@ func (a *app) runNativeRecovering(ctx context.Context, renderer output.Renderer,
 		if original == nil && opts.review && source.Delegation != nil && source.Delegation.Continuation == nil {
 			original = &reviewInput{prompt: opts.preparedPrompt, requestSHA256: source.Delegation.RequestSHA256}
 		}
-		a.runOpenCodeRecovery(ctx, c, source, original)
+		if recoveryProblem := a.runOpenCodeRecovery(ctx, c, source, original); recoveryProblem != nil {
+			return recoveryProblem.WithDetail("execution_id", source.ID.String())
+		}
 		if problem == nil && ctx.Err() != nil {
 			return interruptedRunError(ctx.Err(), source)
 		}
@@ -236,7 +238,7 @@ func (a *app) openCodeRecoveryEnabled(c common, kind model.OpenCodeRecoveryKind)
 	return flag == nil || *flag
 }
 
-func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Execution, original *reviewInput) {
+func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Execution, original *reviewInput) *output.Error {
 	schedule := source.OpenCodeRecovery
 	if source.DeadlineAt != nil {
 		var cancel context.CancelFunc
@@ -246,19 +248,25 @@ func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Ex
 	diagnostic := ""
 	defer func() { a.closeOpenCodeRecovery(c, source.ID, diagnostic) }()
 	if !a.waitOpenCodeRecovery(ctx, c, source) {
-		return
+		return nil
 	}
 	if schedule.Kind == model.OpenCodeReview {
 		if original != nil && original.prompt != nil && a.claimOpenCodeRecovery(ctx, c, source.ID) {
 			launched := false
-			if problem := a.retryReview(ctx, c, source, original, &launched); problem != nil && !launched {
+			problem := a.retryReview(ctx, c, source, original, &launched)
+			if problem != nil && !launched {
 				diagnostic = openCodeRecoveryLaunchDiagnostic(problem)
+			} else if problem != nil && problem.Code == output.CodeTimeout {
+				if retryID, ok := problem.Details["execution_id"].(string); ok {
+					problem.WithDetail("recovery_chain", []string{source.ID.String(), retryID})
+				}
+				return problem
 			}
 		}
-		return
+		return nil
 	}
 	if !a.openCodeRecoveryEnabled(c, schedule.Kind) || !a.claimOpenCodeRecovery(ctx, c, source.ID) {
-		return
+		return nil
 	}
 	key := "agentctl-final-answer/" + source.ID.String()
 	instruction := openCodeFinalAnswerInstruction
@@ -277,6 +285,7 @@ func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Ex
 	if problem != nil && !launched {
 		diagnostic = openCodeRecoveryLaunchDiagnostic(problem)
 	}
+	return nil
 }
 
 func openCodeRecoveryLaunchDiagnostic(problem *output.Error) string {

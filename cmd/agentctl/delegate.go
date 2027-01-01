@@ -1344,9 +1344,9 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 			"provenance": map[string]any{"configuration_sha256": binding.ConfigurationSHA256, "defaulted": binding.Defaulted}, "request_sha256": binding.RequestSHA256}
 		if execution.Admission != nil {
 			result["admission"] = execution.Admission
-			if execution.DeadlineAt != nil {
-				result["deadline_at"] = execution.DeadlineAt
-			}
+		}
+		if execution.DeadlineAt != nil && (execution.Admission != nil || execution.ReviewLog != "") {
+			result["deadline_at"] = execution.DeadlineAt
 		}
 		if execution.ReviewLog != "" {
 			result["review_log"] = execution.ReviewLog

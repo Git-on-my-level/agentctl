@@ -483,9 +483,8 @@ func (a *app) recordRemote(ctx context.Context, renderer output.Renderer, c comm
 	adapter.RecordUsageIdentity(&execution, nil, nil, "")
 	execution.ReviewLog = receipt.ReviewLog
 	execution.Admission = receipt.Admission
-	if execution.Admission != nil {
-		execution.DeadlineAt = receipt.DeadlineAt
-	} else if opts.timeout > 0 {
+	execution.DeadlineAt = receipt.DeadlineAt
+	if execution.DeadlineAt == nil && execution.Admission == nil && opts.timeout > 0 {
 		deadline := now.Add(opts.timeout)
 		execution.DeadlineAt = &deadline
 	}

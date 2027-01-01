@@ -28,9 +28,17 @@ func putDelegationBinding(tx *bbolt.Tx, execution model.Execution) error {
 }
 
 func decodeExecution(tx *bbolt.Tx, raw []byte, execution *model.Execution) error {
-	if err := json.Unmarshal(raw, execution); err != nil {
+	var row executionRow
+	if err := json.Unmarshal(raw, &row); err != nil {
 		return err
 	}
+	if row.ReviewRecovery != nil {
+		if row.OpenCodeRecovery != nil || row.ReviewRecovery.Kind != model.OpenCodeReview {
+			return fmt.Errorf("%w: invalid review recovery schedule", ErrCorrupt)
+		}
+		row.OpenCodeRecovery = row.ReviewRecovery
+	}
+	*execution = row.Execution
 	if err := hydrateChildExitRecheck(tx.Bucket(bIdempotency).Get([]byte(childExitRecheckScope+"\x00"+execution.ID.String())), execution); err != nil {
 		return err
 	}

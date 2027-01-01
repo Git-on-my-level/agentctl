@@ -1071,7 +1071,7 @@ func interruptedRunError(err error, execution model.Execution) *output.Error {
 		if execution.ID.IsZero() {
 			return problem
 		}
-		return problem.WithDetail("execution_id", execution.ID.String()).WithDetail("state", execution.State)
+		return withRecoveryChain(problem, execution).WithDetail("execution_id", execution.ID.String()).WithDetail("state", execution.State)
 	}
 	if errors.Is(err, context.Canceled) {
 		problem := withExecution(output.Wrap(output.CodeExecutionCancelled, "run interrupted", false, err))

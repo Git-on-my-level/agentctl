@@ -330,7 +330,7 @@ func (j *Journal) CreateExecution(ctx context.Context, execution model.Execution
 		if tx.Bucket(bExecutions).Get(key) != nil {
 			return fmt.Errorf("%w: execution ID exists", ErrConflict)
 		}
-		encoded, err := json.Marshal(execution)
+		encoded, err := encodeExecution(execution)
 		if err != nil {
 			return err
 		}
@@ -461,7 +461,7 @@ func (j *Journal) UpdateExecution(ctx context.Context, next model.Execution, exp
 		if err := putChildExitRecheck(tx, next); err != nil {
 			return err
 		}
-		encoded, err := json.Marshal(next)
+		encoded, err := encodeExecution(next)
 		if err != nil {
 			return err
 		}
@@ -733,7 +733,7 @@ func (j *Journal) CommitObservedEvent(ctx context.Context, next model.Execution,
 		if err := putChildExitRecheck(tx, next); err != nil {
 			return err
 		}
-		encoded, err := json.Marshal(next)
+		encoded, err := encodeExecution(next)
 		if err != nil {
 			return err
 		}
@@ -823,7 +823,7 @@ func (j *Journal) CommitTerminalOutcome(ctx context.Context, next model.Executio
 		if err := putChildExitRecheck(tx, next); err != nil {
 			return err
 		}
-		encodedExecution, err := json.Marshal(next)
+		encodedExecution, err := encodeExecution(next)
 		if err != nil {
 			return err
 		}

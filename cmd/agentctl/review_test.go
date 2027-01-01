@@ -13,6 +13,7 @@ import (
 
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/model"
+	"github.com/Git-on-my-level/agentctl/internal/output"
 	"github.com/Git-on-my-level/agentctl/internal/store"
 )
 
@@ -33,6 +34,7 @@ func TestOpenCodeReview(t *testing.T) {
 		{"logged-policy", "review", "policy", 1, false},
 		{"logged-network", "review", "network", 1, false},
 		{"deadline", "review", "sleep", 1, false},
+		{"retry-deadline", "review", "retry-sleep", 2, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newOpenCodeDelegateFixture(t)
@@ -74,6 +76,7 @@ if [ "$TEST_REVIEW_ACTION" = auth ]; then echo 'FATAL service=provider error=aut
 if [ "$TEST_REVIEW_ACTION" = policy ]; then echo 'ERROR service=provider error=refused by host policy' >&2; exit 1; fi
 if [ "$TEST_REVIEW_ACTION" = network ]; then echo 'ERROR service=provider error=connection refused' >&2; exit 1; fi
 if [ "$TEST_REVIEW_ACTION" = sleep ]; then sleep 30; fi
+if [ "$TEST_REVIEW_ACTION" = retry-sleep ] && [ "$(wc -l < "$TEST_REVIEW_COUNT")" -gt 1 ]; then sleep 30; fi
 if [ "$TEST_REVIEW_ACTION" = cancel ]; then exit 130; fi
 if [ "$TEST_REVIEW_ACTION" = known ]; then echo 'permission denied' >&2; exit 1; fi
 if [ "$TEST_REVIEW_ACTION" = recover ] && [ "$(wc -l < "$TEST_REVIEW_COUNT")" -gt 1 ]; then
@@ -92,12 +95,16 @@ exit 1
 			args := []string{"--label", tc.label}
 			if tc.action == "sleep" {
 				args = append(args, "--timeout", "500ms")
+			} else if tc.action == "retry-sleep" {
+				args = append(args, "--timeout", "1s")
 			}
 			if tc.label != "implementation" {
 				code, out := f.invoke("fixture-prompt", append(args, "--plan")...)
 				expected := "15m0s"
 				if tc.action == "sleep" {
 					expected = "500ms"
+				} else if tc.action == "retry-sleep" {
+					expected = "1s"
 				}
 				if code != 0 || !strings.Contains(out, expected) {
 					t.Fatalf("plan exit %d, expected %s", code, expected)
@@ -110,7 +117,7 @@ exit 1
 			if (code == 0) != tc.success {
 				t.Fatalf("unexpected exit %d", code)
 			}
-			if tc.action != "sleep" {
+			if tc.action != "sleep" && tc.action != "retry-sleep" {
 				replay, _ := f.invoke("fixture-prompt", append(args, "--wait")...)
 				if replay != code {
 					t.Fatal("replay changed exit")
@@ -170,11 +177,26 @@ exit 1
 				if row.RetryOf == nil && (tc.action == "fail" || tc.action == "recover") && !bytes.Contains(log, []byte(`"timeout_hint":true`)) {
 					t.Fatal("missing timeout hint")
 				}
+				if tc.action == "retry-sleep" && row.RetryOf == nil {
+					problem := decodeDelegateDiagnostic(t, out)
+					if problem.Code != output.CodeTimeout || problem.Details["execution_id"] != row.ID.String() {
+						t.Fatalf("retry deadline returned %s", out)
+					}
+				}
+				if tc.action == "retry-sleep" && row.RetryOf != nil {
+					chain := openCodeChain(t, out)
+					if len(chain) != 2 || chain[0] != *row.RetryOf || chain[1] != row.ID {
+						t.Fatalf("wrong retry chain %v", chain)
+					}
+				}
 				if row.SupersededBy == nil && !strings.Contains(out, row.ReviewLog) {
 					t.Fatal("missing log reference")
 				}
 			}
 			if tc.success {
+				if !strings.Contains(out, `"deadline_at":`) {
+					t.Fatal("review receipt omitted deadline")
+				}
 				assertResultMatchesSchemaShape(t, out, "delegate-result.schema.json")
 				chain := openCodeChain(t, out)
 				if len(chain) != 2 {

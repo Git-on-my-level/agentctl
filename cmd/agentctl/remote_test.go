@@ -1584,6 +1584,46 @@ func TestRemoteCodexPlanReplaysReportedHandoffOffline(t *testing.T) {
 	}
 }
 
+func TestRemoteReviewDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		reported bool
+		args     []string
+	}{
+		{"default", true, nil},
+		{"reported-preferred", true, []string{"--timeout", "1m"}},
+		{"older-host", false, []string{"--timeout", "1m"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRemoteFixture(t)
+			var doc struct{ Result map[string]any }
+			if err := json.Unmarshal(mustRead(t, filepath.Join(f.root, "receipt")), &doc); err != nil {
+				t.Fatal(err)
+			}
+			doc.Result["review_log"] = "/remote/review.jsonl"
+			start := time.Now()
+			deadline := start.Add(reviewTimeout).UTC()
+			if tc.reported {
+				doc.Result["deadline_at"] = deadline
+			}
+			f.writeJSON(t, "receipt", doc.Result)
+			code, out := f.invoke("fixture-prompt", tc.args...)
+			if code != 0 || !strings.Contains(out, `"deadline_at":`) {
+				t.Fatal(out)
+			}
+			id := remoteLocalID(t, out)
+			recorded := f.execution(t, id).DeadlineAt
+			if recorded == nil || tc.reported && !recorded.Equal(deadline) ||
+				!tc.reported && (recorded.Before(start.Add(time.Minute)) || recorded.After(time.Now().Add(time.Minute))) {
+				t.Fatalf("unexpected deadline %v", recorded)
+			}
+			if code, out := f.command("", "await", id, "--through-execution-deadline"); code != 0 {
+				t.Fatal(out)
+			}
+		})
+	}
+}
+
 func TestAwaitAnyRemoteReviewLog(t *testing.T) {
 	f := newRemoteFixture(t)
 	for name, path := range map[string]string{"receipt": "/remote/review-first.jsonl", "terminal": "/remote/review-last.jsonl"} {

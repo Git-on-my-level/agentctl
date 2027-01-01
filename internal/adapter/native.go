@@ -97,6 +97,7 @@ type processRecord struct {
 	reviewTimeoutHint      bool
 	reviewDebugBytes       int
 	reviewLogError         *diagnostic.Stderr
+	reviewLogTransient     bool
 	mu                     sync.Mutex
 	cmd                    *exec.Cmd
 	parser                 outputParser
@@ -227,8 +228,12 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 		if level := openCodeLogLine.FindStringSubmatch(message); level != nil {
 			p.reviewDebugBytes += len(line)
 			if level[1] == "ERROR" || level[1] == "FATAL" {
-				if d := diagnostic.FromStderrLine([]byte(OpenCodeDiagnosticPrefix(message)), "opencode"); d.Code != "unclassified" {
+				prefix := OpenCodeDiagnosticPrefix(message)
+				if d := diagnostic.FromStderrLine([]byte(prefix), "opencode"); d.Code != "unclassified" && (p.reviewLogError == nil || p.reviewLogTransient) {
 					p.reviewLogError = d
+					// A provider may recover from a reset. A fatal log or a
+					// persistent cause like permission denial survives progress.
+					p.reviewLogTransient = level[1] == "ERROR" && d.Code == "network" && strings.Contains(strings.ToLower(prefix), "connection reset")
 				}
 			}
 			p.mu.Unlock()
@@ -573,9 +578,12 @@ func (p *processRecord) ingestObservationLocked(obs parsedObservation) {
 	openCodeRetryAdvanced := obs.SourceState == "opencode.text" && p.opencodeHTTPStatus == 429
 	if strings.HasPrefix(obs.SourceState, "opencode.") {
 		p.sawOpenCode = true
-		// A provider can log a transient failure before retrying or making progress.
-		if obs.SourceState == "opencode.retry" || obs.SourceState == "opencode.step_start" || obs.SourceState == "opencode.text" {
+		// Buffered stdout can arrive after a terminal stderr error. Only
+		// transient network diagnostics can be cleared by progress.
+		if p.reviewLogTransient &&
+			(obs.SourceState == "opencode.retry" || obs.SourceState == "opencode.step_start" || obs.SourceState == "opencode.text") {
 			p.reviewLogError = nil
+			p.reviewLogTransient = false
 		}
 		switch obs.SourceState {
 		case "opencode.retry", "opencode.error":

@@ -10,6 +10,23 @@ import (
 	"go.etcd.io/bbolt"
 )
 
+// Same-epoch readers validate the kinds in opencode_recovery. Keep fresh
+// review retries in an optional field so those readers can scan the row
+// without mistaking a fresh launch for a session continuation.
+type executionRow struct {
+	model.Execution
+	ReviewRecovery *model.OpenCodeRecovery `json:"review_recovery,omitempty"`
+}
+
+func encodeExecution(execution model.Execution) ([]byte, error) {
+	row := executionRow{Execution: execution}
+	if r := execution.OpenCodeRecovery; r != nil && r.Kind == model.OpenCodeReview {
+		row.ReviewRecovery = r
+		row.OpenCodeRecovery = nil
+	}
+	return json.Marshal(row)
+}
+
 // Admission and the back-pointer commit together. An owner lost after this
 // transaction leaves the exact admitted successor observable, even if the
 // native prompt was never sent.
@@ -31,7 +48,7 @@ func (j *Journal) linkOpenCodeRecovery(tx *bbolt.Tx, successor model.Execution, 
 	source.SupersededBy = &successor.ID
 	source.Revision++
 	source.UpdatedAt = now
-	encoded, err := json.Marshal(source)
+	encoded, err := encodeExecution(source)
 	if err != nil {
 		return err
 	}

@@ -738,6 +738,38 @@ func TestOpenCodeReviewLogErrorClearedByProgress(t *testing.T) {
 	}
 }
 
+func TestOpenCodeReviewTerminalErrorSurvivesBufferedProgress(t *testing.T) {
+	for _, tc := range []struct {
+		log, class  string
+		stderrFirst bool
+	}{
+		{"ERROR service=provider error=permission denied", "permission_denied", true},
+		{"ERROR service=provider error=permission denied", "permission_denied", false},
+		{"ERROR service=provider error=connection refused", "network", true},
+		{"FATAL service=provider error=connection reset", "network", true},
+	} {
+		record := &processRecord{
+			parser: opencodeJSONParser{}, done: make(chan struct{}), ref: SourceRef{Adapter: "opencode"},
+			launch: LaunchRequest{
+				ReviewEvent: func(string, string) {},
+				ReviewExit:  func(ReviewDiagnostics) {},
+			},
+		}
+		if tc.stderrFirst {
+			record.ingest([]byte(tc.log), true)
+			record.ingest([]byte("ERROR service=provider error=connection reset"), true)
+		}
+		record.ingest([]byte(`{"type":"step_start","sessionID":"ses_fixture","part":{"type":"step-start"}}`), false)
+		if !tc.stderrFirst {
+			record.ingest([]byte(tc.log), true)
+		}
+		record.finish(errors.New("exit status 1"))
+		if record.result.Review.StderrClass != tc.class {
+			t.Fatalf("stderr first=%t: lost %s", tc.stderrFirst, tc.log)
+		}
+	}
+}
+
 func TestOpenCodeReviewLogErrorOnStructuredFailure(t *testing.T) {
 	record := &processRecord{
 		parser: opencodeJSONParser{}, done: make(chan struct{}), ref: SourceRef{Adapter: "opencode"},
