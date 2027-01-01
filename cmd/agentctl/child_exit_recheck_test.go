@@ -19,6 +19,75 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/store"
 )
 
+func TestChildExitWarnsOnParentsOwnAwait(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("kernel waiter evidence")
+	}
+	f := newDelegateFixture(t, continueAgent)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	j, err := store.Open(f.journal, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := identityFixture(t, j, "grok", "parent")
+	child := addExitChild(t, j, parent, false)
+	j.Close()
+	var stdout, stderr bytes.Buffer
+	a := testApp(&stdout, &stderr)
+	a.getenv = func(key string) string {
+		if key == "AGENTCTL_EXECUTION_ID" {
+			return parent.ID.String()
+		}
+		return ""
+	}
+	done := make(chan int, 1)
+	go func() {
+		done <- a.run(ctx, []string{"--config", f.config, "--journal", f.journal, "await", child.ID.String()})
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	scope := store.ChildrenScope{Parent: &parent.ID}
+	for {
+		reader, err := store.Open(f.journal, store.Options{ReadOnly: true, LockTimeout: time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check, err := reader.CheckChildCollection(ctx, scope, time.Now().UTC())
+		reader.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if check.OpenAwaitID != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	c := common{configPath: f.config, journalPath: f.journal}
+	j, err = store.Open(f.journal, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	owner := testApp(&bytes.Buffer{}, &bytes.Buffer{})
+	_, err = owner.finalizeResult(ctx, c, j, parent, adapter.Result{Success: true, State: adapter.StateCompleted, Content: "answer"}, time.Now().UTC(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := j.GetExecution(ctx, parent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := saved.ChildExitGuard
+	warnings := childExitWarnings(saved)
+	if saved.State != model.StateCompleted || guard == nil || guard.OpenAwaitID == nil || *guard.OpenAwaitID != child.ID ||
+		guard.AutoContinue != "unavailable" || len(saved.UncollectedChildren) != 0 || len(warnings) != 1 || warnings[0].Code != "open_child_await" {
+		t.Fatalf("unexpected exit evidence: guard=%+v warnings=%+v", guard, warnings)
+	}
+}
+
 // Reproduce the parent-exit race with a real process-held waiter lock. Neither
 // the fresh child nor the acknowledged parent has any unrelated inbox reason.
 func TestChildExitCoveredChildRecheckedAfterWaiterExit(t *testing.T) {

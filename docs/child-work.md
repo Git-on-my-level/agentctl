@@ -186,9 +186,28 @@ A separate `child_exit_recheck: true` records a historical obligation when the
 bounded indexed check finds any attributed, unacknowledged children, including
 children currently covered by an exact await or supported subscription. An
 incomplete check also retains this obligation. This is **not** a claim that
-those children are presently uncollected: covered-only exits have no
-`uncollected_children`, warning, or automatic continuation. Childless and
-fully acknowledged child sets do not create the marker.
+those children are presently uncollected. Covered-only exits have no
+`uncollected_children` or automatic continuation. Childless and fully
+acknowledged child sets do not create the marker.
+
+On Linux and macOS, exact-ID `await` tags its existing collector lock with the
+typed `AGENTCTL_EXECUTION_ID` when available. If the native exit check finds a
+live lock tagged with the exiting parent's ID on a running direct child,
+structured output warns with `open_child_await`. The warning details include
+`child_exit_guard.open_await_id`, one example child ID from that check, and
+`uncollected_children` for any uncovered children. A live await alone leaves
+`auto_continue` at `unavailable`. The warning preserves the exit code and
+answer. Inbox continues to track collection coverage and rechecks waiter loss.
+
+The caller tag is an inherited environment hint. A subprocess can inherit it,
+and a wait can finish immediately after the check. The warning is historical.
+External collectors, subscriptions and detached launches alone remain quiet
+while covered. A detached child still uncovered at parent exit follows the
+existing collection policy. The check covers ordinary exact-ID awaits on
+attributed children in the same journal, including forwarded or Multica
+children of a native parent where recorded. It cannot see external CI waits,
+`await-any`, `--watch-remote`, unrelated executions or turns inside a
+still-running native CLI.
 
 The marker is committed atomically with the terminal execution/outcome and has
 its own execution-owned immutable binding. New readers hydrate it after an older

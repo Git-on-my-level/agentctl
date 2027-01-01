@@ -40,21 +40,28 @@ func (j *Journal) Children(ctx context.Context, scope ChildrenScope, now time.Ti
 	return children(j.cleanupReader(ctx), scope, now, nil)
 }
 
+type waiterCoverage struct {
+	live        bool
+	parentAwait bool
+}
+
 // CheckChildCollection also reports whether unacknowledged attributed children
 // exist, including currently covered children. Errors never establish settlement.
 type ChildCollectionCheck struct {
-	Children []ChildExecution
-	Recheck  bool
+	// OpenAwaitID is one live child await attributed to the exiting parent.
+	OpenAwaitID *ids.ExecutionID
+	Children    []ChildExecution
+	Recheck     bool
 }
 
 func (j *Journal) CheckChildCollection(ctx context.Context, scope ChildrenScope, now time.Time) (ChildCollectionCheck, error) {
 	var check ChildCollectionCheck
 	var err error
-	check.Children, err = children(j.cleanupReader(ctx), scope, now, &check.Recheck)
+	check.Children, err = children(j.cleanupReader(ctx), scope, now, &check)
 	return check, err
 }
 
-func children(r *cleanupReader, scope ChildrenScope, now time.Time, recheck *bool) ([]ChildExecution, error) {
+func children(r *cleanupReader, scope ChildrenScope, now time.Time, check *ChildCollectionCheck) ([]ChildExecution, error) {
 	ctx := r.ctx
 	if scope.Parent == nil && (scope.Provider == "" || scope.NativeSessionID == "") {
 		return nil, ErrChildrenBounded
@@ -150,8 +157,8 @@ func children(r *cleanupReader, scope ChildrenScope, now time.Time, recheck *boo
 						}
 					}
 				}
-				if recheck != nil {
-					*recheck = true
+				if check != nil {
+					check.Recheck = true
 				}
 				item := ChildExecution{ID: e.ID, CreatedAt: e.CreatedAt, State: e.State, Authority: e.Authority, Adapter: e.Adapter, Reason: "running_without_known_waiter", WaiterStatus: "unknown", CollectArgv: []string{"agentctl", "await", e.ID.String(), "--content"}}
 				if e.RemoteForwarded() {
@@ -160,13 +167,28 @@ func children(r *cleanupReader, scope ChildrenScope, now time.Time, recheck *boo
 				if e.State.Terminal() {
 					item.Reason = "terminal_uncollected"
 					item.WaiterStatus = "not_applicable"
+				} else if e.State == model.StateAttention && check != nil && scope.Parent != nil && e.Observation.Integrity != model.IntegrityConflicted {
+					coverage, err := probeWaiters(ctx, r.path, e.ID, *scope.Parent)
+					if err != nil {
+						return err
+					}
+					if coverage.parentAwait && check.OpenAwaitID == nil {
+						check.OpenAwaitID = &e.ID
+					}
 				} else if e.State != model.StateAttention {
 					covered := false
 					if e.Observation.Integrity != model.IntegrityConflicted {
-						var err error
-						covered, err = hasLiveWaiter(ctx, r.path, e.ID)
+						var parent ids.ExecutionID
+						if check != nil && scope.Parent != nil {
+							parent = *scope.Parent
+						}
+						coverage, err := probeWaiters(ctx, r.path, e.ID, parent)
 						if err != nil {
 							return err
+						}
+						covered = coverage.live
+						if check != nil && coverage.parentAwait && check.OpenAwaitID == nil {
+							check.OpenAwaitID = &e.ID
 						}
 					}
 					// Local terminal subscriptions cannot observe a forwarded remote event.
