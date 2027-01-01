@@ -142,7 +142,7 @@ func TestWaiterProbesConcurrentReadOnlyAndBounded(t *testing.T) {
 	}
 	path := j.path
 	j.Close()
-	if got, err := hasLiveWaiter(ctx, path, e.ID); err != nil || got {
+	if got, err := probeWaiters(ctx, path, e.ID, ""); err != nil || got.live {
 		t.Fatalf("absent: %v %v", got, err)
 	}
 	if _, err := os.Stat(path + ".waiters"); !os.IsNotExist(err) {
@@ -174,8 +174,8 @@ func TestWaiterProbesConcurrentReadOnlyAndBounded(t *testing.T) {
 		go func() {
 			defer workers.Done()
 			for range 30 {
-				got, err := hasLiveWaiter(ctx, path, e.ID)
-				if err != nil || got {
+				got, err := probeWaiters(ctx, path, e.ID, "")
+				if err != nil || got.live {
 					t.Errorf("concurrent probe became waiter: %v %v", got, err)
 					return
 				}
@@ -193,7 +193,7 @@ func TestWaiterProbesConcurrentReadOnlyAndBounded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, err := hasLiveWaiter(ctx, path, e.ID); !errors.Is(err, ErrChildrenBounded) || got {
+	if got, err := probeWaiters(ctx, path, e.ID, ""); !errors.Is(err, ErrChildrenBounded) || got.live {
 		t.Fatalf("sidecar bound: %v %v", got, err)
 	}
 	cancelled, cancel := context.WithCancel(ctx)
