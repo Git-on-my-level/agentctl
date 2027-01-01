@@ -167,6 +167,14 @@ func children(r *cleanupReader, scope ChildrenScope, now time.Time, check *Child
 				if e.State.Terminal() {
 					item.Reason = "terminal_uncollected"
 					item.WaiterStatus = "not_applicable"
+				} else if e.State == model.StateAttention && check != nil && scope.Parent != nil && e.Observation.Integrity != model.IntegrityConflicted {
+					coverage, err := probeWaiters(ctx, r.path, e.ID, *scope.Parent)
+					if err != nil {
+						return err
+					}
+					if coverage.parentAwait && check.OpenAwaitID == nil {
+						check.OpenAwaitID = &e.ID
+					}
 				} else if e.State != model.StateAttention {
 					covered := false
 					if e.Observation.Integrity != model.IntegrityConflicted {

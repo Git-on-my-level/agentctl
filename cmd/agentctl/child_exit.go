@@ -267,5 +267,10 @@ func childExitWarnings(e model.Execution) []output.Warning {
 	if e.ChildExitGuard.CheckError != "" {
 		code, message = "children_query_incomplete", "child collection coverage could not be established; query children before considering this turn settled"
 	}
-	return []output.Warning{{Code: code, Message: message, Details: map[string]any{"uncollected_children": e.UncollectedChildren, "child_exit_guard": e.ChildExitGuard}}}
+	details := map[string]any{"uncollected_children": e.UncollectedChildren, "child_exit_guard": e.ChildExitGuard}
+	warnings := []output.Warning{{Code: code, Message: message, Details: details}}
+	if code == "open_child_await" && len(e.UncollectedChildren) > 0 {
+		warnings = append(warnings, output.Warning{Code: "uncollected_children", Message: "this turn exited with outstanding child work; collect the named children", Details: details})
+	}
+	return warnings
 }
