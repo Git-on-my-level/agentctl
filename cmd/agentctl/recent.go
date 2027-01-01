@@ -215,7 +215,9 @@ func selectRecent(executions []model.Execution, opts recentOptions, cursor *rece
 				summary.TokenUsageByModel[modelName] = usage
 				account := execution.UsageAccount
 				if account == "" && execution.Delegation != nil && execution.Delegation.Capacity != nil {
-					account = execution.Delegation.Capacity.Account
+					if candidate := execution.Delegation.Capacity.Account; model.ValidUsageIdentifier(candidate) {
+						account = candidate
+					}
 				}
 				if account == "" {
 					account = execution.Adapter

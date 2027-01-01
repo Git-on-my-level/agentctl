@@ -446,7 +446,7 @@ func (p *processRecord) addStreamUsage(next *TokenUsage) {
 
 // ingestObservationLocked is ingestObservation for a caller holding p.mu.
 func (p *processRecord) ingestObservationLocked(obs parsedObservation) {
-	if p.parser != nil && p.parser.Name() == "claude-stream-json" && obs.SourceState == "result" {
+	if p.parser != nil && p.parser.Name() == "claude-stream-json" && obs.SourceState == "result" && obs.TokenUsage != nil {
 		// Each result is a complete run total.
 		p.streamTokenUsage = obs.TokenUsage
 	}
@@ -1086,7 +1086,15 @@ func (p *processRecord) finish(err error) {
 		p.result.TokenUsage = &usage
 	}
 	if p.codexHome != "" {
-		p.result.UsageWindow = codexUsageWindow(p.codexHome, firstNonEmpty(p.codexRolloutCheckpoint.ThreadID, p.ref.OpaqueID))
+		threadID := p.ref.OpaqueID
+		if !validCodexThreadID(threadID) {
+			threadID = p.codexRolloutCheckpoint.ThreadID
+		}
+		if p.result.TokenUsage == nil && p.result.Data["terminal_source_state"] == "turn.failed" {
+			p.result.UsageWindow, p.result.TokenUsage = codexRolloutUsage(p.codexHome, threadID, &p.codexRolloutCheckpoint)
+		} else {
+			p.result.UsageWindow = codexUsageWindow(p.codexHome, threadID)
+		}
 	}
 	applyParseWarning(p.result, p.parseWarnings)
 	p.updatedAt = time.Now().UTC()

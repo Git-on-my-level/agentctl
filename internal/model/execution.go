@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -342,21 +343,28 @@ type UsageWindow struct {
 
 var usageIdentifier = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,31}$`)
 
+// Pool accounts follow the capacity candidate naming rules.
+var usagePoolAccount = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
 func ValidUsageIdentifier(value string) bool {
+	return ValidUsageLabel(value) || usagePoolAccount.MatchString(value)
+}
+
+func ValidUsageLabel(value string) bool {
 	return usageIdentifier.MatchString(value)
 }
 
 func (w UsageWindow) Validate() error {
-	if w.Plan != "" && !ValidUsageIdentifier(w.Plan) {
+	if w.Plan != "" && !ValidUsageLabel(w.Plan) {
 		return errors.New("invalid usage plan")
 	}
 	for _, percent := range []*float64{w.PrimaryUsedPercent, w.SecondaryUsedPercent} {
-		if percent != nil && !(*percent >= 0 && *percent <= 100) {
+		if percent != nil && (*percent < 0 || math.IsNaN(*percent) || math.IsInf(*percent, 0)) {
 			return errors.New("invalid usage percentage")
 		}
 	}
 	for _, minutes := range []int64{w.PrimaryWindowMinutes, w.SecondaryWindowMinutes} {
-		if minutes < 0 || minutes > maxTokenUsageCount {
+		if minutes != 0 && (minutes < 1 || minutes > maxTokenUsageCount) {
 			return errors.New("invalid usage window duration")
 		}
 	}

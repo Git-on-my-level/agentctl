@@ -65,6 +65,24 @@ func launchEnvironment(harness string, overrides []string) []string {
 	return mergeEnvironment(inherited, overrides)
 }
 
+// Check names only, including explicitly empty entries.
+func hasBillingKey(harness string, env []string) bool {
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if runtime.GOOS == "windows" {
+			name = strings.ToUpper(name)
+		}
+		if strings.HasPrefix(harness, "claude") {
+			if name == "ANTHROPIC_API_KEY" {
+				return true
+			}
+		} else if name == "OPENAI_API_KEY" || name == "CODEX_API_KEY" {
+			return true
+		}
+	}
+	return false
+}
+
 // RecordUsageIdentity records routing labels only. Remote receipts have no
 // local launch environment and must never inherit the caller's home.
 func RecordUsageIdentity(e *model.Execution, argv, overrides []string, cwd string) {
@@ -83,6 +101,9 @@ func RecordUsageIdentity(e *model.Execution, argv, overrides []string, cwd strin
 		}
 		if len(argv) > 0 {
 			env := launchEnvironment(harness, overrides)
+			if hasBillingKey(harness, env) {
+				e.Billing = ""
+			}
 			var home string
 			if account == "codex" {
 				home, _ = effectiveCodexHome(argv[0], env, cwd)
@@ -90,12 +111,12 @@ func RecordUsageIdentity(e *model.Execution, argv, overrides []string, cwd strin
 				home = filepath.Dir(path)
 			}
 			label := strings.TrimPrefix(filepath.Base(home), ".")
-			if label != account+"-home" && model.ValidUsageIdentifier(label) {
+			if label != account+"-home" && model.ValidUsageLabel(label) {
 				account = label
 			}
 		}
 	case "opencode":
-		if provider, _, ok := strings.Cut(d.Resolved.Model, "/"); ok && model.ValidUsageIdentifier(provider) {
+		if provider, _, ok := strings.Cut(d.Resolved.Model, "/"); ok && model.ValidUsageLabel(provider) {
 			account = provider
 			if provider == "morph" {
 				e.Billing = "subscription"

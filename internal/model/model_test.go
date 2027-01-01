@@ -1,6 +1,7 @@
 package model
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -166,5 +167,25 @@ func TestExecutionKeepLocalReason(t *testing.T) {
 		if err := e.Validate(); err == nil {
 			t.Fatal("invalid keep_local_reason accepted")
 		}
+	}
+}
+
+func TestUsageWindowBounds(t *testing.T) {
+	for _, percent := range []float64{-1, math.NaN(), math.Inf(1), math.Inf(-1), 0, 125.5} {
+		window := UsageWindow{PrimaryUsedPercent: &percent, PrimaryWindowMinutes: 1}
+		if valid := window.Validate() == nil; valid != (percent == 0 || percent == 125.5) {
+			t.Errorf("percent %v valid=%v", percent, valid)
+		}
+	}
+	for _, minutes := range []int64{-1, 0, 1, maxTokenUsageCount + 1} {
+		window := UsageWindow{SecondaryWindowMinutes: minutes}
+		if valid := window.Validate() == nil; valid != (minutes == 0 || minutes == 1) {
+			t.Errorf("minutes %v valid=%v", minutes, valid)
+		}
+	}
+	e := fixtureExecution(t)
+	e.UsageAccount = "team.eu"
+	if err := e.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }
