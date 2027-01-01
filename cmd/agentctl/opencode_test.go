@@ -226,6 +226,9 @@ func TestDelegateOpenCodePlanAndCollect(t *testing.T) {
 	if usage.Input != 3685 || usage.Output != 3 || usage.CacheRead != 7168 || usage.CacheWrite != 0 || usage.Reasoning != 0 {
 		t.Fatalf("model token usage = %#v; summary=%s", usage, stdout.String())
 	}
+	if accountUsage := summary.Result.Summary.TokenUsageByAccount["zai"]; accountUsage != usage {
+		t.Fatalf("account token usage = %#v, want %#v", accountUsage, usage)
+	}
 	assertResultMatchesSchemaShape(t, stdout.String(), "recent-result.schema.json", "summary")
 }
 

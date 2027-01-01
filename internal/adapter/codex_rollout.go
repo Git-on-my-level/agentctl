@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Git-on-my-level/agentctl/internal/cloudauth"
+	"github.com/Git-on-my-level/agentctl/internal/model"
 )
 
 const (
@@ -497,4 +499,172 @@ func validCodexAdditionalPermissions(raw any) bool {
 		}
 	}
 	return requested
+}
+
+// Read only the bounded tail of this thread. Usage is advisory and independent
+// of the launch checkpoint used for policy verification.
+func codexUsageWindow(home, threadID string) *model.UsageWindow {
+	window, _ := codexRolloutUsage(home, threadID, nil)
+	return window
+}
+
+func codexRolloutUsage(home, threadID string, checkpoint *codexRolloutCheckpoint) (*model.UsageWindow, *TokenUsage) {
+	if home == "" || !validCodexThreadID(threadID) {
+		return nil, nil
+	}
+	file, found, err := latestCodexRollout(home, threadID)
+	if err != nil || !found {
+		return nil, nil
+	}
+	return readCodexUsage(file, threadID, checkpoint)
+}
+
+func readCodexUsage(file codexRolloutFile, threadID string, checkpoint *codexRolloutCheckpoint) (*model.UsageWindow, *TokenUsage) {
+	before, err := os.Lstat(file.Path)
+	if err != nil || !before.Mode().IsRegular() {
+		return nil, nil
+	}
+	f, err := os.Open(file.Path)
+	if err != nil {
+		return nil, nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !os.SameFile(before, info) || info.Size() != file.Size {
+		return nil, nil
+	}
+	offset := max(0, file.Size-codexRolloutMaxLineBytes)
+	scanner := bufio.NewScanner(io.NewSectionReader(f, offset, file.Size-offset))
+	scanner.Buffer(make([]byte, 64<<10), codexRolloutMaxLineBytes)
+	// Track actual record boundaries independently of scanner read-ahead.
+	position := offset
+	if checkpoint != nil {
+		scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+			advance, line, err := bufio.ScanLines(data, atEOF)
+			position += int64(advance)
+			return advance, line, err
+		})
+	}
+	if offset > 0 {
+		var previous [1]byte
+		if _, err := f.ReadAt(previous[:], offset-1); err != nil {
+			return nil, nil
+		}
+		if previous[0] != '\n' {
+			scanner.Scan()
+		}
+	}
+	var window *model.UsageWindow
+	var baseline, current *TokenUsage
+	count := checkpoint != nil && checkpoint.Captured && !checkpoint.Unavailable &&
+		checkpoint.ThreadID == threadID && checkpoint.Size >= position && checkpoint.Size < file.Size &&
+		(checkpoint.Path == file.Path || checkpoint.Path == "" && checkpoint.Size == 0)
+	if count && checkpoint.Size == 0 {
+		baseline = &TokenUsage{}
+	} else if count {
+		var previous [1]byte
+		_, err := f.ReadAt(previous[:], checkpoint.Size-1)
+		count = err == nil && previous[0] == '\n'
+	}
+	for records := 0; scanner.Scan(); records++ {
+		if records >= codexRolloutMaxRecords {
+			return window, nil
+		}
+		var event struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Type   string          `json:"type"`
+				Limits json.RawMessage `json:"rate_limits"`
+				Info   struct {
+					Total map[string]any `json:"total_token_usage"`
+				} `json:"info"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &event) != nil {
+			count = false
+			continue
+		}
+		if event.Type != "event_msg" || event.Payload.Type != "token_count" {
+			continue
+		}
+		if limits := codexRateLimits(event.Payload.Limits); limits != nil {
+			window = limits
+		}
+		if count && event.Payload.Info.Total != nil {
+			total := codexRolloutTotal(event.Payload.Info.Total)
+			if position <= checkpoint.Size {
+				baseline = total
+			} else {
+				current = total
+			}
+		}
+	}
+	if scanner.Err() != nil {
+		return nil, nil
+	}
+	if !count || baseline == nil || current == nil || *current == *baseline {
+		return window, nil
+	}
+	delta := &TokenUsage{
+		Input: current.Input - baseline.Input, Output: current.Output - baseline.Output,
+		CacheRead: current.CacheRead - baseline.CacheRead, CacheWrite: current.CacheWrite - baseline.CacheWrite,
+		Reasoning: current.Reasoning - baseline.Reasoning,
+	}
+	if delta.Input < 0 || delta.Output < 0 || delta.CacheRead < 0 || delta.CacheWrite < 0 || delta.Reasoning < 0 {
+		return window, nil
+	}
+	return window, delta
+}
+
+// Cumulative totals can repeat on rate-limit updates. Subtract the last
+// pre-launch snapshot once, and require both sides for a resumed thread.
+func codexRolloutTotal(raw map[string]any) *TokenUsage {
+	for _, key := range []string{"input_tokens", "output_tokens", "cached_input_tokens", "reasoning_output_tokens", "cache_write_input_tokens"} {
+		value, present := raw[key]
+		if !present && key != "input_tokens" && key != "output_tokens" {
+			continue
+		}
+		if _, ok := opencodeNonnegativeInt(value); !ok {
+			return nil
+		}
+	}
+	usage := subscriptionUsage(map[string]any{"usage": raw}, true)
+	input, _ := opencodeNonnegativeInt(raw["input_tokens"])
+	if usage.CacheRead > input || usage.Reasoning > usage.Output {
+		return nil
+	}
+	return usage
+}
+
+func codexRateLimits(raw json.RawMessage) *model.UsageWindow {
+	type limit struct {
+		Percent *float64 `json:"used_percent"`
+		Minutes int64    `json:"window_minutes"`
+		Reset   int64    `json:"resets_at"`
+	}
+	var limits struct {
+		Plan               string `json:"plan_type"`
+		Primary, Secondary limit
+	}
+	if json.Unmarshal(raw, &limits) != nil {
+		return nil
+	}
+	reset := func(seconds int64) *time.Time {
+		if seconds <= 0 || seconds > 253402300799 {
+			return nil
+		}
+		t := time.Unix(seconds, 0).UTC()
+		return &t
+	}
+	w := model.UsageWindow{
+		PrimaryUsedPercent: limits.Primary.Percent, PrimaryWindowMinutes: limits.Primary.Minutes, PrimaryResetsAt: reset(limits.Primary.Reset),
+		SecondaryUsedPercent: limits.Secondary.Percent, SecondaryWindowMinutes: limits.Secondary.Minutes, SecondaryResetsAt: reset(limits.Secondary.Reset),
+	}
+	if model.ValidUsageLabel(limits.Plan) {
+		w.Plan = limits.Plan
+	}
+	if w == (model.UsageWindow{}) || w.Validate() != nil {
+		return nil
+	}
+	return &w
 }

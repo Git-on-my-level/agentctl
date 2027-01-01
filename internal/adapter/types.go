@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/Git-on-my-level/agentctl/internal/model"
 )
 
 const (
@@ -542,17 +544,18 @@ func addTokenCounts(current, next int64, saturated *bool) int64 {
 }
 
 type Result struct {
-	Success          bool           `json:"success"`
-	State            State          `json:"state"`
-	Summary          string         `json:"summary,omitempty"`
-	Content          string         `json:"content,omitempty"`
-	ContentType      string         `json:"content_type,omitempty"`
-	ContentTruncated bool           `json:"content_truncated,omitempty"`
-	Error            string         `json:"error,omitempty"`
-	ExitCode         *int           `json:"exit_code,omitempty"`
-	SessionRef       SourceRef      `json:"session_ref"`
-	TokenUsage       *TokenUsage    `json:"token_usage,omitempty"`
-	Data             map[string]any `json:"data,omitempty"`
+	Success          bool               `json:"success"`
+	State            State              `json:"state"`
+	Summary          string             `json:"summary,omitempty"`
+	Content          string             `json:"content,omitempty"`
+	ContentType      string             `json:"content_type,omitempty"`
+	ContentTruncated bool               `json:"content_truncated,omitempty"`
+	Error            string             `json:"error,omitempty"`
+	ExitCode         *int               `json:"exit_code,omitempty"`
+	SessionRef       SourceRef          `json:"session_ref"`
+	TokenUsage       *TokenUsage        `json:"token_usage,omitempty"`
+	UsageWindow      *model.UsageWindow `json:"usage_window,omitempty"`
+	Data             map[string]any     `json:"data,omitempty"`
 }
 
 type ErrorCode string

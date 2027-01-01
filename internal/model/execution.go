@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -327,10 +328,51 @@ func (c ExecutionCaller) Validate() error {
 	return nil
 }
 
-// TokenUsage contains only numeric native token counters for one execution.
-// CacheRead and CacheWrite are separate from Input, matching the native event.
 const maxTokenUsageCount = int64(1<<53 - 1)
 
+// UsageWindow is a point-in-time snapshot of native subscription limits.
+type UsageWindow struct {
+	Plan                   string     `json:"plan,omitempty"`
+	PrimaryUsedPercent     *float64   `json:"primary_used_percent,omitempty"`
+	PrimaryWindowMinutes   int64      `json:"primary_window_minutes,omitempty"`
+	PrimaryResetsAt        *time.Time `json:"primary_resets_at,omitempty"`
+	SecondaryUsedPercent   *float64   `json:"secondary_used_percent,omitempty"`
+	SecondaryWindowMinutes int64      `json:"secondary_window_minutes,omitempty"`
+	SecondaryResetsAt      *time.Time `json:"secondary_resets_at,omitempty"`
+}
+
+var usageIdentifier = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,31}$`)
+
+// Pool accounts follow the capacity candidate naming rules.
+var usagePoolAccount = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+func ValidUsageIdentifier(value string) bool {
+	return ValidUsageLabel(value) || usagePoolAccount.MatchString(value)
+}
+
+func ValidUsageLabel(value string) bool {
+	return usageIdentifier.MatchString(value)
+}
+
+func (w UsageWindow) Validate() error {
+	if w.Plan != "" && !ValidUsageLabel(w.Plan) {
+		return errors.New("invalid usage plan")
+	}
+	for _, percent := range []*float64{w.PrimaryUsedPercent, w.SecondaryUsedPercent} {
+		if percent != nil && (*percent < 0 || math.IsNaN(*percent) || math.IsInf(*percent, 0)) {
+			return errors.New("invalid usage percentage")
+		}
+	}
+	for _, minutes := range []int64{w.PrimaryWindowMinutes, w.SecondaryWindowMinutes} {
+		if minutes != 0 && (minutes < 1 || minutes > maxTokenUsageCount) {
+			return errors.New("invalid usage window duration")
+		}
+	}
+	return nil
+}
+
+// TokenUsage contains numeric counters for one execution, with cache reads
+// and writes separate from input.
 type TokenUsage struct {
 	Input      int64 `json:"input"`
 	Output     int64 `json:"output"`
@@ -475,6 +517,9 @@ type Execution struct {
 	TaskContract         *TaskContract      `json:"task_contract,omitempty"`
 	CloudReceipt         *CloudReceipt      `json:"cloud_receipt,omitempty"`
 	Delegation           *DelegationBinding `json:"delegation,omitempty"`
+	UsageAccount         string             `json:"usage_account,omitempty"`
+	Billing              string             `json:"billing,omitempty"`
+	UsageWindow          *UsageWindow       `json:"usage_window,omitempty"`
 	TokenUsage           *TokenUsage        `json:"token_usage,omitempty"`
 	RateLimit            *NativeRateLimit   `json:"rate_limit,omitempty"`
 	CreatedAt            time.Time          `json:"created_at"`
@@ -670,6 +715,17 @@ func (e Execution) Validate() error {
 	if e.Workspace != nil {
 		if err := validateWorkspace(*e.Workspace); err != nil {
 			return fmt.Errorf("workspace: %w", err)
+		}
+	}
+	if e.UsageAccount != "" && !ValidUsageIdentifier(e.UsageAccount) {
+		return errors.New("invalid usage account")
+	}
+	if e.Billing != "" && e.Billing != "subscription" {
+		return errors.New("invalid billing")
+	}
+	if e.UsageWindow != nil {
+		if err := e.UsageWindow.Validate(); err != nil {
+			return err
 		}
 	}
 	if e.TokenUsage != nil {

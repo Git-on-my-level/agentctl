@@ -390,6 +390,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 		mutation = *opts.mutationOverride
 	}
 	execution.Delegation = opts.delegation
+	adapter.RecordUsageIdentity(&execution, opts.argv, opts.env, opts.cwd)
 	if opts.reservedExecution.IsZero() {
 		// Recover metadata from a keyed replay before resolving this invocation's
 		// caller. Admission holds the flock, so ownership cannot be lost to a
@@ -2540,6 +2541,9 @@ func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journ
 				execution.CloudReceipt.Collection = model.CloudCollectionAsyncSession
 			}
 		}
+	}
+	if result.UsageWindow != nil {
+		execution.UsageWindow = result.UsageWindow
 	}
 	if result.TokenUsage != nil {
 		execution.TokenUsage = &model.TokenUsage{Input: result.TokenUsage.Input, Output: result.TokenUsage.Output, CacheRead: result.TokenUsage.CacheRead, CacheWrite: result.TokenUsage.CacheWrite, Reasoning: result.TokenUsage.Reasoning, Saturated: result.TokenUsage.Saturated}

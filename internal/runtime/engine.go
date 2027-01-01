@@ -600,6 +600,9 @@ func (e *Engine) updateCASFromRevision(ctx context.Context, desired model.Execut
 		desired.TaskContract = current.TaskContract
 		desired.CloudReceipt = current.CloudReceipt
 		desired.TokenUsage = current.TokenUsage
+		desired.UsageWindow = current.UsageWindow
+		desired.UsageAccount = current.UsageAccount
+		desired.Billing = current.Billing
 		desired.RateLimit = current.RateLimit
 		desired.StartedAt = current.StartedAt
 		desired.OwnerLaunch = current.OwnerLaunch

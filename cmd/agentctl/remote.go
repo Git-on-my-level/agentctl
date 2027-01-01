@@ -473,6 +473,7 @@ func (a *app) recordRemote(ctx context.Context, renderer output.Renderer, c comm
 	if state.Terminal() {
 		execution.TerminalAt = &now
 	}
+	adapter.RecordUsageIdentity(&execution, nil, nil, "")
 	execution.Admission = receipt.Admission
 	if execution.Admission != nil {
 		execution.DeadlineAt = receipt.DeadlineAt

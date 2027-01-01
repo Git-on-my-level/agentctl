@@ -700,6 +700,11 @@ false. `token_usage_by_model` additionally sums input, output, cache read/write,
 and reasoning counters for executions that recorded numeric token usage; models
 without usage evidence are omitted. If an exact-total bound is exceeded, affected
 counters stop at the bound and `saturated: true` marks the values as incomplete.
+`token_usage_by_account` sums the same counters by `usage_account`, falling back
+to a valid `delegation.capacity.account` and then the adapter. The
+`runs_without_token_usage_by_adapter` map counts terminal executions missing
+usage, including older records. A recorded zero counts as usage. Subscription
+runs have $0 marginal cost and are counted in tokens only.
 Summary and cursor cannot be combined. JSON
 is the machine interface; text includes the same summary counters.
 

@@ -153,7 +153,7 @@ type processRecord struct {
 	opencodeReasoning         openCodeReasoning
 	opencodeReasoningStep     openCodeStepID
 	opencodeReasoningOverflow int
-	opencodeTokenUsage        *TokenUsage
+	streamTokenUsage          *TokenUsage
 	opencodeHTTPStatus        int64
 	opencodeRetryAfterMS      int64
 	opencodeProviderErrorType string
@@ -216,6 +216,11 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 	} else {
 		obs = p.parser.Parse(line, false)
 		if p.parser != nil && p.parser.Name() == "codex-json" {
+			if obs.TokenUsage != nil {
+				p.mu.Lock()
+				p.addStreamUsage(obs.TokenUsage)
+				p.mu.Unlock()
+			}
 			if obs.SourceState == "thread.started" {
 				p.observeCodexThreadID(obs.SessionID)
 			}
@@ -428,8 +433,23 @@ func nativePolicyFamily(name string) bool {
 	}
 }
 
+// addStreamUsage accumulates per-turn or per-step counters under p.mu.
+func (p *processRecord) addStreamUsage(next *TokenUsage) {
+	if next == nil {
+		return
+	}
+	if p.streamTokenUsage == nil {
+		p.streamTokenUsage = &TokenUsage{}
+	}
+	p.streamTokenUsage.Add(*next)
+}
+
 // ingestObservationLocked is ingestObservation for a caller holding p.mu.
 func (p *processRecord) ingestObservationLocked(obs parsedObservation) {
+	if p.parser != nil && p.parser.Name() == "claude-stream-json" && obs.SourceState == "result" && obs.TokenUsage != nil {
+		// Each result is a complete run total.
+		p.streamTokenUsage = obs.TokenUsage
+	}
 	if p.parser != nil && p.parser.Name() == "codex-json" && obs.Data["diagnostic_code"] == "native_command_declined" {
 		p.codexCommandDeclined = true
 	}
@@ -562,14 +582,7 @@ func (p *processRecord) ingestObservationLocked(obs parsedObservation) {
 			// prevent metadata coalescing after the stream budget is exhausted.
 			obs.Content = ""
 		case "opencode.step_finish":
-			if obs.TokenUsage != nil {
-				if p.opencodeTokenUsage == nil {
-					usage := *obs.TokenUsage
-					p.opencodeTokenUsage = &usage
-				} else {
-					p.opencodeTokenUsage.Add(*obs.TokenUsage)
-				}
-			}
+			p.addStreamUsage(obs.TokenUsage)
 			if earlierStep {
 				// Keep its usage without replacing the active step's finish.
 				return
@@ -1027,10 +1040,6 @@ func (p *processRecord) finish(err error) {
 	if p.parser != nil && p.parser.Name() == "opencode-json" && p.result != nil {
 		p.opencodeReasoning = openCodeReasoning{}
 		p.opencodeEarlierSteps = nil
-		if p.opencodeTokenUsage != nil {
-			usage := *p.opencodeTokenUsage
-			p.result.TokenUsage = &usage
-		}
 		// Keep the explicit provider rejection without retaining provider text.
 		if p.result.State == StateFailed && p.opencodeProviderError && p.opencodeProviderErrorType == "provider.invalid-request" && p.opencodeHTTPStatus != 429 {
 			if p.result.Data == nil {
@@ -1070,6 +1079,21 @@ func (p *processRecord) finish(err error) {
 		}
 		if p.result.Error == "" {
 			p.result.Error = p.stderrDiagnostic.Message()
+		}
+	}
+	if p.streamTokenUsage != nil {
+		usage := *p.streamTokenUsage
+		p.result.TokenUsage = &usage
+	}
+	if p.codexHome != "" {
+		threadID := p.ref.OpaqueID
+		if !validCodexThreadID(threadID) {
+			threadID = p.codexRolloutCheckpoint.ThreadID
+		}
+		if p.result.TokenUsage == nil && p.result.Data["terminal_source_state"] == "turn.failed" {
+			p.result.UsageWindow, p.result.TokenUsage = codexRolloutUsage(p.codexHome, threadID, &p.codexRolloutCheckpoint)
+		} else {
+			p.result.UsageWindow = codexUsageWindow(p.codexHome, threadID)
 		}
 	}
 	applyParseWarning(p.result, p.parseWarnings)
@@ -1486,11 +1510,7 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 	}
 	// Account wrappers and explicit launch values choose the Codex home.
 	// Inheriting the parent's home would silently override the routed account.
-	inherited := WithoutCallerDeclaration(os.Environ())
-	if a.Name() == "codex" || a.Name() == "codex-cloud" {
-		inherited = withoutEnvironmentKeys(inherited, "CODEX_HOME")
-	}
-	cmd.Env = mergeEnvironment(inherited, req.Env)
+	cmd.Env = launchEnvironment(a.Name(), req.Env)
 	if context := req.ExecutionContext; context != nil && context.Authority == "native" {
 		cmd.Env = setEnvironment(cmd.Env, map[string]string{
 			"AGENTCTL_EXECUTION_ID": context.ExecutionID,
@@ -1634,9 +1654,11 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 	var codexHome string
 	var codexRolloutRequired bool
 	var rolloutCheckpoint codexRolloutCheckpoint
+	if a.config.Parser != nil && a.config.Parser.Name() == "codex-json" && !codexEphemeral {
+		codexHome, err = effectiveCodexHome(argv[0], cmd.Env, cmd.Dir)
+	}
 	if a.config.Parser != nil && a.config.Parser.Name() == "codex-json" && !codexEphemeral && req.ExecutionContext != nil && req.ExecutionContext.Delegated {
 		codexRolloutRequired = true
-		codexHome, err = effectiveCodexHome(argv[0], cmd.Env, cmd.Dir)
 		if err != nil {
 			release()
 			return LaunchResult{}, dependencyError("cannot resolve effective Codex home", err)

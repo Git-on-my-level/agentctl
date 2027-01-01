@@ -35,5 +35,6 @@ overrides. Provider-backed success and resume are not verified on the audit host
 resume is degraded and interrupt steering unavailable. Do not add `--run-budget`
 from help alone: the installed gateway rejected it. `recent --summary` includes
 `by_model` from recorded resolved models, with `unknown` otherwise, and
-`token_usage_by_model` for numeric usage actually recorded on executions;
+`token_usage_by_model` and `token_usage_by_account` for recorded numeric usage.
+`runs_without_token_usage_by_adapter` counts terminal executions missing usage.
 `saturated: true` marks a counter that exceeded the exact-total bound.
