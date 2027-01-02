@@ -18,8 +18,9 @@ import (
 const launchNeverRecorded = "launch_never_recorded"
 
 type launchLease struct {
-	Owner *model.LaunchIdentity `json:"owner"`
-	Child *model.LaunchIdentity `json:"child"`
+	ChildAbsent bool                  `json:"child_absent,omitempty"`
+	Owner       *model.LaunchIdentity `json:"owner"`
+	Child       *model.LaunchIdentity `json:"child"`
 }
 
 func launchLeasePath(journal string, id ids.ExecutionID) string {
@@ -59,7 +60,10 @@ func guardNativeStart(req *adapter.LaunchRequest, path string) {
 		return lease.write(path)
 	}
 	req.OnStarted = func(pid int) error {
-		lease.Child = queuedNativeOwnerLaunch(pid)
+		observed := queuedProcessStart(pid)
+		lease.Child = nativeOwnerLaunch(pid, observed)
+		// Distinguish confirmed absence from a failed probe or an interrupted Start.
+		lease.ChildAbsent = observed.err == nil && !observed.present
 		if err := lease.write(path); err != nil {
 			return err
 		}
@@ -103,7 +107,7 @@ func lostStart(path string, e model.Execution, now time.Time, prove func(process
 			return "", processProof{}
 		}
 		owner := launchProof(l.Owner, prove)
-		if !owner.Gone || !launchProof(l.Child, prove).Gone {
+		if !owner.Gone || !(l.ChildAbsent && l.Child == nil || launchProof(l.Child, prove).Gone) {
 			return "", processProof{}
 		}
 		return reconcileOwnerLost, owner
@@ -116,7 +120,10 @@ func lostStart(path string, e model.Execution, now time.Time, prove func(process
 			return reconcileOwnerLost, proof
 		}
 	} else if e.SourceState == nil && e.StartedAt == nil && age >= queuedWorkerStartupBudget(e.Adapter) {
-		return launchNeverRecorded, processProof{Proof: reconcileHeartbeatAbsent}
+		// Only apply the age rule where native owners can be identified.
+		if queuedNativeOwnerLaunch(os.Getpid()) != nil {
+			return launchNeverRecorded, processProof{Proof: reconcileHeartbeatAbsent}
+		}
 	}
 	return "", processProof{}
 }

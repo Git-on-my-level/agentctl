@@ -249,3 +249,31 @@ func TestOwnedWriteCancel(t *testing.T) {
 		t.Fatalf("cancel did not bound open: %v", problem)
 	}
 }
+
+func TestLaunchLeaseEarlyExit(t *testing.T) {
+	if queuedNativeOwnerLaunch(os.Getpid()) == nil {
+		t.Skip("kernel launch identity unavailable")
+	}
+	w := seedReconcileWorld(t)
+	e := w.gone
+	e.State, e.SourceBindings, e.StartedAt, e.Launch = model.StateStarting, nil, nil, nil
+	req := adapter.LaunchRequest{}
+	guardNativeStart(&req, launchLeasePath(w.path, e.ID))
+	if err := req.BeforeStart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	gone := func(id processIdentity) processProof { return processProof{Gone: true} }
+	if reason, _ := lostStart(w.path, e, w.now, gone); reason != "" {
+		t.Fatal("unconfirmed launch was recovered")
+	}
+	pid := model.MaxLaunchPID
+	if obs := queuedProcessStart(pid); obs.present || obs.err != nil {
+		t.Skip("no absent process fixture")
+	}
+	if err := req.OnStarted(pid); err != nil {
+		t.Fatal(err)
+	}
+	if reason, _ := lostStart(w.path, e, w.now, gone); reason != reconcileOwnerLost {
+		t.Fatalf("early exit: %q", reason)
+	}
+}
