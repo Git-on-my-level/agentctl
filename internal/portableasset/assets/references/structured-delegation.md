@@ -334,6 +334,7 @@ for CLI errors. Gateway-backed `acp` is outside this adapter.
 - local plans may probe versions but never write state or run maintenance; remote delegate plans stage request.json in a fresh 0700 directory under remote TMPDIR (umask 077), forward --plan, remove the directory on exit, and disclose that temporary write as transport.request_staged; no local or remote journal admission; inspect native.argv, native.env, and native.permissions before launching
 - same profile, request key, and inputs recover original work despite changed defaults; changed inputs conflict
 - delegate --wait follows automatic OpenCode recovery from the original ID; JSON reports recovery_chain, and a structured 429 that cannot automatically retry parks with exit 10
+- On exit 13 only a reconciled local native queue orphan with a proven lost owner before grant reports error.details.replayed=true. Lease expiry alone never authorizes a new key. Inspect status and use cancel <id> --orphan-if-gone on the origin host for a stale queue.
 - FAILED/CANCELLED key replay reports replayed=true and a new-key retry action (error.details on --wait, printed with --explain); it never relaunches
 - foreground ownership by default; --detach transfers ownership to a separate agentctl session/process group, returns a durable admission ID (launch_status launched, admitted, or queued), and survives parent exit; no reboot recovery or external context handles
 - --detach is incompatible with --wait; collect once with await <id> --content; keep cwd and journal on durable storage

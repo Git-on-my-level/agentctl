@@ -1509,7 +1509,20 @@ func (a *app) attachNativeFailure(ctx context.Context, c common, id ids.Executio
 
 // Replayed terminal failures retain their original identity and exit behavior.
 func failedResultReplay(execution model.Execution, reused bool) bool {
-	return reused && !refusedAdmission(execution) && (execution.State == model.StateFailed || execution.State == model.StateCancelled)
+	if !reused || refusedAdmission(execution) {
+		return false
+	}
+	if execution.State != model.StateOrphaned {
+		return execution.State == model.StateFailed || execution.State == model.StateCancelled
+	}
+	// Reconciliation proves the recorded queue owner is gone and commits
+	// aborted before any grant can win. An expired heartbeat alone cannot
+	// prove this, even when an unowned reservation was marked orphaned.
+	return execution.Authority == model.AuthorityNative && !execution.RemoteForwarded() &&
+		execution.Observation.Source == model.ObservationReconciled && execution.Observation.Integrity != model.IntegrityConflicted &&
+		execution.TerminalAt != nil && execution.SourceState != nil && *execution.SourceState == reconcileOwnerLost &&
+		execution.Admission != nil && execution.Admission.Phase == "aborted" && execution.Admission.GrantedAt == nil &&
+		execution.OwnerLaunch != nil && execution.Launch == nil && len(execution.SourceBindings) == 0
 }
 
 func retryWithNewKeyAction(execution model.Execution) output.NextAction {
@@ -1517,5 +1530,5 @@ func retryWithNewKeyAction(execution model.Execution) output.NextAction {
 	if len(execution.Supersedes) != 0 && execution.Delegation != nil {
 		argv = []string{"agentctl", "continue", execution.Supersedes[0].String(), "--mode", continuationMetadata(*execution.Delegation).Mode, "--request-key", "<new-key>", "--prompt-file", "<path>"}
 	}
-	return output.NextAction{Label: "Result replayed; deliberately retry with a new request key", Argv: argv, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"the existing FAILED/CANCELLED execution was recovered, not relaunched; choose a new key only for a deliberate new attempt", "for continue use the latest completed turn if the lineage has advanced"}}
+	return output.NextAction{Label: "Result replayed; deliberately retry with a new request key", Argv: argv, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"the existing terminal execution was recovered without relaunch; choose a new key only for a deliberate new attempt", "for continue use the latest completed turn if the lineage has advanced"}}
 }

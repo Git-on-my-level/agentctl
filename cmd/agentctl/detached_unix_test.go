@@ -46,7 +46,11 @@ func TestDetachedQueuedWorkerWithoutIdentityExpires(t *testing.T) {
 
 func testDetachedQueuedWorkerCrashBeforeClaim(t *testing.T, missingIdentity bool) {
 	t.Helper()
-	for _, recovery := range []string{"reconcile", "supervisor"} {
+	recoveries := []string{"reconcile", "supervisor"}
+	if !missingIdentity {
+		recoveries = append(recoveries, "orphan-if-gone")
+	}
+	for _, recovery := range recoveries {
 		t.Run(recovery, func(t *testing.T) {
 			f, _ := admissionFixture(t, true, "90s")
 			var stdout, stderr bytes.Buffer
@@ -106,6 +110,14 @@ func testDetachedQueuedWorkerCrashBeforeClaim(t *testing.T, missingIdentity bool
 			a.now = func() time.Time { return now }
 			recoverRow := func(reason string) {
 				t.Helper()
+				if recovery == "orphan-if-gone" {
+					stdout.Reset()
+					stderr.Reset()
+					if code := a.run(ctx, append(args, "cancel", id.String(), "--orphan-if-gone")); code != 0 {
+						t.Fatalf("repair exit=%d %s %s", code, stdout.String(), stderr.String())
+					}
+					return
+				}
 				if recovery == "reconcile" {
 					world := reconcileWorld{path: f.journal}
 					report := world.apply(t, &reconcileTestApp{app: a}, &stdout, "--stale-after", "1m")
@@ -138,18 +150,61 @@ func testDetachedQueuedWorkerCrashBeforeClaim(t *testing.T, missingIdentity bool
 				now = now.Add(time.Second)
 				reason = reconcileQueueLeaseExpired
 			} else {
-				now = now.Add(10 * time.Minute)
+				now = now.Add(queuedWorkerStartupBudget(row.Adapter) + 10*time.Minute)
 			}
+			// Exercise the same --content error channel used by omi-panel.
+			checkReplay := func(want bool) {
+				t.Helper()
+				stdout.Reset()
+				stderr.Reset()
+				a.inlineErrors = false
+				a.stdin = strings.NewReader("private queued task")
+				code := a.run(ctx, append(args, "delegate", "--cwd", f.root, "--request-file", f.request, "--prompt-stdin", "--wait", "--content", "--explain"))
+				var doc output.ErrorDocument
+				if code != 13 || stdout.Len() != 0 || json.Unmarshal(stderr.Bytes(), &doc) != nil ||
+					doc.Error == nil || doc.Error.Code != output.CodeExecutionUnknown || doc.Error.Details["execution_id"] != id.String() ||
+					(doc.Error.Details["replayed"] == true) != want || (doc.Error.Details["reused"] == true) != want {
+					t.Fatalf("want replay=%v exit=%d stdout=%s stderr=%s", want, code, stdout.String(), stderr.String())
+				}
+			}
+			checkReplay(false) // Lease expired, still queued.
 			recoverRow(reason)
 			row, err = journal.GetExecution(ctx, id)
 			if err != nil || row.State != model.StateOrphaned || row.Admission == nil || row.Admission.Phase != "aborted" || row.Admission.Position != 0 {
 				t.Fatalf("dead worker left admission unsettled: %+v err=%v", row, err)
 			}
 			reader := openReconcileJournal(t, f.journal)
-			defer reader.Close()
 			outcome, err := reader.GetOutcome(ctx, id)
+			reader.Close()
 			if err != nil || outcome.Failure == nil || outcome.Failure.Code != reason {
 				t.Fatalf("missing %s outcome: %+v err=%v", reason, outcome, err)
+			}
+			checkReplay(!missingIdentity)
+			if missingIdentity {
+				return
+			}
+			if failedResultReplay(row, false) {
+				t.Fatal("first observation marked as replay")
+			}
+			granted := *row.Admission
+			granted.GrantedAt = &now
+			row.Admission = &granted
+			if failedResultReplay(row, true) {
+				t.Fatal("owner loss after grant marked as replay")
+			}
+			request, err := os.ReadFile(f.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := bytes.Replace(request, []byte("test-work-1"), []byte("test-work-1-r1"), 1)
+			if err := os.WriteFile(f.request, next, 0600); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				code, out := f.invoke("private queued task", "--wait", "--content")
+				if code != 0 || !strings.Contains(out, "fixture answer") || f.launches(t) != 1 {
+					t.Fatalf("fresh key exit=%d output=%s", code, out)
+				}
 			}
 		})
 	}

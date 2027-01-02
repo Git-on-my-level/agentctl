@@ -159,7 +159,7 @@
     },
     "replayed": {
       "const": true,
-      "description": "Existing FAILED/CANCELLED work recovered by request key. No relaunch; next_actions explains a deliberate retry with a new key."
+      "description": "Existing FAILED/CANCELLED work or a reconciled native queue orphan with a proven lost owner before grant recovered by request key. No relaunch; next_actions explains a deliberate retry with a new key."
     }
   },
   "anyOf": [

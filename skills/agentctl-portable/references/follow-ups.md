@@ -102,6 +102,7 @@ lineage advances; changing prompt or mode conflicts. FAILED/CANCELLED keyed
 replay of `delegate` or `continue` says `replayed: true` with a deliberate
 new-key retry action, including `--plan`; `--wait` puts this in `error.details`
 and preserves failure/cancellation exits 11/12. It never relaunches that key.
+Only proven pre-grant queue owner loss after reconciliation also marks a replay on exit 13.
 After a failed follow-up, use the latest completed source with a new key for
 a deliberate new attempt. Refused admissions still leave their key reusable.
 
