@@ -112,7 +112,7 @@ func (a *app) settleNativeOwnerError(c common, runtime adapter.Adapter, ref adap
 		}
 		result.Data["diagnostic_code"] = code
 	}
-	journal, current, openProblem := a.openExecutionWriteOwned(c, id)
+	journal, current, openProblem := a.openExecutionWriteOwnedContext(ctx, c, id)
 	if openProblem != nil {
 		return problem.WithDetail("terminal_recorded", false).WithDetail("terminal_write_error", openProblem.Code)
 	}
@@ -149,6 +149,17 @@ func (a *app) orphanNativeIfGone(ctx context.Context, renderer output.Renderer, 
 		return mapStoreError("read journal host", err)
 	}
 	now := a.now().UTC()
+	if current.OriginHostID == host && unfinishedStart(current) {
+		if reason, proof := lostStart(journal.Path(), current, now, a.proveProcess); reason != "" {
+			terminal, err := commitLostStart(ctx, journal, current, reason, proof, now)
+			if err != nil {
+				return mapStoreError("record unfinished start", err)
+			}
+			_ = journal.Close()
+			a.anxRegisterTerminal(c, terminal.ID)
+			return writeExecution(renderer, terminal, "cancel")
+		}
+	}
 	identity, recorded := recordedLaunch(current)
 	if current.OriginHostID != host || !recorded || runnerLeaseActive(current, now) || current.NativeRecoveryParked() {
 		return output.NewError(output.CodeInvalidState, "native owner absence cannot be proved", false)

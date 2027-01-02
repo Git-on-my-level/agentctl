@@ -15,6 +15,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/cursorcloud"
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/model"
+	"github.com/Git-on-my-level/agentctl/internal/output"
 	"github.com/Git-on-my-level/agentctl/internal/store"
 	"github.com/Git-on-my-level/agentctl/internal/testutil"
 )
@@ -274,7 +275,7 @@ func TestCursorCloudCancellationStopsTheRemoteRun(t *testing.T) {
 			a := testApp(&stdout, &stderr)
 			a.stdin = strings.NewReader("task")
 			code := a.run(ctx, []string{"--config", f.config, "--journal", f.journal, "--output", "json", "delegate", "--cwd", f.root, "--request-file", f.request, "--prompt-stdin", "--wait"})
-			if code == 0 || !strings.Contains(stdout.String(), `"remote_cancel":"`+tc.outcome+`"`) {
+			if code != output.ExitCodeFor(output.CodeExecutionCancelled) || !strings.Contains(stdout.String(), `"remote_cancel":"`+tc.outcome+`"`) {
 				t.Fatalf("cancelled run %d %s", code, stdout.String())
 			}
 			if f.api.Count(http.MethodPost, "/cancel") != 1 {
