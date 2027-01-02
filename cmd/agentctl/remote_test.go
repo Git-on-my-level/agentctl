@@ -198,6 +198,13 @@ func TestRemoteDelegateLifecycle(t *testing.T) {
 	if code != 0 || remoteLocalID(t, out) != local || !strings.Contains(out, `"state":"completed"`) {
 		t.Fatalf("status: %d %s", code, out)
 	}
+	if !strings.Contains(out, `"argv":["agentctl","await"`) || strings.Contains(out, `"argv":["agentctl","result"`) {
+		t.Error("status must offer await before collection")
+	}
+	item, ok := projectInbox(e, time.Now(), time.Minute, store.AcknowledgementIndex{}, output.JSON)
+	if !ok || len(item.NextActions) == 0 || item.NextActions[0].Argv[1] != "await" {
+		t.Error("missing remote collection action")
+	}
 	if !bytes.Equal(before, mustRead(t, f.journal)) || f.execution(t, local).State.Terminal() {
 		t.Fatal("status changed local state")
 	}
@@ -1699,5 +1706,35 @@ func TestAwaitAnyRemoteReviewLog(t *testing.T) {
 	code, out = f.command("", "await-any", "--execution", id, "--timeout", "5s")
 	if code != 0 || !strings.Contains(out, "/remote/review-last.jsonl") || f.execution(t, id).ReviewLog != "/remote/review-last.jsonl" {
 		t.Fatalf("remote collection exit %d", code)
+	}
+}
+
+func TestMaintenanceCollectsRemoteOutcome(t *testing.T) {
+	f := newRemoteFixture(t)
+	code, out := f.invoke("task")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	id := remoteLocalID(t, out)
+	a := testApp(&bytes.Buffer{}, &bytes.Buffer{})
+	c := common{configPath: f.config, journalPath: f.journal}
+	m := journalMaintenance{}
+	if err := m.run(context.Background(), a, c, f.journal); err != nil {
+		t.Fatal(err)
+	}
+	e := f.execution(t, id)
+	if e.State != model.StateCompleted {
+		t.Fatalf("state=%s", e.State)
+	}
+	j, err := store.Open(f.journal, store.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if _, err := j.GetOutcome(context.Background(), e.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.GetAcknowledgement(context.Background(), e.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("maintenance acknowledged result: %v", err)
 	}
 }
