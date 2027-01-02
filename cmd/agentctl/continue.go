@@ -557,6 +557,9 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 				problem.WithDetail("execution_id", execution.ID.String())
 			}
 		}
+		if opts.automaticRecovery {
+			return problem
+		}
 		return problem.WithDetail("continues", id.String()).WithDetail("continuation", continuation)
 	}
 	if opts.plan {
