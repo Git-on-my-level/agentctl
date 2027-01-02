@@ -202,6 +202,7 @@ func schemaCatalog() []map[string]any {
 		{"name": "outcome", "version": 1, "file": "schemas/outcome.schema.json"},
 		{"name": "skill-pack", "version": 1, "file": "schemas/skill-pack.schema.json"},
 		{"name": "skill-pack-report", "version": 1, "file": "schemas/skill-pack-report.schema.json"},
+		{"name": "skill-prune-report", "version": 1, "file": "schemas/skill-prune-report.schema.json"},
 		{"name": "steer-result", "version": 1, "file": "schemas/steer-result.schema.json"},
 		{"name": "subscription", "version": 1, "file": "schemas/subscription.schema.json"},
 		{"name": "workspace-owners", "version": 1, "file": "schemas/workspace-owners.schema.json"},

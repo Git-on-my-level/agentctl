@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Git-on-my-level/agentctl/internal/config"
@@ -14,11 +15,11 @@ import (
 
 func (a *app) skillsCommand(ctx context.Context, renderer output.Renderer, c common, args []string) *output.Error {
 	if len(args) == 0 {
-		return output.NewError(output.CodeUsage, "usage: agentctl skills plan|status|doctor|update|reconcile|diff|restore|propose|source ...", false)
+		return output.NewError(output.CodeUsage, "usage: agentctl skills plan|status|doctor|update|reconcile|prune|diff|restore|propose|source ...", false)
 	}
 	command := args[0]
-	if command != "plan" && command != "status" && command != "doctor" && command != "update" && command != "reconcile" && command != "diff" && command != "restore" && command != "propose" && command != "source" {
-		return output.NewError(output.CodeUsage, "skills requires plan, status, doctor, update, reconcile, diff, restore, propose, or source", false)
+	if command != "plan" && command != "status" && command != "doctor" && command != "update" && command != "reconcile" && command != "diff" && command != "restore" && command != "propose" && command != "prune" && command != "source" {
+		return output.NewError(output.CodeUsage, "skills requires plan, status, doctor, update, reconcile, prune, diff, restore, propose, or source", false)
 	}
 	if c.configBundle != "" {
 		return output.NewError(output.CodeUsage, "skills requires the live reviewed config and cannot use an invocation-scoped config bundle", false)
@@ -38,15 +39,15 @@ func (a *app) skillsCommand(ctx context.Context, renderer output.Renderer, c com
 		skillName, start = args[1], 2
 	}
 	for i := start; i < len(args); i++ {
-		if args[i] == "--plan" && (command == "update" || command == "source") {
+		if args[i] == "--plan" && (command == "update" || command == "source" || command == "prune") {
 			planOnly = true
 			continue
 		}
-		if args[i] == "--apply" && (command == "restore" || command == "propose" || command == "source") {
+		if args[i] == "--apply" && (command == "restore" || command == "propose" || command == "source" || command == "prune") {
 			apply = true
 			continue
 		}
-		if args[i] != "--home" && args[i] != "--harness" && !(args[i] == "--worktree-root" && command == "propose") && !(args[i] == "--expected-digest" && command == "source") {
+		if args[i] != "--home" && args[i] != "--harness" && !(args[i] == "--worktree-root" && command == "propose") && !(args[i] == "--expected-digest" && (command == "source" || command == "prune")) {
 			return output.NewError(output.CodeUsage, "unknown skills flag", false).WithDetail("flag", args[i])
 		}
 		if i+1 >= len(args) {
@@ -75,6 +76,15 @@ func (a *app) skillsCommand(ctx context.Context, renderer output.Renderer, c com
 			planOnly = true
 		}
 	}
+	if command == "prune" {
+		if planOnly && apply {
+			return output.NewError(output.CodeUsage, "skills prune accepts --plan or --apply, not both", false)
+		}
+		if apply != (expectedDigest != "") {
+			return output.NewError(output.CodeUsage, "skills prune --apply requires --expected-digest, and --expected-digest requires --apply", false)
+		}
+	}
+	requestedHome := home
 	if home == "" {
 		var err error
 		home, err = os.UserHomeDir()
@@ -130,7 +140,11 @@ func (a *app) skillsCommand(ctx context.Context, renderer output.Renderer, c com
 			WithActions(output.NextAction{Label: "Fetch and reconcile the selected Skill Hub pack", Argv: []string{"agentctl", "skills", "update"}, Mutates: true, SideEffectClass: output.ExternalSideEffect, Preconditions: []string{"reviewed non-secret Skill Hub selection"}})
 	}
 	if !hubStatus.InSync && command == "doctor" {
-		return a.skillsDoctorDrifted(renderer, home, detected, cfg.Skills.UpdatePolicy, hubStatus)
+		var pruneHarnesses []string
+		if strings.TrimSpace(harnessValue) != "" {
+			pruneHarnesses = detected
+		}
+		return a.skillsDoctorDrifted(renderer, home, detected, pruneHarnesses, cfg.Skills.UpdatePolicy, hubStatus)
 	}
 	if !hubStatus.InSync {
 		problem := output.NewError(output.CodeConflict, "skills refuse a drifted Skill Hub checkout", false).WithDetail("drift", hubStatus.Drift)
@@ -151,12 +165,29 @@ func (a *app) skillsCommand(ctx context.Context, renderer output.Renderer, c com
 		proposalRoot = strings.TrimSpace(a.getenv("AGENTCTL_SKILL_PROPOSAL_ROOT"))
 	}
 	options := skillpack.Options{Source: skillpack.SourceFromHubStatus(hubStatus), Home: home, DetectedHarnesses: detected, ProposalRoot: proposalRoot}
+	if strings.TrimSpace(harnessValue) != "" {
+		options.PruneHarnesses = detected
+	}
+	if command == "prune" {
+		scope := []string{}
+		if len(options.PruneHarnesses) != 0 {
+			scope = append(scope, "--harness", strings.Join(options.PruneHarnesses, ","))
+		}
+		if requestedHome != "" {
+			scope = append(scope, "--home", home)
+		}
+		return a.pruneSkills(renderer, options, scope, apply, expectedDigest)
+	}
 	if command == "diff" {
 		review, err := skillpack.ReviewDrift(options, skillName, harnessValue)
 		if err != nil {
 			return mapSkillpackError("review managed skill drift", skillpack.Report{}, err)
 		}
-		actions := []output.NextAction{{Label: "Prepare a Skill Hub proposal", Argv: []string{"agentctl", "skills", "propose", skillName}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{"review the changed-file inventory"}}, {Label: "Plan restoration from Skill Hub", Argv: []string{"agentctl", "skills", "restore", skillName}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{"confirm the local edits are obsolete"}}}
+		scope := []string{}
+		if harnessValue != "" {
+			scope = append(scope, "--harness", harnessValue)
+		}
+		actions := []output.NextAction{{Label: "Prepare a Skill Hub proposal", Argv: append([]string{"agentctl", "skills", "propose", skillName}, scope...), Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{"review the changed-file inventory"}}, {Label: "Plan restoration from Skill Hub", Argv: append([]string{"agentctl", "skills", "restore", skillName}, scope...), Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{"confirm the local edits are obsolete"}}}
 		return renderSkillResult(renderer, "skills.diff", review, actions, []output.Field{{Name: "skill", Value: skillName}, {Name: "destination", Value: review.Destination}, {Name: "files", Value: len(review.Files)}})
 	}
 	if command == "restore" {
@@ -193,6 +224,8 @@ func (a *app) skillsCommand(ctx context.Context, renderer output.Renderer, c com
 	if command == "reconcile" {
 		report, err = skillpack.Reconcile(options)
 	} else if command == "update" {
+		// The manual policy leaves retired copies to the plan-bound prune.
+		options.AutoPruneRetired, options.Now = cfg.Skills.UpdatePolicy == "auto-clean", a.currentTime()
 		report, err = skillpack.ReconcileAutoClean(options)
 		a.recordSkillsUpdateAttempt(ctx, home, selection, true, report, err)
 	} else {
@@ -221,7 +254,20 @@ func (a *app) skillsCommand(ctx context.Context, renderer output.Renderer, c com
 		actions = append(actions, output.NextAction{Label: "Review preserved local skill " + action.Skill, Argv: argv, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{"decide whether to restore or propose the local edits"}})
 	}
 	result := map[string]any{"source": hubStatus, "update_policy": cfg.Skills.UpdatePolicy, "report": report}
+	if len(report.Pruned) != 0 {
+		result["pruned"] = report.Pruned
+		lines = append(lines, prunedLines(report.Pruned)...)
+	}
 	if command == "doctor" {
+		found, findingLines := attachRetiredInstalled(result, options)
+		if found {
+			report.Healthy = false
+			result["report"] = report
+			lines = append(skillReportLines("skills.doctor", report), findingLines...)
+			actions = append(actions, output.NextAction{Label: "Plan pruning of retired skills", Argv: []string{"agentctl", "skills", "prune", "--plan"}, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
+		} else {
+			lines = append(lines, findingLines...)
+		}
 		lines = append(lines, attachLastUpdateAttempt(result, home)...)
 	}
 	if err := renderer.Success(output.Success{Result: result, Lines: lines, NextActions: actions}); err != nil {
@@ -234,7 +280,7 @@ func (a *app) skillsCommand(ctx context.Context, renderer output.Renderer, c com
 // table instead of refusing. Doctor is diagnostic: a refusal hid every skill's
 // state exactly when the operator most needed it. Mutating commands still
 // refuse a drifted checkout.
-func (a *app) skillsDoctorDrifted(renderer output.Renderer, home string, detected []string, policy string, hubStatus skillpack.HubStatus) *output.Error {
+func (a *app) skillsDoctorDrifted(renderer output.Renderer, home string, detected, pruneHarnesses []string, policy string, hubStatus skillpack.HubStatus) *output.Error {
 	drift := map[string]any{"drift": hubStatus.Drift, "applied_commit": hubStatus.AppliedCommit, "checkout_commit": hubStatus.CheckoutCommit, "checkout_clean": hubStatus.CheckoutClean, "skills_evaluated": false}
 	checkoutStatus := hubStatus
 	if hubStatus.RecordedSelection != nil {
@@ -243,13 +289,14 @@ func (a *app) skillsDoctorDrifted(renderer output.Renderer, home string, detecte
 		drift["recorded_selection"] = *hubStatus.RecordedSelection
 		checkoutStatus.Selection = *hubStatus.RecordedSelection
 	}
-	report := skillpack.Report{}
+	report, evaluated := skillpack.Report{}, skillpack.Options{}
 	// The installed copies are judged against the tree that is actually on
 	// disk, which is the checkout HEAD, and the result says so.
 	if hubStatus.CheckoutCommit != "" {
 		source := skillpack.SourceFromHubStatus(checkoutStatus)
 		source.Commit = hubStatus.CheckoutCommit
-		planned, err := skillpack.Plan(skillpack.Options{Source: source, Home: home, DetectedHarnesses: detected})
+		evaluated = skillpack.Options{Source: source, Home: home, DetectedHarnesses: detected, PruneHarnesses: pruneHarnesses}
+		planned, err := skillpack.Plan(evaluated)
 		if err == nil {
 			report = planned
 			drift["skills_evaluated"], drift["evaluated_commit"] = true, hubStatus.CheckoutCommit
@@ -273,10 +320,105 @@ func (a *app) skillsDoctorDrifted(renderer output.Renderer, home string, detecte
 	if drift["skills_evaluated"] == true {
 		result["report"] = report
 		lines = skillReportLines("skills.doctor", report)
+		_, findingLines := attachRetiredInstalled(result, evaluated)
+		lines = append(lines, findingLines...)
 	}
 	lines = append(lines, output.Line{Lead: "skills.hub_drift", Fields: []output.Field{{Name: "drift", Value: hubStatus.Drift}, {Name: "applied_commit", Value: hubStatus.AppliedCommit}, {Name: "checkout_commit", Value: hubStatus.CheckoutCommit}, {Name: "skills_evaluated", Value: drift["skills_evaluated"]}}})
 	lines = append(lines, attachLastUpdateAttempt(result, home)...)
 	if err := renderer.Success(output.Success{Result: result, Lines: lines, NextActions: actions}); err != nil {
+		return output.Wrap(output.CodeInternal, "write output", false, err)
+	}
+	return nil
+}
+
+// attachRetiredInstalled adds the doctor finding for copies whose name the
+// manifest retired. It reports whether any of them is agentctl-managed; an
+// unmarked copy is listed but is not agentctl's to call unhealthy.
+func attachRetiredInstalled(result map[string]any, options skillpack.Options) (bool, []output.Line) {
+	// Multica has no local root. Dropping it must not widen an explicit scope.
+	scope := slices.DeleteFunc(slices.Clone(options.PruneHarnesses), func(name string) bool { return name == "multica" })
+	if len(scope) == 0 && len(options.PruneHarnesses) != 0 {
+		return false, nil
+	}
+	options.PruneHarnesses = scope
+	plan, err := skillpack.PlanPrune(options)
+	if err != nil {
+		result["retired_installed_error"] = err.Error()
+		return false, nil
+	}
+	retired := slices.DeleteFunc(plan.Entries, func(entry skillpack.PruneEntry) bool { return entry.Selection != skillpack.SelectionRetired })
+	if len(retired) == 0 {
+		return false, nil
+	}
+	result["retired_installed"] = retired
+	managed := slices.ContainsFunc(retired, func(entry skillpack.PruneEntry) bool { return entry.State != skillpack.PruneUnmarked })
+	return managed, pruneEntryLines("skills.retired_installed", retired)
+}
+
+func pruneEntryLines(lead string, entries []skillpack.PruneEntry) []output.Line {
+	lines := make([]output.Line, 0, len(entries))
+	for _, entry := range entries {
+		lines = append(lines, output.Line{Lead: lead, Fields: []output.Field{{Name: "name", Value: entry.Skill}, {Name: "selection", Value: entry.Selection}, {Name: "state", Value: entry.State}, {Name: "harnesses", Value: entry.Harnesses}, {Name: "destination", Value: entry.Destination}}})
+	}
+	return lines
+}
+
+func prunedLines(pruned []skillpack.PrunedCopy) []output.Line {
+	lines := make([]output.Line, 0, len(pruned))
+	for _, copied := range pruned {
+		lines = append(lines, output.Line{Lead: "skills.pruned", Fields: []output.Field{{Name: "name", Value: copied.Skill}, {Name: "destination", Value: copied.Destination}, {Name: "backup", Value: copied.BackupPath}}})
+	}
+	return lines
+}
+
+// pruneSkills plans or applies a prune. scope repeats the caller's --harness
+// and --home so a suggested command evaluates the same plan.
+func (a *app) pruneSkills(renderer output.Renderer, options skillpack.Options, scope []string, apply bool, expectedDigest string) *output.Error {
+	if apply {
+		report, err := skillpack.ApplyPrune(options, expectedDigest, a.currentTime())
+		if err != nil {
+			problem := mapSkillpackError("apply skills prune", skillpack.Report{}, err)
+			if len(report.Pruned) != 0 || report.ReceiptPath != "" {
+				problem.WithDetail("pruned", report.Pruned).WithDetail("receipt_path", report.ReceiptPath)
+			}
+			var conflict *skillpack.PruneConflict
+			if errors.As(err, &conflict) {
+				problem.Message = "apply skills prune: " + conflict.Reason
+				problem.WithDetail("reason", conflict.Reason)
+				if conflict.Digest != "" {
+					problem.WithDetail("digest", conflict.Digest)
+				}
+				problem.WithActions(output.NextAction{Label: "Plan the prune again", Argv: append([]string{"agentctl", "skills", "prune", "--plan"}, scope...), Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{}})
+			}
+			return problem
+		}
+		lines := []output.Line{{Lead: "skills.prune", Fields: []output.Field{{Name: "applied", Value: report.Applied}, {Name: "reason", Value: report.Reason}, {Name: "pruned", Value: len(report.Pruned)}, {Name: "receipt", Value: report.ReceiptPath}}}}
+		if err := renderer.Success(output.Success{Result: report, Lines: append(lines, prunedLines(report.Pruned)...)}); err != nil {
+			return output.Wrap(output.CodeInternal, "write output", false, err)
+		}
+		return nil
+	}
+	report, err := skillpack.PlanPrune(options)
+	if err != nil {
+		return mapSkillpackError("plan skills prune", skillpack.Report{}, err)
+	}
+	actions := []output.NextAction{}
+	if report.Clean > 0 {
+		argv := append([]string{"agentctl", "skills", "prune", "--apply", "--expected-digest", report.Digest}, scope...)
+		actions = append(actions, output.NextAction{Label: "Move the clean copies to the skill backup directory", Argv: argv, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{"review every clean entry, including names that only left the selection"}})
+	}
+	for _, entry := range report.Entries {
+		if entry.State == skillpack.PruneDrifted {
+			argv := []string{"agentctl", "skills", "diff", entry.Skill, "--harness", entry.Harnesses[0]}
+			actions = append(actions, output.NextAction{Label: "Review preserved local skill " + entry.Skill, Argv: argv, Mutates: false, SideEffectClass: output.ReadOnly, Preconditions: []string{"decide whether to restore or propose the local edits", "a restored copy is clean and can then be pruned"}})
+		}
+	}
+	lines := []output.Line{{Lead: "skills.prune.plan", Fields: []output.Field{{Name: "clean", Value: report.Clean}, {Name: "drifted", Value: report.Drifted}, {Name: "unmarked", Value: report.Unmarked}, {Name: "skipped", Value: len(report.Skipped)}, {Name: "digest", Value: report.Digest}}}}
+	lines = append(lines, pruneEntryLines("skill", report.Entries)...)
+	for _, skipped := range report.Skipped {
+		lines = append(lines, output.Line{Lead: "skills.prune.skipped", Fields: []output.Field{{Name: "path", Value: skipped.Path}, {Name: "reason", Value: skipped.Reason}}})
+	}
+	if err := renderer.Success(output.Success{Result: report, Lines: lines, NextActions: actions}); err != nil {
 		return output.Wrap(output.CodeInternal, "write output", false, err)
 	}
 	return nil

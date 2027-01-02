@@ -34,6 +34,9 @@ type UpdateAttempt struct {
 	ErrorCode       string    `json:"error_code,omitempty"`
 	Error           string    `json:"error,omitempty"`
 	Drift           []string  `json:"drift,omitempty"`
+	// Pruned lists the retired copies this attempt moved to backups, including
+	// those moved before a failure.
+	Pruned []PrunedCopy `json:"pruned,omitempty"`
 	// FirstFailedAt and ConsecutiveFailures survive repeated failures so a
 	// retry on every invocation does not hide how long the update has failed.
 	FirstFailedAt       *time.Time `json:"first_failed_at,omitempty"`
@@ -116,7 +119,7 @@ func ReadUpdateAttempt(home string) (*UpdateAttempt, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := readRegularBounded(path, 16<<10)
+	data, err := readRegularBounded(path, maxSkillBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
