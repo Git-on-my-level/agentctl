@@ -82,7 +82,7 @@ if [ "$TEST_REVIEW_ACTION" = retry-sleep ] && [ "$(wc -l < "$TEST_REVIEW_COUNT")
 if [ "$TEST_REVIEW_ACTION" = cancel ]; then exit 130; fi
 if [ "$TEST_REVIEW_ACTION" = known ]; then echo 'permission denied' >&2; exit 1; fi
 if [ "$TEST_REVIEW_ACTION" = recover ] && [ "$(wc -l < "$TEST_REVIEW_COUNT")" -gt 1 ]; then
-  echo '{"type":"text","sessionID":"ses_second","part":{"type":"text","text":"answer","time":{"end":1}}}'
+  echo '{"type":"text","sessionID":"ses_second","part":{"type":"text","text":"fixture-answer","time":{"end":1}}}'
   echo '{"type":"step_finish","sessionID":"ses_second","part":{"type":"step-finish","reason":"stop","tokens":{"input":10}}}'
   exit 0
 fi
@@ -157,7 +157,7 @@ exit 1
 				if err != nil || bytes.Contains(log, []byte("fixture-private")) || bytes.Contains(log, []byte("fixture-prompt")) || !bytes.Contains(log, []byte("exit_code")) {
 					t.Fatal("invalid diagnostics")
 				}
-				if !bytes.Contains(log, []byte(`"action":"retrying"`)) || !bytes.Contains(log, []byte(`"service":"session.processor"`)) || !bytes.Contains(log, []byte("connection reset by peer")) || bytes.Contains(log, []byte("answer")) {
+				if !bytes.Contains(log, []byte(`"action":"retrying"`)) || !bytes.Contains(log, []byte(`"service":"session.processor"`)) || !bytes.Contains(log, []byte("connection reset by peer")) || bytes.Contains(log, []byte("fixture-answer")) {
 					t.Fatal("missing debug or error evidence, or leaked answer")
 				}
 				if row.OpenCodeRecovery != nil && row.OpenCodeRecovery.Diagnostic != "" {
@@ -236,7 +236,7 @@ exit 1
 					t.Fatal("status omitted review diagnostics")
 				}
 				code, out := f.invoke("fixture-prompt", append(args, "--wait", "--content")...)
-				if code != 0 || strings.TrimSpace(out) != "answer" {
+				if code != 0 || strings.TrimSpace(out) != "fixture-answer" {
 					t.Fatalf("logical result after legacy rewrite: %d %s", code, out)
 				}
 			}
