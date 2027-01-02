@@ -157,6 +157,16 @@ func (e *PermanentDeliveryError) Unwrap() error {
 	return e.Err
 }
 
+// DeliveryPauser persists a hold until the destination can be used again.
+type DeliveryPauser interface {
+	Pause(context.Context, string, string) error
+}
+
+type PausedDeliveryError struct{ Err error }
+
+func (e *PausedDeliveryError) Error() string { return "delivery paused" }
+func (e *PausedDeliveryError) Unwrap() error { return e.Err }
+
 // RetryableDeliveryError marks a temporary delivery failure.
 type RetryableDeliveryError struct{ Err error }
 
@@ -261,6 +271,7 @@ type DeliveryReport struct {
 	Retrying     int               `json:"retrying,omitempty"`
 	Attempted    int               `json:"attempted"`
 	Delivered    int               `json:"delivered"`
+	Paused       int               `json:"paused,omitempty"`
 	Retried      int               `json:"retried"`
 	DeadLettered int               `json:"dead_lettered"`
 	Skipped      int               `json:"skipped"`

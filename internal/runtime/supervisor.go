@@ -350,6 +350,13 @@ func (b OutboxBridge) Retry(ctx context.Context, id string, next time.Time, reas
 	}
 	return b.Store.ScheduleRetry(ctx, id, next, bounded(reason, 256))
 }
+func (b OutboxBridge) Pause(ctx context.Context, id, reason string) error {
+	pauser, ok := b.Store.(supervisor.DeliveryPauser)
+	if !ok {
+		return errors.New("outbox does not support pausing")
+	}
+	return pauser.Pause(ctx, id, bounded(reason, 256))
+}
 func (b OutboxBridge) DeadLetter(ctx context.Context, id, reason string) error {
 	if b.Store == nil {
 		return errors.New("durable outbox is required")

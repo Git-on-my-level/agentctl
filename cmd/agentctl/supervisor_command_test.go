@@ -350,7 +350,12 @@ func TestCallbackTransportWebhookClassifies4xxAndRedirectAsPermanent(t *testing.
 			})
 			var pe *supervisor.PermanentDeliveryError
 			var re *supervisor.RetryableDeliveryError
-			if tc.permanent {
+			if strings.HasPrefix(tc.name, "401") || strings.HasPrefix(tc.name, "403") {
+				var paused *supervisor.PausedDeliveryError
+				if !errors.As(err, &paused) {
+					t.Fatalf("wanted paused delivery, got %T", err)
+				}
+			} else if tc.permanent {
 				if !errors.As(err, &pe) {
 					t.Fatalf("got %T (%v), want *supervisor.PermanentDeliveryError", err, err)
 				}
