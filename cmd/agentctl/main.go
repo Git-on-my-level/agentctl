@@ -1824,7 +1824,9 @@ func writeExecutionReported(renderer output.Renderer, e model.Execution, operati
 	if e.Delegation != nil && e.CloudReceipt != nil {
 		actions = append(actions, cloudActions(e.Delegation, e.CloudReceipt, e.ID.String())...)
 	}
-	if e.State.Terminal() && operation != "result" && e.CloudReceipt == nil {
+	if e.State.Terminal() && operation == "status" && e.RemoteForwarded() {
+		actions = append(actions, remoteCollectionAction(e, renderer.Mode))
+	} else if e.State.Terminal() && operation != "result" && e.CloudReceipt == nil {
 		actions = append(actions, output.NextAction{Label: "Read terminal result", Argv: []string{"agentctl", "result", e.ID.String(), "--output", string(renderer.Mode)}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}})
 	}
 	redacted := e

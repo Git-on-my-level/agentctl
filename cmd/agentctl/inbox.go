@@ -291,8 +291,14 @@ func inboxObservationAge(execution model.Execution, contact, now time.Time) time
 }
 
 func projectInboxAt(execution model.Execution, contact, now time.Time, staleAfter time.Duration, acks store.AcknowledgementIndex, mode output.Mode) (inboxExecution, bool) {
-	if execution.RemoteForwarded() {
-		return inboxExecution{}, false
+	if execution.RemoteForwarded() && !execution.State.Terminal() {
+		return inboxExecution{
+			ID: execution.ID, Labels: append([]string{}, execution.Labels...), Authority: execution.Authority, Adapter: execution.Adapter, Mode: execution.Mode,
+			State: execution.State, Liveness: execution.Liveness, WorkHealth: "active", ToolHealth: string(execution.Liveness),
+			CreatedAt: execution.CreatedAt, UpdatedAt: execution.UpdatedAt, ObservationAgeSeconds: inboxObservationAge(execution, contact, now).Seconds(),
+			Reasons:     []inboxReason{{Code: "remote_collection_pending", Domain: "collection", Summary: "await the remote execution to collect its outcome locally"}},
+			NextActions: []output.NextAction{remoteCollectionAction(execution, mode)},
+		}, true
 	}
 	observationAge := inboxObservationAge(execution, contact, now)
 	unreconciled := acks.Unreconciled(execution)
@@ -510,4 +516,8 @@ func inboxActiveChildParents(ctx context.Context, executions []model.Execution, 
 		active[*child.ParentExecutionID] = true
 	}
 	return active, nil
+}
+
+func remoteCollectionAction(e model.Execution, mode output.Mode) output.NextAction {
+	return output.NextAction{Label: "Collect remote outcome", Argv: []string{"agentctl", "await", e.ID.String(), "--output", string(mode)}, Mutates: true, SideEffectClass: output.RemoteCoordinationWrite, Preconditions: []string{}}
 }

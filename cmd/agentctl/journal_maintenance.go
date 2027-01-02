@@ -67,9 +67,10 @@ const (
 // supervisor health until a later pass succeeds, instead of clearing it on the
 // next five-second cycle that performs no maintenance.
 type journalMaintenance struct {
-	next      time.Time
-	lastError error
-	cursor    store.MaintenanceCursor
+	next         time.Time
+	lastError    error
+	cursor       store.MaintenanceCursor
+	remoteOffset int
 }
 
 func (m *journalMaintenance) run(ctx context.Context, a *app, c common, path string) error {
@@ -78,6 +79,9 @@ func (m *journalMaintenance) run(ctx context.Context, a *app, c common, path str
 	}
 	m.next = a.now().Add(journalMaintenanceInterval)
 	more, err := a.maintainJournalCursor(ctx, c, path, &m.cursor)
+	if err == nil {
+		m.collectRemote(ctx, a, c, path)
+	}
 	m.lastError = err
 	if more && err == nil {
 		m.next = a.now().Add(journalMaintenanceDrain)
@@ -86,4 +90,41 @@ func (m *journalMaintenance) run(ctx context.Context, a *app, c common, path str
 		m.lastError = &supervisor.MaintenanceFailure{Err: m.lastError, OccurredAt: a.now().UTC()}
 	}
 	return m.lastError
+}
+
+// Rotate the first observation so a slow host cannot starve the rest.
+// Never hold a journal lock across SSH or acknowledge on a caller's behalf.
+func (m *journalMaintenance) collectRemote(ctx context.Context, a *app, c common, path string) {
+	ctx, cancel := context.WithTimeout(ctx, remoteReplayCollectionTimeout)
+	defer cancel()
+	c.journalPath = path
+	j, problem := a.openReadContext(ctx, c)
+	if problem != nil {
+		return
+	}
+	rows, err := j.ListExecutions(ctx, true)
+	j.Close()
+	if err != nil {
+		return
+	}
+	pending := rows[:0]
+	for _, e := range rows {
+		if e.RemoteForwarded() {
+			pending = append(pending, e)
+		}
+	}
+	for range pending {
+		if ctx.Err() != nil {
+			return
+		}
+		i := m.remoteOffset % len(pending)
+		m.remoteOffset = i + 1
+		e := pending[i]
+		receipt, problem := remoteObservation(ctx, e, "status", nil)
+		if problem == nil && receipt.State.Terminal() {
+			// A failed or cancelled remote execution may also have a stored
+			// outcome. Unavailable hosts remain pending for a later pass.
+			_, _ = a.observeRemoteTerminal(ctx, c, e, []string{"--timeout", "5s"})
+		}
+	}
 }
