@@ -112,6 +112,8 @@ success payload (including `--plan`) or `error.details` for `--wait`, with a
 continues to mean the existing execution was recovered. Idempotency never
 relaunches failed work. Refused admissions still release their key.
 
+The same marker applies on exit 13 only for [proven queue owner loss before grant](structured-delegation.md).
+
 The result shape is the [continue-result schema](../schemas/continue-result.schema.json).
 
 ## Automatic OpenCode recovery

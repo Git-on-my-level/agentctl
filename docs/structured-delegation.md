@@ -219,6 +219,13 @@ required. Concurrent same-key admissions launch at most once. Missing/expired
 owner evidence is reported as unknown; it never authorizes another launch.
 FAILED/CANCELLED replay reports `replayed: true` and a deliberate new-key retry
 action, including in `--plan` and `--wait` errors; it never relaunches.
+A reused local native queue reservation also reports this marker on exit 13
+when reconciliation proved the recorded owner gone and committed an aborted
+admission before grant. For a stale queue, inspect `agentctl status <id>` and
+use `agentctl cancel <id> --orphan-if-gone` on its origin host. Repeat the
+original request with `--wait --explain`. Only a marked replay signals that
+a new key can be used. Lease expiry alone, including an orphan recorded
+without a worker identity, leaves the outcome unknown and unmarked.
 Deleting the journal also deletes replay protection. The immutable delegation
 binding and private prompt-free native recipe are retained in the existing idempotency graph so older supervisors
 rewriting execution projections cannot erase it; retention removes both copies.

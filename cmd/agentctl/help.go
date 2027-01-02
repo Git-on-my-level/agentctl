@@ -211,7 +211,7 @@ func helpTopics() map[string]commandHelp {
 				"continue on a recovered OpenCode logical ID uses its final automatic turn as the source; other older turns report the latest execution to use",
 				"one follow-up runs at a time per session; a concurrent attempt is refused without launching and does not use up its request key",
 				"result shape: schemas/continue-result.schema.json",
-				"--request-key makes a retry of the same prompt and mode recover the same turn instead of sending it twice; FAILED/CANCELLED replay reports replayed=true and a deliberate new-key retry action, including in --plan and --wait errors",
+				"--request-key makes a retry of the same prompt and mode recover the same turn instead of sending it twice; FAILED/CANCELLED or proven pre-grant queue owner loss replay reports replayed=true and a deliberate new-key retry action, including in --plan and --wait errors",
 				"a missing --request-key or prompt source is named in the error with an example key derived from the execution id; the example is not a default",
 				"labels default to the continued execution's labels",
 				"native mode refuses harnesses with no verified resume route or recorded session id; carry-forward requires an explicit mode choice and never silently replaces a failed native resume",
@@ -321,13 +321,12 @@ Results go to stdout. Errors go to stderr as one JSON line whose "next" is the
 command to run. Everything as JSON: agentctl help --all --json
 `
 
-const delegateHelp = `delegate - start an agent from a request and a prompt
+const delegateHelp = `delegate - start an agent
 
 Usage: agentctl delegate (--request-json JSON | --request-file PATH)
                          (--prompt-file PATH | --prompt-stdin) [flags]
 
-Minimal request (family, model, or pool; optional settings go in
-selector.settings):
+Request (family, model or pool, optional selector.settings):
   {"schema_version":1,"request_key":"review-01","selector":{"family":"grok"}}
 
 Example:
@@ -336,25 +335,27 @@ Example:
 Flags:
   --work NAME          Work type
   --state NAME         Placement (default code_only)
-  --keep-local REASON  Bypass host load, record reason
-  --cwd PATH           Working directory containing prompt files
+  --keep-local REASON  Log reason, bypass load
+  --cwd PATH           Working directory for prompts
   --plan               Preview launch
   --detach             Return ID for await
   --wait               Wait for outcome
-  --content            With --wait, print only the answer
-  --timeout DURATION   Execution limit (OpenCode reviews default to 15m)
-  --label NAME         Repeatable search label
-                       For explicit OpenCode models, review or *-review enables
-                       private diagnostics and one same-model unknown-failure retry
+  --content            Answer only (with --wait)
+  --timeout DURATION   Time limit (default 15m for OpenCode reviews)
+  --label NAME         Search label (repeatable)
+                       Explicit OpenCode model + review or *-review label:
+                       private diagnostics, one same-model retry on unknown failure
   --authority auto|native|multica
   --anx-card card:SLUG
   --require-result-source SOURCE, --min-result-bytes N   With --wait
 
-Same request_key and inputs recover the original work. New key starts new work.
+Same request_key and inputs recover work. A new key starts new work.
+On exit 13, --explain reports error.details.replayed=true only for a reconciled
+native queue orphan whose owner was proven gone before grant.
 
-Pools, permissions, providers, cloud, and SSH:
+More options:
   agentctl help portable structured-delegation
-Request schema: agentctl schema delegate-request
+Schema: agentctl schema delegate-request
 `
 
 // helpAliases maps spellings and subcommands to the topic that documents them.

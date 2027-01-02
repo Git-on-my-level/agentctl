@@ -323,7 +323,7 @@
     },
     "replayed": {
       "const": true,
-      "description": "Existing FAILED/CANCELLED work recovered by request key, without relaunch. Also present at error.details.replayed on --wait errors."
+      "description": "Existing FAILED/CANCELLED work or a reconciled native queue orphan with a proven lost owner before grant recovered by request key, without relaunch. Also present at error.details.replayed on --wait errors."
     }
   },
   "anyOf": [
