@@ -1349,8 +1349,8 @@ func (a *app) loadPromptForCommand(command string, opts runOptions) (*promptPayl
 		}
 		// The working root may already be canonical (delegate), while an
 		// absolute prompt still names a system alias such as /var on macOS.
-		// Compare canonical paths, then open below the resolved root without
-		// following any path components that changed after resolution.
+		// Compare canonical paths, then open below the resolved root (or an
+		// external prompt's resolved directory) without following links there.
 		originalPath := path
 		path, err = filepath.EvalSymlinks(path)
 		if err != nil {
@@ -1359,9 +1359,15 @@ func (a *app) loadPromptForCommand(command string, opts runOptions) (*promptPayl
 			}
 			return nil, promptResolveError(command, opts, originalPath, err)
 		}
-		rel, err := filepath.Rel(resolvedRoot, path)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return nil, promptOutsideRootError(command, opts, originalPath, resolvedRoot)
+		openRoot := resolvedRoot
+		if !pathWithin(resolvedRoot, path) {
+			// Delegate reads the same bytes through --prompt-stdin, so naming an
+			// external file is not an escape. A path that enters the root and
+			// leaves through a directory link still is.
+			if command != "delegate" || pathEntersRoot(resolvedRoot, originalPath) {
+				return nil, promptOutsideRootError(command, opts, originalPath, resolvedRoot)
+			}
+			openRoot = filepath.Dir(path)
 		}
 		// Root aliases are allowed; a prompt file itself must still be a
 		// regular non-symlink, including when it would share a cache key.
@@ -1369,7 +1375,7 @@ func (a *app) loadPromptForCommand(command string, opts runOptions) (*promptPayl
 		if err != nil || !info.Mode().IsRegular() {
 			return nil, output.Wrap(output.CodeAuthorizationDenied, "prompt file must be regular and not a symlink", false, err).WithDetail("path", originalPath)
 		}
-		file, err := openRegularBelow(resolvedRoot, path)
+		file, err := openRegularBelow(openRoot, path)
 		if err != nil {
 			return nil, output.Wrap(output.CodeAuthorizationDenied, "open prompt file", false, err).WithDetail("path", path)
 		}
@@ -1392,6 +1398,27 @@ func (a *app) loadPromptForCommand(command string, opts runOptions) (*promptPayl
 	sum := sha256.Sum256(content)
 	payload.Digest = "sha256:" + hex.EncodeToString(sum[:])
 	return payload, nil
+}
+
+// pathWithin reports whether path is root or lexically below it.
+func pathWithin(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+// pathEntersRoot reports whether any directory named on the way to path
+// resolves inside root. An ancestor that cannot be resolved counts as inside,
+// so an unverifiable path keeps the boundary.
+func pathEntersRoot(root, path string) bool {
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil || pathWithin(root, resolved) {
+			return true
+		}
+		if dir == filepath.Dir(dir) {
+			return false
+		}
+	}
 }
 
 // promptNotFoundError distinguishes a missing prompt file from a boundary

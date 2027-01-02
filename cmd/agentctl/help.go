@@ -60,6 +60,7 @@ func helpTopics() map[string]commandHelp {
 			SideEffectClass: output.ExternalSideEffect,
 			Defaults: []string{
 				"the same profile, request key, and inputs recover the original work and never relaunch it; changed inputs conflict",
+				"--prompt-file may be outside --cwd; it must be a regular file, not a symlink",
 				"the selector needs a family, model, or pool; selector.settings.access defaults to coding",
 				"at load5 >= 1 per CPU portable work prefers its cloud pool, other native launches queue. status shows admission.host_load and the release threshold. --keep-local records the reason and bypasses load only",
 				"Codex coding delegates in linked Git worktrees grant --add-dir for shared and worktree Git metadata. read_only never adds writable paths",

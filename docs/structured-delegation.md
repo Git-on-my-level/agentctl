@@ -41,7 +41,8 @@ request digest and replay identity for equivalent inputs. Inline JSON is visible
 in process arguments and may enter shell history. Use it for public selector
 and key metadata only. Request files must be regular non-symlinks, so use
 `--request-json` in place of shell process substitution (`<(...)`). Prompt files
-must be regular non-symlinks within `--cwd` and at most 8 MiB.
+must be regular non-symlinks of at most 8 MiB. They may be outside `--cwd`;
+relative paths resolve from `--cwd`.
 Invalid source combinations exit 2. Unknown, duplicate,
 case-aliased keys, nulls, empty strings, control characters, invalid UTF-8,
 oversized strings, and trailing JSON fail before probing or launch.
@@ -607,7 +608,9 @@ Prompt-root repair instructions follow the originating command. `delegate`,
 `continue`, `steer`, and `dispatch` accept piped `--prompt-stdin` and do not accept
 expert `run`'s `--prompt-delivery` flag. `run` repairs preserve native delivery.
 Fanout errors identify the shared or child manifest `prompt_file` to repair
-within the manifest directory. Root confinement and symlink checks remain intact.
+within the manifest directory. `delegate` accepts a prompt file outside its
+working root; the other commands stay confined to theirs. Symlink prompt files
+and directory links that leave the root are refused everywhere.
 
 `config doctor` and `config bundle validate` separately expose `syntax_valid`
 and static `launch_recipes` compatibility. Existing `valid` retains its

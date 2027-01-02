@@ -24,6 +24,12 @@ func TestPromptOutsideRootRepairsMatchCommandParsers(t *testing.T) {
 	if err := os.WriteFile(path, []byte(secret), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Delegate accepts a plainly external prompt; leaving the working root
+	// through a directory link inside it is still refused.
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	escape := filepath.Join(root, "link", "private-prompt.md")
 	request := filepath.Join(root, "request.json")
 	if err := os.WriteFile(request, []byte(`{"schema_version":1,"request_key":"repair-test","selector":{"family":"sol"}}`), 0600); err != nil {
 		t.Fatal(err)
@@ -42,8 +48,8 @@ func TestPromptOutsideRootRepairsMatchCommandParsers(t *testing.T) {
 		{"run_stdin", "run", "stdin", []string{"--cwd", root, "--prompt-file", path, "--prompt-delivery", "stdin", "--plan", "--", "/bin/echo"}},
 		{"run_stream", "run", "stream", []string{"--cwd", root, "--prompt-file", path, "--prompt-delivery", "stream", "--plan", "--", "/bin/echo"}},
 		{"run_launch", "run", "argv", []string{"--cwd", root, "--label", "review", "--timeout", "30s", "--prompt-file", path, "--", "/bin/echo"}},
-		{"delegate", "delegate", "", []string{"--cwd", root, "--request-file", request, "--prompt-file", path, "--authority", "native", "--plan"}},
-		{"delegate_launch", "delegate", "", []string{"--cwd", root, "--request-file", request, "--prompt-file", path, "--authority", "native", "--wait", "--label", "review"}},
+		{"delegate", "delegate", "", []string{"--cwd", root, "--request-file", request, "--prompt-file", escape, "--authority", "native", "--plan"}},
+		{"delegate_launch", "delegate", "", []string{"--cwd", root, "--request-file", request, "--prompt-file", escape, "--authority", "native", "--wait", "--label", "review"}},
 		{"continue", "continue", "", []string{ref, "--request-key", "repair-test", "--prompt-file", path, "--plan"}},
 		{"dispatch", "dispatch", "", []string{"--route", "example", "--title", "Repair test", "--idempotency-key", "repair-test", "--prompt-file", path, "--plan"}},
 		{"dispatch_launch", "dispatch", "", []string{"--route", "example", "--title", "Repair test", "--idempotency-key", "repair-test", "--prompt-file", path, "--label", "review"}},
@@ -52,6 +58,10 @@ func TestPromptOutsideRootRepairsMatchCommandParsers(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			path := path
+			if tt.command == "delegate" {
+				path = escape
+			}
 			var stdout, stderr bytes.Buffer
 			a := testApp(&stdout, &stderr)
 			input := strings.NewReader("unread-input")

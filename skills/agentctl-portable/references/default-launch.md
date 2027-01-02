@@ -58,8 +58,9 @@ Retain that process handle and collect its completion. `run --background` is
 rejected since v0.6.0. Use explicit Multica dispatch for durable task ownership.
 The delegate plan reports ownership and collection semantics before launch.
 
-For an external scratch prompt, replace `--prompt-file` with `--prompt-stdin`
-and redirect the file into agentctl. Only expert `run` accepts
+`delegate` reads a `--prompt-file` outside `--cwd`. For an external scratch
+prompt with other commands, replace `--prompt-file` with `--prompt-stdin` and
+redirect the file into agentctl. Only expert `run` accepts
 `--prompt-delivery`; preserve its verified delivery. `delegate`, `continue`,
 `steer`, and `dispatch` use their own delivery contract and need only
 `--prompt-stdin`. Fanout repairs change the shared or child manifest

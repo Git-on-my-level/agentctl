@@ -556,9 +556,12 @@ escape for callers that intentionally need weaker or broader behavior:
   absolute path tried and a `--prompt-stdin` repair action whose `stdin_from`
   field names the file to pipe into stdin. A literal
   leading `~` is reported as an unexpanded shell path (`tilde_unexpanded`) with
-  a `$HOME/...` suggestion. Only a path that exists but escapes the command's
-  working root returns `authorization_denied` (exit 7); that refusal is not
-  loosened and also carries the stdin repair.
+  a `$HOME/...` suggestion. `delegate` also
+  reads a regular non-symlink prompt file outside `--cwd`. For other commands a
+  path that exists but is outside the working root returns
+  `authorization_denied` (exit 7) with the stdin repair. Every command,
+  including `delegate`, refuses a path that enters the working root and leaves
+  it through a directory link.
 - `fanout --manifest` delegates shared or per-child prompts through explicit
   native argv, preflighting every child before any task launch. It reports each
   child's ID, optional name, labels, prompt digest, launch attempt, recorded

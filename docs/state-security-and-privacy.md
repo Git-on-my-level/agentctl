@@ -83,6 +83,10 @@ rejected.
 Prompt containment compares the resolved working root and resolved prompt path,
 so aliases of the same root are accepted. Escaping directory links and symlink
 prompt files remain denied, with a no-follow open below the resolved root.
+`delegate` also accepts a prompt path that never enters the working root, since
+`--prompt-stdin` already delivers the same bytes. It opens that file without
+following links below its resolved directory. `run`, `continue`, `steer`,
+`dispatch`, and `fanout` keep the containment rule.
 
 Filesystem Unix socket paths must fit the platform's `sun_path` buffer, including
 its terminating NUL: macOS permits 103 path bytes in its 104-byte buffer. Callback
