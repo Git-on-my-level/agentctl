@@ -2351,8 +2351,14 @@ func (a *app) openExecutionWriteOwnedContext(ctx context.Context, c common, id i
 	if err != nil {
 		return nil, model.Execution{}, output.Wrap(output.CodeInternal, "resolve journal path", false, err)
 	}
+	// A child already exists. Give its session one bounded write attempt even
+	// after cancellation so the normal completion path can record its receipt.
+	lockTimeout := 2 * time.Second
+	if ctx.Done() != nil {
+		lockTimeout = 50 * time.Millisecond
+	}
 	for {
-		journal, openErr := openJournalWithRetryLoop(ctx, path, store.Options{LockTimeout: 2 * time.Second, OnCommit: c.noteWrite}, ctx.Done() != nil)
+		journal, openErr := store.Open(path, store.Options{LockTimeout: lockTimeout, OnCommit: c.noteWrite})
 		if openErr == nil {
 			execution, getErr := journal.GetExecution(context.Background(), id)
 			if getErr != nil {
@@ -2366,7 +2372,7 @@ func (a *app) openExecutionWriteOwnedContext(ctx context.Context, c common, id i
 		}
 		select {
 		case <-ctx.Done():
-			return nil, model.Execution{}, mapStoreError("open owned execution", ctx.Err())
+			return nil, model.Execution{}, interruptedRunError(ctx.Err(), model.Execution{ID: id})
 		case <-time.After(time.Duration(100+time.Now().UnixNano()%250) * time.Millisecond):
 		}
 	}

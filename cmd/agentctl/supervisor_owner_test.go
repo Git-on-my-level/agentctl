@@ -11,6 +11,7 @@ import (
 
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/model"
+	"github.com/Git-on-my-level/agentctl/internal/output"
 	"github.com/Git-on-my-level/agentctl/internal/store"
 	"github.com/Git-on-my-level/agentctl/internal/supervisor"
 )
@@ -245,7 +246,7 @@ func TestOwnedWriteCancel(t *testing.T) {
 	a := testApp(&bytes.Buffer{}, &bytes.Buffer{})
 	start := time.Now()
 	_, _, problem := a.openExecutionWriteOwnedContext(ctx, common{journalPath: w.path}, w.gone.ID)
-	if problem == nil || time.Since(start) > time.Second {
+	if problem == nil || problem.Code != output.CodeTimeout || time.Since(start) > time.Second {
 		t.Fatalf("cancel did not bound open: %v", problem)
 	}
 }
