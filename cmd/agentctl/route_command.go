@@ -132,6 +132,8 @@ func (a *app) routeResolveCommand(renderer output.Renderer, c common, args []str
 		maxAge := time.Duration(profile.Capacity.MaxAge()) * time.Second
 		if launches, err := a.recentPoolLaunches(context.Background(), c, now, maxAge); err == nil {
 			recent = launches
+		} else {
+			renderer = renderer.WithWarnings(output.Warning{Code: "capacity_recent_launches_unread", Message: "placement ignored recent launches because the journal could not be read"})
 		}
 	}
 

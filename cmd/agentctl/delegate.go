@@ -575,6 +575,8 @@ func (a *app) executeDelegate(ctx context.Context, renderer output.Renderer, c c
 			maxAge := time.Duration(profile.Capacity.MaxAge()) * time.Second
 			if launches, err := a.recentPoolLaunches(ctx, c, now, maxAge); err == nil {
 				recent = launches
+			} else {
+				renderer = renderer.WithWarnings(output.Warning{Code: "capacity_recent_launches_unread", Message: "placement ignored recent launches because the journal could not be read"})
 			}
 		}
 		state := strings.ToLower(strings.TrimSpace(request.Selector.State))
