@@ -223,7 +223,9 @@ func Apply(ctx context.Context, options ApplyOptions) (ApplyResult, error) {
 	if err := verifySignature(ctx, executable, binary); err != nil {
 		return result, recordApplyError(options.Check.StatePath, "signature_invalid", err)
 	}
-	// Owners can start during the downloads; check again immediately before the binary is replaced.
+	// Owners can start during the downloads, so count again under the install
+	// lock and keep it until the binary is replaced. An owner starting meanwhile
+	// waits in OwnerBarrier. A release that shares the journal needs neither.
 	if !candidateSharesJournal(ctx, binary, options.JournalCompatEpoch) {
 		if err := mutateApplyState(options.Check.StatePath, func(state *cacheState) {
 			if state.Pending != nil {
@@ -232,6 +234,11 @@ func Apply(ctx context.Context, options ApplyOptions) (ApplyResult, error) {
 		}); err != nil {
 			return result, recordApplyError(options.Check.StatePath, "state_record_failed", err)
 		}
+		unlock, err := lockInstall(ctx, options.Check.StatePath, installLockWait)
+		if err != nil {
+			return result, recordApplyError(options.Check.StatePath, "install_lock_failed", err)
+		}
+		defer unlock()
 		if err := checkLiveOwners(options); err != nil {
 			return result, err
 		}
@@ -670,6 +677,8 @@ func safeApplyCause(code string, cause error) string {
 		return "release archive is invalid"
 	case "signature_invalid":
 		return "release binary signature verification failed"
+	case "install_lock_failed":
+		return "install lock could not be acquired"
 	case "install_failed":
 		return "packaged installer failed"
 	case "live_owners_deferred":
@@ -683,7 +692,7 @@ func safeApplyCause(code string, cause error) string {
 
 func retryableApplyError(code string) bool {
 	switch code {
-	case "release_check_failed", "state_reconcile_failed", "state_record_failed", "state_lock_failed", "state_write_failed", "checksum_download_failed", "archive_download_failed", "staging_failed", "install_failed", "live_owners_deferred", "live_owners_unknown":
+	case "release_check_failed", "state_reconcile_failed", "state_record_failed", "state_lock_failed", "state_write_failed", "checksum_download_failed", "archive_download_failed", "staging_failed", "install_lock_failed", "install_failed", "live_owners_deferred", "live_owners_unknown":
 		return true
 	default:
 		return false

@@ -227,9 +227,12 @@ func (a *app) recordQueuedDetachedWorker(c common, id ids.ExecutionID, pid int) 
 	return nil
 }
 
-func (a *app) detachedNativeWorker(ctx context.Context) int {
+func (a *app) detachedNativeWorker(ctx context.Context, startup *output.Warning) int {
 	ignoreDetachedPipeSignal()
 	renderer := output.Renderer{Mode: output.JSON, Writer: a.stdout}
+	if startup != nil {
+		renderer = renderer.WithWarnings(*startup)
+	}
 	var payload detachedLaunch
 	// JSON base64 encoding expands an 8 MiB prompt to less than 12 MiB.
 	decoder := json.NewDecoder(io.LimitReader(a.stdin, 16<<20))

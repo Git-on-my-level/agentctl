@@ -179,7 +179,10 @@ request. It retries live-owner deferrals once per second within its two-minute
 budget, allowing spawning owners to exit and concurrent completions to converge.
 Timeouts leave the pending request intact for the next worker. A candidate found
 incompatible is not downloaded again while its owners drain, and owners are
-checked again immediately before installation. A pending retry bypasses discovery
+checked again immediately before installation, under a lock that holds back new
+owners until the binary is replaced. An owner that outwaits it proceeds with the
+warning `started_during_update`. An unavailable lock returns retryable
+`install_lock_failed`. A pending retry bypasses discovery
 backoff and installs only the recorded release, never a newly discovered tag.
 Under `notify`, only an explicit `update now` request can resume; `off` pauses
 pending requests. Successful installation clears the request; failures retain it.

@@ -63,6 +63,13 @@ type app struct {
 	updateNotice func(context.Context, string, common) *output.Warning
 	// liveOwners overrides the host process scan that defers binary updates while execution owners run.
 	liveOwners func() ([]string, error)
+	// executableReplaced and reexec let an owner that started on a replaced
+	// executable restart on the installed one. Only main sets them, so an
+	// in-process invocation never replaces its host process.
+	executableReplaced func() bool
+	reexec             func() error
+	// ownerBarrierWait bounds the wait for an update in progress; zero uses the default.
+	ownerBarrierWait time.Duration
 	// supervisorHealthProbe overrides the owner-only supervisor status RPC that
 	// doctor folds into its readiness report. Production leaves it nil and
 	// dials the socket; tests inject a bounded fake health response.
@@ -105,7 +112,9 @@ func main() {
 	cursorcloud.MaybeRunHelper()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	os.Exit(newApp().run(ctx, os.Args[1:]))
+	a := newApp()
+	a.enableReexec()
+	os.Exit(a.run(ctx, os.Args[1:]))
 }
 func newApp() *app {
 	a := &app{load5: localLoad5, stdout: os.Stdout, stderr: os.Stderr, stdin: os.Stdin, stdinIsTerminal: func() bool {
@@ -145,8 +154,9 @@ func newApp() *app {
 
 func (a *app) run(ctx context.Context, args []string) int {
 	if len(args) == 1 && args[0] == "_delegate-worker" {
+		warning := a.ownerBarrier(ctx, args)
 		defer a.resumePendingUpdate(common{})
-		return a.detachedNativeWorker(ctx)
+		return a.detachedNativeWorker(ctx, warning)
 	}
 	commonArgs, rest, parseErr := a.parseCommon(args)
 	commonArgs.wrote = &atomic.Bool{}
@@ -159,6 +169,11 @@ func (a *app) run(ctx context.Context, args []string) int {
 	}
 	if parseErr != nil {
 		return a.fail(renderer, output.NewError(output.CodeUsage, parseErr.Error(), false))
+	}
+	// Before any write, stdin read, or maintenance worker: this may replace the
+	// process with the release an update just installed.
+	if warning := a.ownerBarrier(ctx, rest); warning != nil {
+		renderer = renderer.WithWarnings(*warning)
 	}
 	if invocationAllowsAutomaticMaintenance(rest) {
 		defer a.resumePendingUpdate(commonArgs)

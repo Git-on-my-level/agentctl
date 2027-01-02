@@ -28,6 +28,27 @@ answer, or none, waits for owners and returns `live_owners_deferred`, unless
 never exits on its own, and the installer restarts a managed one. An unmanaged
 supervisor keeps running the release it started with until you restart it.
 
+When an update must wait for owners, the updater holds an exclusive lock on
+`install.lock` in the update state directory (`~/.local/state/agentctl/` by
+default) from the final owner count until the installer returns. Each owner
+command and detached worker takes the same lock shared for an instant at startup,
+before it reads stdin or writes anything:
+
+- An owner that passes first is already in the process table, so the count sees
+  it and the update defers.
+- An owner that arrives later waits. If its executable was replaced, it restarts
+  once on the installed release with the same pid, arguments, and stdin.
+- After 30 seconds an owner proceeds and reports the warning
+  `started_during_update`, with `update_in_progress` and `executable_replaced`
+  details. The same warning reports a restart that failed.
+
+`--plan` and help never wait. Owners never create or write the lock file. Never
+delete it: an updater and an owner could then lock different files. An updater
+that cannot take the lock installs nothing and returns the retryable
+`install_lock_failed`. The lock coordinates releases that include it: owners
+from earlier releases are only counted, and running `scripts/install.sh` directly
+takes no lock. An update that shares the journal epoch does not take it either.
+
 Rules for changes that touch stored records:
 
 - Every release must tolerate records written by the next one. Unknown fields are
