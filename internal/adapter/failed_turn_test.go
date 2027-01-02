@@ -57,6 +57,9 @@ func TestFailedTurnIsNeverSuccess(t *testing.T) {
 			if result.Success || result.State != StateFailed || result.Content != "" || !strings.Contains(result.Error, tc.want) {
 				t.Fatalf("result=%#v", result)
 			}
+			if tc.exit != 0 && (result.ExitCode == nil || *result.ExitCode != tc.exit) {
+				t.Fatalf("exit code=%v, want %d", result.ExitCode, tc.exit)
+			}
 		})
 	}
 }
