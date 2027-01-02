@@ -1,3 +1,5 @@
+//go:build !agentctl_test_idle
+
 package main
 
 import (

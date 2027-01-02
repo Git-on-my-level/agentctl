@@ -20,7 +20,7 @@ import (
 
 func TestChildExitThroughBuiltBinary(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "agentctl")
-	if out, err := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-tags", "agentctl_test_idle", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
 	for _, variant := range []string{"resume_once", "disabled", "without_children", "failed_turn", "timeout", "opencode", "opencode_unverified", "opencode_throttled_deadline", "codex_failed"} {

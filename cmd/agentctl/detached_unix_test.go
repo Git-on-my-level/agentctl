@@ -158,7 +158,7 @@ func testDetachedQueuedWorkerCrashBeforeClaim(t *testing.T, missingIdentity bool
 func TestDetachedQueuedWorkerClaimSurvivesHeartbeatCutoff(t *testing.T) {
 	f, _ := admissionFixture(t, true, "90s")
 	binary := filepath.Join(t.TempDir(), "agentctl")
-	if out, err := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-tags", "agentctl_test_idle", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -211,7 +211,7 @@ func TestDetachedQueuedWorkerClaimSurvivesHeartbeatCutoff(t *testing.T) {
 func TestDetachedQueuedWorkerClaimsAfterBucketDisabled(t *testing.T) {
 	f, _ := admissionFixture(t, true, "90s")
 	binary := filepath.Join(t.TempDir(), "agentctl")
-	if out, err := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-tags", "agentctl_test_idle", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -278,7 +278,7 @@ func TestDetachedQueuedWorkerClaimsAfterBucketDisabled(t *testing.T) {
 
 func TestDetachedLifecycleThroughBuiltBinary(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "agentctl")
-	if out, err := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-tags", "agentctl_test_idle", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
 	for _, harness := range []string{"cursor", "zcode", "claude-code", "codex", "omp"} {
@@ -573,7 +573,7 @@ printf '%s\n' "{\"type\":\"item.completed\",\"thread_id\":\"$thread_id\",\"item\
 
 func TestDetachedWorkerConcurrentAdmissionAndFailure(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "agentctl")
-	if out, err := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-tags", "agentctl_test_idle", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
 	for _, scenario := range []string{"concurrent", "failed", "deadline", "preflight_failure"} {
@@ -684,7 +684,7 @@ func TestDetachedWorkerConcurrentAdmissionAndFailure(t *testing.T) {
 // owner, stop the child, and record one terminal outcome.
 func TestCancelFromAnotherProcessStopsDetachedOwner(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "agentctl")
-	if out, err := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-tags", "agentctl_test_idle", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
 	f := newDelegateFixture(t, "")

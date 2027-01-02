@@ -57,7 +57,7 @@ func TestProviderAdmissionDetachedQueueCancelAndDeadline(t *testing.T) {
 	t.Parallel()
 	f, _ := admissionFixture(t, true, "90s")
 	binary := filepath.Join(t.TempDir(), "agentctl")
-	if out, err := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-tags", "agentctl_test_idle", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
@@ -215,7 +215,7 @@ func TestProviderAdmissionOwnerCrashKeepsNativeLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	binary := filepath.Join(t.TempDir(), "agentctl")
-	if out, err := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-tags", "agentctl_test_idle", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

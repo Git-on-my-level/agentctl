@@ -453,7 +453,7 @@ func TestRunLifecycleThroughBuiltBinary(t *testing.T) {
 	}
 	root := testutil.TempDir(t)
 	binary := filepath.Join(root, "agentctl")
-	build := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", binary, ".")
+	build := exec.Command("go", "build", "-tags", "agentctl_test_idle", "-trimpath", "-buildvcs=false", "-o", binary, ".")
 	buildOutput, err := build.CombinedOutput()
 	if err != nil {
 		t.Fatalf("build fixture binary: %v\n%s", err, buildOutput)
