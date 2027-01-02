@@ -377,7 +377,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	execution.Caller = caller
 	execution.AutoContinuationOf = opts.automaticContinuationOf
 	execution.RetryOf = opts.retryOf
-	if opts.retryOf != nil {
+	if opts.retryOf != nil || (!opts.detachNative && meta == nil) {
 		retainNativeOwner(&execution)
 	}
 	if opts.idempotencyKey != "" && opts.mutationOverride == nil {
@@ -436,6 +436,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 		}
 		if err == nil {
 			claim := "detached_worker_claimed"
+			retainNativeOwner(&execution)
 			execution.SourceState = &claim
 			// The parent's recorded decision survives a kill-switch/config change.
 			// If the bucket no longer matches, the worker starts the run budget now.
@@ -500,6 +501,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	// bbolt takes a process-wide writer lock. Do not hold it for the lifetime of
 	// a native child: status/subscription commands and the callback supervisor
 	// must be able to observe the execution while it is running.
+	leasePath := launchLeasePath(journal.Path(), execution.ID)
 	journal.Close()
 	if opts.admit != nil {
 		if refusal := opts.admit(execution); refusal != nil {
@@ -618,6 +620,8 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 			return recoveryClaimContextError(prelaunch, opts.recoveryClaimDeadline)
 		}
 	}
+	guardNativeStart(&launchRequest, leasePath)
+	defer os.Remove(leasePath)
 	var launch adapter.LaunchResult
 	var launchErr error
 	if execution.ReviewLog != "" {
@@ -689,7 +693,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 	// running execution can already queue a request.
 	inbox := a.openSteerInbox(c, execution)
 	defer func() { a.closeSteerInbox(c, execution.ID, inbox) }()
-	writeJournal, current, openProblem := a.openExecutionWriteOwned(c, execution.ID)
+	writeJournal, current, openProblem := a.openExecutionWriteOwnedContext(launchCtx, c, execution.ID)
 	if openProblem != nil {
 		return openProblem
 	}
@@ -698,6 +702,7 @@ func (a *app) runNativeOptions(ctx context.Context, renderer output.Renderer, c 
 		writeJournal.Close()
 		return mapStoreError("record launched execution", err)
 	}
+	_ = os.Remove(leasePath)
 	if opts.resumeSession != "" && nativeSessionID(execution) == "" {
 		recordNativeSession(&execution, adapter.SourceRef{OpaqueID: opts.resumeSession})
 		execution, err = writeJournal.UpdateExecution(context.Background(), execution, execution.Revision)
@@ -2338,12 +2343,16 @@ func (a *app) openExecutionWrite(ctx context.Context, c common, id ids.Execution
 // and destroy useful work merely because another agentctl command briefly had
 // the journal open.
 func (a *app) openExecutionWriteOwned(c common, id ids.ExecutionID) (*store.Journal, model.Execution, *output.Error) {
+	return a.openExecutionWriteOwnedContext(context.Background(), c, id)
+}
+
+func (a *app) openExecutionWriteOwnedContext(ctx context.Context, c common, id ids.ExecutionID) (*store.Journal, model.Execution, *output.Error) {
 	path, err := a.journalPath(c)
 	if err != nil {
 		return nil, model.Execution{}, output.Wrap(output.CodeInternal, "resolve journal path", false, err)
 	}
 	for {
-		journal, openErr := store.Open(path, store.Options{LockTimeout: 2 * time.Second, OnCommit: c.noteWrite})
+		journal, openErr := openJournalWithRetryLoop(ctx, path, store.Options{LockTimeout: 2 * time.Second, OnCommit: c.noteWrite}, ctx.Done() != nil)
 		if openErr == nil {
 			execution, getErr := journal.GetExecution(context.Background(), id)
 			if getErr != nil {
@@ -2355,7 +2364,11 @@ func (a *app) openExecutionWriteOwned(c common, id ids.ExecutionID) (*store.Jour
 		if !errors.Is(openErr, store.ErrBusy) {
 			return nil, model.Execution{}, mapStoreError("open journal for owned execution", openErr)
 		}
-		time.Sleep(time.Duration(100+time.Now().UnixNano()%250) * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return nil, model.Execution{}, mapStoreError("open owned execution", ctx.Err())
+		case <-time.After(time.Duration(100+time.Now().UnixNano()%250) * time.Millisecond):
+		}
 	}
 }
 

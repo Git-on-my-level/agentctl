@@ -3,9 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/store"
 	"github.com/Git-on-my-level/agentctl/internal/supervisor"
@@ -115,5 +119,133 @@ func TestSupervisorOrphansOnlyProvenGoneStaleNativeLaunch(t *testing.T) {
 				t.Fatalf("unnecessary kernel probe for %s", scenario)
 			}
 		})
+	}
+}
+
+func TestUnfinishedNativeStart(t *testing.T) {
+	for _, scenario := range []string{"gone", "owner_alive", "child_alive", "unknown", "expired", "fresh", "unreadable", "claimed"} {
+		t.Run(scenario, func(t *testing.T) {
+			w := seedReconcileWorld(t)
+			e := w.gone
+			child := e.Launch
+			e.State = model.StateStarting
+			e.Launch, e.SourceBindings, e.StartedAt = nil, nil, nil
+			e.Liveness = model.LivenessUnknown
+			owner := &model.LaunchIdentity{PID: 9999, StartedAt: w.now.Add(-50 * time.Hour)}
+			if scenario == "fresh" {
+				e.Observation.ObservedAt = w.now
+			}
+			if scenario == "claimed" {
+				claim := "detached_worker_claimed"
+				e.SourceState = &claim
+			}
+			if scenario != "expired" && scenario != "fresh" && scenario != "claimed" {
+				e.OwnerLaunch = owner
+				e.Admission = &model.ProviderAdmission{Bucket: "opencode", Priority: "interactive", Phase: "granted", GrantedAt: &e.Observation.ObservedAt}
+				dir := filepath.Join(filepath.Dir(w.path), "launch-leases")
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				data, err := json.Marshal(map[string]any{"owner": owner, "child": child})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "unreadable" {
+					data = []byte("{")
+				}
+				if err := os.WriteFile(filepath.Join(dir, e.ID.String()+".json"), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx := context.Background()
+			j, err := store.Open(w.path, store.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e, err = j.UpdateExecution(ctx, e, e.Revision)
+			j.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := testApp(&bytes.Buffer{}, &bytes.Buffer{})
+			a.now = func() time.Time { return w.now }
+			a.processProof = func(id processIdentity) processProof {
+				if !id.exactStart || id.StartedAt.IsZero() {
+					t.Fatal("missing exact start")
+				}
+				if scenario == "unknown" {
+					return processProof{}
+				}
+				alive := scenario == "child_alive" && id.PID == child.PID || scenario == "owner_alive" && id.PID == owner.PID
+				return processProof{Gone: !alive, Alive: alive, Proof: "test"}
+			}
+			bridge := pathSupervisorExecutions{app: a, path: w.path}
+			result, handled, err := bridge.probeNativeOwner(ctx, e.ID.String())
+			if err != nil || !handled || !result.AlreadyApplied {
+				t.Fatalf("probe=%+v handled=%v err=%v", result, handled, err)
+			}
+			j, err = store.Open(w.path, store.Options{ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			current, err := j.GetExecution(ctx, e.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"gone": "owner_lost", "expired": "launch_never_recorded"}[scenario]
+			if want == "" {
+				if current.Revision != e.Revision {
+					t.Fatalf("unexpected change: %s", current.State)
+				}
+				return
+			}
+			outcome, err := j.GetOutcome(ctx, e.ID)
+			if err != nil || current.State != model.StateOrphaned || outcome.Failure == nil || outcome.Failure.Code != want {
+				t.Fatalf("state=%s want=%s err=%v", current.State, want, err)
+			}
+		})
+	}
+}
+
+func TestLaunchLeasePublication(t *testing.T) {
+	if queuedNativeOwnerLaunch(os.Getpid()) == nil {
+		t.Skip("kernel launch identity unavailable")
+	}
+	w := seedReconcileWorld(t)
+	path := launchLeasePath(w.path, w.gone.ID)
+	req := adapter.LaunchRequest{}
+	guardNativeStart(&req, path)
+	if err := req.BeforeStart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := req.OnStarted(os.Getpid()); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("lease: %v %v", info, err)
+	}
+	data, err := os.ReadFile(path)
+	var l launchLease
+	if err != nil || json.Unmarshal(data, &l) != nil || l.Child == nil || l.Owner == nil || l.Child.PID != os.Getpid() || l.Owner.StartedAt.IsZero() {
+		t.Fatalf("lease content %s err=%v", data, err)
+	}
+}
+
+func TestOwnedWriteCancel(t *testing.T) {
+	w := seedReconcileWorld(t)
+	j, err := store.Open(w.path, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	a := testApp(&bytes.Buffer{}, &bytes.Buffer{})
+	start := time.Now()
+	_, _, problem := a.openExecutionWriteOwnedContext(ctx, common{journalPath: w.path}, w.gone.ID)
+	if problem == nil || time.Since(start) > time.Second {
+		t.Fatalf("cancel did not bound open: %v", problem)
 	}
 }
