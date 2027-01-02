@@ -979,6 +979,18 @@ func (p *processRecord) finish(err error) {
 				p.result.Error = firstNonEmpty(p.stderrDiagnostic.Message(), p.result.Error, "native agent exited unsuccessfully")
 			}
 		}
+	} else if p.result != nil && p.result.Success && !p.cancelled && *p.exitCode != 0 {
+		// Codex exits nonzero when a turn that reported completion also hit a
+		// fatal error. No harness's success frame outranks its own exit code.
+		p.result.ExitCode = p.exitCode
+		p.result.Success = false
+		p.result.State = StateFailed
+		p.result.Content = ""
+		p.result.Summary = ""
+		p.result.ContentType = ""
+		p.result.ContentTruncated = false
+		delete(p.result.Data, "result_content_source")
+		p.result.Error = firstNonEmpty(p.lastError, p.stderrDiagnostic.Message(), "native agent exited unsuccessfully")
 	}
 	if p.result == nil && p.sawDevinPrint && !p.cancelled && p.exitCode != nil && *p.exitCode == 0 {
 		if strings.TrimSpace(p.devinPrintAnswer) == "" {

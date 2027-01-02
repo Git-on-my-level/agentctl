@@ -27,7 +27,7 @@ func TestRemoteThroughBuiltBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	binary := filepath.Join(dir, "agentctl")
-	if out, err := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-tags", "agentctl_test_idle", "-trimpath", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
 	f := newDelegateFixture(t, delegateSuccessScript)

@@ -87,6 +87,10 @@ func codexStructuredFailure(line []byte) (parsedObservation, bool) {
 	switch typ {
 	case "turn.failed", "error":
 		raw, source = value["error"], typ
+		if raw == nil && typ == "error" {
+			// Codex exec puts the message of an error event at the top level.
+			raw = value
+		}
 	case "event_msg":
 		payload, _ := value["payload"].(map[string]any)
 		if payload == nil {
@@ -704,6 +708,13 @@ func parseAgentJSON(line []byte, stderr bool, family string, sessionKeys, termin
 				success = !isError
 			case "failed", "failure", "error", "cancelled", "canceled":
 				success = false
+			default:
+				// Claude ends an unfinished turn with a subtype such as
+				// error_max_turns, which can carry is_error false.
+				if strings.HasPrefix(status, "error_") {
+					success = false
+					obs.Error = firstNonEmpty(obs.Error, boundedString("native agent reported "+status, 128))
+				}
 			}
 		}
 		if success {
