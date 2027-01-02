@@ -552,8 +552,10 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 	var captured bytes.Buffer
 	problem = a.runNativeRecovering(ctx, output.Renderer{Mode: output.JSON, Writer: &captured}, c, run)
 	if problem != nil {
-		if execution, ok, _ := a.findDelegation(context.Background(), c, mutation); ok {
-			problem.WithDetail("execution_id", execution.ID.String())
+		if problem.Details["recovery_chain"] == nil {
+			if execution, ok, _ := a.findDelegation(context.Background(), c, mutation); ok {
+				problem.WithDetail("execution_id", execution.ID.String())
+			}
 		}
 		return problem.WithDetail("continues", id.String()).WithDetail("continuation", continuation)
 	}

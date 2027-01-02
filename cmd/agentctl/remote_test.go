@@ -96,14 +96,17 @@ func (f remoteFixture) writeJSON(t *testing.T, name string, value any) {
 	}
 }
 func (f remoteFixture) writeOutcome(t *testing.T, state model.State) {
+	f.writeOutcomeFor(t, state, "cursor")
+}
+func (f remoteFixture) writeOutcomeFor(t *testing.T, state model.State, source string) {
 	t.Helper()
 	id, _ := ids.ParseExecutionID(remoteTestID)
-	outcome := model.Outcome{SchemaVersion: 1, ExecutionID: id, Revision: 1, State: state, Availability: model.OutcomeStored, RecordedAt: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC), Source: "cursor", ResultRef: "agentctl://" + remoteTestHost + "/" + remoteTestID}
+	outcome := model.Outcome{SchemaVersion: 1, ExecutionID: id, Revision: 1, State: state, Availability: model.OutcomeStored, RecordedAt: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC), Source: source, ResultRef: "agentctl://" + remoteTestHost + "/" + remoteTestID}
 	if state == model.StateCompleted {
 		text := "remote verified answer\n"
 		outcome.Content = &model.OutcomeContent{MediaType: "text/plain", Source: "native_result", Text: text, Preview: text, Bytes: len(text), SHA256: sha256Digest([]byte(text))}
 	} else {
-		outcome.Failure = &model.OutcomeFailure{Code: "native_error", Kind: "execution", Source: "cursor", Message: "native execution failed"}
+		outcome.Failure = &model.OutcomeFailure{Code: "native_error", Kind: "execution", Source: source, Message: "native execution failed"}
 	}
 	f.writeJSON(t, "result", map[string]any{"outcome": outcome})
 }
@@ -1593,26 +1596,46 @@ func TestRemoteReviewDeadline(t *testing.T) {
 		{"default", true, nil},
 		{"reported-preferred", true, []string{"--timeout", "1m"}},
 		{"older-host", false, []string{"--timeout", "1m"}},
+		{"older-host-without-timeout", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRemoteFixture(t)
-			var doc struct{ Result map[string]any }
-			if err := json.Unmarshal(mustRead(t, filepath.Join(f.root, "receipt")), &doc); err != nil {
-				t.Fatal(err)
+			f.selectRequest(t, `{"harness":"opencode","model":"provider/test-model","host":"remote"}`)
+			receipt := map[string]any{
+				"id": remoteTestID, "origin_host_id": remoteTestHost, "state": "running",
+				"resolved":   model.DelegationTarget{Harness: "opencode", Model: "provider/test-model", Authority: model.AuthorityNative},
+				"provenance": map[string]any{"configuration_sha256": "sha256:" + strings.Repeat("b", 64)},
 			}
-			doc.Result["review_log"] = "/remote/review.jsonl"
 			start := time.Now()
 			deadline := start.Add(reviewTimeout).UTC()
-			if tc.reported {
-				doc.Result["deadline_at"] = deadline
+			if tc.reported || len(tc.args) != 0 {
+				receipt["review_log"] = "/remote/review.jsonl"
 			}
-			f.writeJSON(t, "receipt", doc.Result)
-			code, out := f.invoke("fixture-prompt", tc.args...)
-			if code != 0 || !strings.Contains(out, `"deadline_at":`) {
+			if tc.reported {
+				receipt["deadline_at"] = deadline
+			}
+			f.writeJSON(t, "receipt", receipt)
+			f.writeOutcomeFor(t, model.StateCompleted, "opencode")
+			code, out := f.invoke("fixture-prompt", append([]string{"--label", "review"}, tc.args...)...)
+			if code != 0 {
 				t.Fatal(out)
 			}
 			id := remoteLocalID(t, out)
 			recorded := f.execution(t, id).DeadlineAt
+			// Legacy hosts did not enforce a default review timeout.
+			if !tc.reported && len(tc.args) == 0 {
+				if recorded != nil || strings.Contains(out, `"deadline_at":`) {
+					t.Fatalf("unexpected deadline %v", recorded)
+				}
+				code, out := f.command("", "await", id, "--through-execution-deadline")
+				if code != output.ExitCodeFor(output.CodeCapabilityUnavailable) || !strings.Contains(out, "execution_deadline_unavailable") {
+					t.Fatal(out)
+				}
+				return
+			}
+			if !strings.Contains(out, `"deadline_at":`) {
+				t.Fatal(out)
+			}
 			if recorded == nil || tc.reported && !recorded.Equal(deadline) ||
 				!tc.reported && (recorded.Before(start.Add(time.Minute)) || recorded.After(time.Now().Add(time.Minute))) {
 				t.Fatalf("unexpected deadline %v", recorded)

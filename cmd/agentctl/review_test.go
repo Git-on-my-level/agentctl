@@ -265,24 +265,59 @@ func TestOpenCodeReviewContinuation(t *testing.T) {
 	}
 }
 
-func TestOpenCodeReviewUnknownAfterContinuation(t *testing.T) {
-	for _, turns := range []string{"ru", "eu", "reu"} {
-		t.Run(turns, func(t *testing.T) {
-			f := automaticOpenCodeFixture(t, turns)
-			f.selectRequest(t, `{"model":"provider/test-model"}`)
-			path := filepath.Join(f.root, "cursor-agent")
-			script := string(mustRead(t, path))
-			script = strings.Replace(script, `case "$step" in`, `if [ "$step" -gt `+strconv.Itoa(len(turns))+` ]; then
+func reviewAfterContinuationFixture(t *testing.T, turns, action string) delegateFixture {
+	t.Helper()
+	f := automaticOpenCodeFixture(t, turns)
+	f.selectRequest(t, `{"model":"provider/test-model"}`)
+	path := filepath.Join(f.root, "cursor-agent")
+	script := string(mustRead(t, path))
+	script = strings.Replace(script, `case "$step" in`, `if [ "$step" -gt `+strconv.Itoa(len(turns))+` ]; then
  case " $* " in *" --session "*) exit 25;; esac
  [ "$instruction" = private-original-task ] || exit 27
  echo '{"type":"step_start","sessionID":"ses_fresh","part":{"type":"step-start"}}'
- exit 1
+ `+action+`
 fi
 case "$step" in`, 1)
 
-			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
-				t.Fatal(err)
-			}
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestOpenCodeReviewTimeoutAfterContinuation(t *testing.T) {
+	f := reviewAfterContinuationFixture(t, "reu", "exec sleep 30")
+	code, out := invokeAutomaticOpenCode(context.Background(), f, func(int, int64) time.Duration { return 0 },
+		"--label", "review", "--wait", "--timeout", "2s")
+	problem := decodeDelegateDiagnostic(t, out)
+	chain := openCodeChain(t, out)
+	if code != output.ExitCodeFor(output.CodeTimeout) || problem.Code != output.CodeTimeout ||
+		len(chain) != 4 || problem.Details["execution_id"] != chain[0].String() || f.launches(t) != len(chain) {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	j, err := store.Open(f.journal, store.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	for i, id := range chain {
+		row, err := j.GetExecution(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 && row.RetryOf != nil || i > 0 && (row.RetryOf == nil || *row.RetryOf != chain[i-1]) {
+			t.Fatalf("wrong recovery chain %v", chain)
+		}
+		if i == len(chain)-1 && row.State != model.StateCancelled {
+			t.Fatalf("retry state %s", row.State)
+		}
+	}
+}
+
+func TestOpenCodeReviewUnknownAfterContinuation(t *testing.T) {
+	for _, turns := range []string{"ru", "eu", "reu"} {
+		t.Run(turns, func(t *testing.T) {
+			f := reviewAfterContinuationFixture(t, turns, "exit 1")
 			code, out := invokeAutomaticOpenCode(context.Background(), f, func(int, int64) time.Duration { return 0 }, "--label", "review", "--wait")
 			chain := openCodeChain(t, out)
 			if code == 0 || len(chain) != len(turns)+1 || f.launches(t) != len(chain) {

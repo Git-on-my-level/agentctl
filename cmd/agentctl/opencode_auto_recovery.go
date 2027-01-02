@@ -60,7 +60,7 @@ func (a *app) runNativeRecovering(ctx context.Context, renderer output.Renderer,
 			original = &reviewInput{prompt: opts.preparedPrompt, requestSHA256: source.Delegation.RequestSHA256}
 		}
 		if recoveryProblem := a.runOpenCodeRecovery(ctx, c, source, original); recoveryProblem != nil {
-			return recoveryProblem.WithDetail("execution_id", source.ID.String())
+			return recoveryProblem
 		}
 		if problem == nil && ctx.Err() != nil {
 			return interruptedRunError(ctx.Err(), source)
@@ -251,41 +251,52 @@ func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Ex
 		return nil
 	}
 	if schedule.Kind == model.OpenCodeReview {
-		if original != nil && original.prompt != nil && a.claimOpenCodeRecovery(ctx, c, source.ID) {
-			launched := false
-			problem := a.retryReview(ctx, c, source, original, &launched)
-			if problem != nil && !launched {
-				diagnostic = openCodeRecoveryLaunchDiagnostic(problem)
-			} else if problem != nil && problem.Code == output.CodeTimeout {
-				if retryID, ok := problem.Details["execution_id"].(string); ok {
-					problem.WithDetail("recovery_chain", []string{source.ID.String(), retryID})
-				}
-				return problem
-			}
+		if original == nil || original.prompt == nil {
+			return nil
 		}
+	} else if !a.openCodeRecoveryEnabled(c, schedule.Kind) {
 		return nil
 	}
-	if !a.openCodeRecoveryEnabled(c, schedule.Kind) || !a.claimOpenCodeRecovery(ctx, c, source.ID) {
+	if !a.claimOpenCodeRecovery(ctx, c, source.ID) {
 		return nil
 	}
-	key := "agentctl-final-answer/" + source.ID.String()
-	instruction := openCodeFinalAnswerInstruction
-	if schedule.Kind == model.OpenCodeRateLimit {
-		key = fmt.Sprintf("agentctl-rate-limit/%s/%d", source.ID, schedule.Attempt)
-		instruction = openCodeRateLimitInstruction
-	}
-	bytes := []byte(instruction)
-	prompt := &promptPayload{Bytes: bytes, Digest: sha256Digest(bytes), Source: "opencode_recovery"}
 	launched := false
-	opts := delegateOptions{authority: "native", continuationMode: "native", automaticRecovery: true,
-		originalReview: original, recoveryLaunched: &launched}
-	// A preflight refusal leaves the persisted physical failure as the result.
-	// Once admitted, even a failed or cancelled successor is the next outcome.
-	problem := a.continuePrepared(ctx, output.Renderer{Mode: output.JSON, Writer: io.Discard}, c, source.ID, key, opts, prompt, nil)
-	if problem != nil && !launched {
-		diagnostic = openCodeRecoveryLaunchDiagnostic(problem)
+	var problem *output.Error
+	if schedule.Kind == model.OpenCodeReview {
+		problem = a.retryReview(ctx, c, source, original, &launched)
+	} else {
+		key := "agentctl-final-answer/" + source.ID.String()
+		instruction := openCodeFinalAnswerInstruction
+		if schedule.Kind == model.OpenCodeRateLimit {
+			key = fmt.Sprintf("agentctl-rate-limit/%s/%d", source.ID, schedule.Attempt)
+			instruction = openCodeRateLimitInstruction
+		}
+		bytes := []byte(instruction)
+		prompt := &promptPayload{Bytes: bytes, Digest: sha256Digest(bytes), Source: "opencode_recovery"}
+		opts := delegateOptions{authority: "native", continuationMode: "native", automaticRecovery: true,
+			originalReview: original, recoveryLaunched: &launched}
+		problem = a.continuePrepared(ctx, output.Renderer{Mode: output.JSON, Writer: io.Discard}, c, source.ID, key, opts, prompt, nil)
 	}
-	return nil
+	if problem == nil {
+		return nil
+	}
+	if !launched {
+		diagnostic = openCodeRecoveryLaunchDiagnostic(problem)
+		return nil
+	}
+	if problem.Code != output.CodeTimeout {
+		return nil
+	}
+	// Each automatic edge prepends its source to the timed-out successor's
+	// lineage. The outermost source is the caller's logical execution.
+	chain, _ := problem.Details["recovery_chain"].([]ids.ExecutionID)
+	if len(chain) == 0 {
+		if id, ok := problem.Details["execution_id"].(string); ok {
+			chain = []ids.ExecutionID{ids.ExecutionID(id)}
+		}
+	}
+	return problem.WithDetail("execution_id", source.ID.String()).
+		WithDetail("recovery_chain", append([]ids.ExecutionID{source.ID}, chain...))
 }
 
 func openCodeRecoveryLaunchDiagnostic(problem *output.Error) string {
