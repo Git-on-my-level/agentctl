@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Git-on-my-level/agentctl/internal/redact"
 )
 
 // Version 1 hashed the entire live file. Version 2 hashes canonical config
@@ -968,7 +970,7 @@ func redactSourceGitArgs(args []string) []string {
 }
 
 func redactSourceGitText(value string) string {
-	fields := strings.Fields(value)
+	fields := strings.Fields(redact.Text(value))
 	for i, field := range fields {
 		if strings.Contains(field, "://") || scpRemotePattern.MatchString(field) {
 			fields[i] = "<redacted-remote>"

@@ -63,3 +63,19 @@ func TestFailedTurnIsNeverSuccess(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamedResultUntilExit(t *testing.T) {
+	for _, parser := range []outputParser{cursorParser{}, claudeParser{}, ompParser{}, hermesParser{}, zcodeParser{}} {
+		t.Run(parser.Name(), func(t *testing.T) {
+			p := &processRecord{parser: parser, done: make(chan struct{}), result: &Result{State: StateCompleted, Success: true, Content: "answer"}}
+			a := &NativeAdapter{}
+			if p.resultReadyLocked() || a.currentResult(p) != nil {
+				t.Error("published before exit")
+			}
+			p.finish(nil)
+			if got := a.currentResult(p); got == nil || !got.Success || got.Content != "answer" {
+				t.Fatalf("after exit: %+v", got)
+			}
+		})
+	}
+}

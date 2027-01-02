@@ -120,7 +120,7 @@
         "adapter": {"type": "string"},
         "state": {"type": "string"},
         "liveness": {"type": "string"},
-        "reason": {"enum": ["owner_lost", "admission_owner_lease_expired"]},
+        "reason": {"enum": ["owner_lost", "admission_owner_lease_expired", "launch_never_recorded"]},
         "observation_age_seconds": {"type": "number", "minimum": 0},
         "evidence": {"type": "object"}
       },
@@ -167,7 +167,7 @@
     "queue_expiry_evidence": {
       "type": "object",
       "additionalProperties": false,
-      "description": "An expired admission observation without a recorded owner. The evidence carries no PID.",
+      "description": "An expired admission or startup observation without a recorded owner. The evidence carries no PID.",
       "required": ["proof", "process_present"],
       "properties": {
         "proof": {"const": "heartbeat_absent"},

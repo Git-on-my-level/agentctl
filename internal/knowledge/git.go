@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/Git-on-my-level/agentctl/internal/redact"
 )
 
 // GitRunner is intentionally argv-based. Implementations must not invoke a
@@ -55,7 +57,7 @@ func redactGitArgs(args []string) []string {
 }
 
 func redactGitText(text string) string {
-	parts := strings.Fields(text)
+	parts := strings.Fields(redact.Text(text))
 	for i, part := range parts {
 		parts[i] = redactGitToken(part)
 	}
@@ -72,7 +74,7 @@ func redactGitToken(token string) string {
 			return token[:idx] + "<redacted>"
 		}
 	}
-	return token
+	return redact.Text(token)
 }
 
 // SyncSource performs the only operation in this package which changes a
