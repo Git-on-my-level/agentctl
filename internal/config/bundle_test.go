@@ -439,3 +439,21 @@ func TestSourceEnrichmentPreservesAdmission(t *testing.T) {
 		t.Fatal("source init should allow a matching or newly added policy")
 	}
 }
+
+func TestBundleDirectoryPolicy(t *testing.T) {
+	root := testutil.TempDir(t)
+	dir := filepath.Join(root, "real")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bundle.json"), []byte(validBundle), 0644); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadBundle(filepath.Join(alias, "bundle.json")); !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("directory alias: %v", err)
+	}
+}

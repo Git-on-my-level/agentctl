@@ -542,3 +542,9 @@ func TestSecureWriteFileAtomicModeAndSymlinkRejection(t *testing.T) {
 		t.Fatal("secureWriteFile overwrote symlink")
 	}
 }
+
+func TestGitDiagnosticFormatting(t *testing.T) {
+	if got := redactGitText("fatal: ghp_" + "fixture-value"); got != "fatal: [redacted]" {
+		t.Error("unexpected diagnostic")
+	}
+}
