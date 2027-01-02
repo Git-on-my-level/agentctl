@@ -979,7 +979,7 @@ func (p *processRecord) finish(err error) {
 				p.result.Error = firstNonEmpty(p.stderrDiagnostic.Message(), p.result.Error, "native agent exited unsuccessfully")
 			}
 		}
-	} else if p.result != nil && p.result.Success && !p.cancelled && *p.exitCode != 0 {
+	} else if p.result != nil && p.result.Success && (p.cancelled || *p.exitCode != 0) {
 		// Codex exits nonzero when a turn that reported completion also hit a
 		// fatal error. No harness's success frame outranks its own exit code.
 		p.result.ExitCode = p.exitCode
@@ -990,7 +990,12 @@ func (p *processRecord) finish(err error) {
 		p.result.ContentType = ""
 		p.result.ContentTruncated = false
 		delete(p.result.Data, "result_content_source")
-		p.result.Error = firstNonEmpty(p.lastError, p.stderrDiagnostic.Message(), "native agent exited unsuccessfully")
+		if p.cancelled {
+			p.result.State = StateCancelled
+			p.result.Error = "native process cancelled"
+		} else {
+			p.result.Error = firstNonEmpty(p.lastError, p.stderrDiagnostic.Message(), "native agent exited unsuccessfully")
+		}
 	}
 	if p.result == nil && p.sawDevinPrint && !p.cancelled && p.exitCode != nil && *p.exitCode == 0 {
 		if strings.TrimSpace(p.devinPrintAnswer) == "" {
@@ -2120,12 +2125,11 @@ func (a *NativeAdapter) recordFor(ref SourceRef) *processRecord {
 	return nil
 }
 
-// A streamed Grok answer is provisional until finish reconciles the exit
+// A streamed answer is provisional until finish reconciles the exit
 // status and cancellation under the same lock. Keep the session observable
 // while the child is still running, without publishing a stale success.
 func (p *processRecord) resultReadyLocked() bool {
-	_, grok := p.parser.(grokParser)
-	return p.result != nil && (!grok || !p.result.Success || p.exitCode != nil)
+	return p.result != nil && (p.terminal || !p.result.Success || p.exitCode != nil)
 }
 
 func (a *NativeAdapter) session(record *processRecord) Session {

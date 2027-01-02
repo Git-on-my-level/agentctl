@@ -2533,6 +2533,18 @@ func runnerLeaseLiveness(state model.State) model.Liveness {
 	}
 }
 func (a *app) finalizeResult(ctx context.Context, c common, journal *store.Journal, execution model.Execution, result adapter.Result, now time.Time, noStoreResult bool) (model.Execution, error) {
+	switch execution.Adapter {
+	case "cursor", "claude-code", "omp":
+		// A usable assistant fallback is already in Content at this boundary.
+		if result.Success && result.State == adapter.StateCompleted && strings.TrimSpace(result.Content) == "" {
+			result.Success, result.State = false, adapter.StateFailed
+			result.Error = "native agent returned no answer"
+			if result.Data == nil {
+				result.Data = map[string]any{}
+			}
+			result.Data["diagnostic_code"] = "empty_terminal_result"
+		}
+	}
 	if !execution.State.Terminal() && execution.State != toModelState(result.State) {
 		execution.RecordProgress(now)
 	}

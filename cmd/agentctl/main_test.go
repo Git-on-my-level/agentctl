@@ -2733,3 +2733,81 @@ func TestHelpRequestAndSelectorMapToDelegate(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeAnswerOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name, harness, frame string
+		deadline             bool
+	}{
+		{"claude-empty", "claude-code", `{"type":"result","subtype":"success","is_error":false}`, false},
+		{"cursor-empty", "cursor", `{"type":"result","subtype":"success","result":" "}`, false},
+		{"omp-empty", "omp", `{"type":"agent_end","messages":[]}`, false},
+		{"cursor-deadline", "cursor", `{"type":"result","subtype":"success","result":"provisional"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := testutil.TempDir(t)
+			path := filepath.Join(root, "state", "journal.db")
+			script := filepath.Join(root, "fixture")
+			body := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.0.0; exit; fi\necho '" + tc.frame + "'\n"
+			if tc.deadline {
+				body += "exec sleep 10\n"
+			}
+			if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+				t.Fatal(err)
+			}
+			id, err := ids.New(ids.TypeExecution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			eid, err := ids.ParseExecutionID(id.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out, stderr bytes.Buffer
+			app := testApp(&out, &stderr)
+			args := []string{"--journal", path, "run", "--execution-id", id.String(), "--adapter", tc.harness, "--timeout", "1s", "--", script}
+			if tc.harness == "omp" {
+				args = append(args, "-p", "--mode", "json", "probe")
+			} else {
+				args = append(args, "--output-format", "stream-json")
+			}
+			ctx := context.Background()
+			code := app.run(ctx, args)
+			if tc.deadline && code != output.ExitCodeFor(output.CodeTimeout) {
+				t.Errorf("deadline exit=%d, want timeout", code)
+			}
+			j, err := store.Open(path, store.Options{ReadOnly: true})
+			if err != nil {
+				t.Fatalf("%v: %s %s", err, out.String(), stderr.String())
+			}
+			outcome, err := j.GetOutcome(ctx, eid)
+			events, eventsErr := j.ListEvents(ctx, eid, contracts.EventQuery{})
+			j.Close()
+			if err != nil || eventsErr != nil {
+				t.Fatalf("%v %v %s", err, eventsErr, out.String())
+			}
+			if tc.deadline {
+				if outcome.State != model.StateCancelled || outcome.Content != nil {
+					t.Errorf("deadline outcome=%+v", outcome)
+				}
+				return
+			}
+			if outcome.State != model.StateFailed || outcome.Failure == nil || outcome.Content != nil {
+				t.Errorf("empty outcome=%+v", outcome)
+			}
+			found := false
+			for _, ev := range events {
+				if ev.Kind == model.EventTerminal && ev.Payload["diagnostic_code"] == "empty_terminal_result" {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("missing terminal diagnostic")
+			}
+			out.Reset()
+			if exit := app.run(ctx, []string{"--journal", path, "await", eid.String()}); exit != output.ExitCodeFor(output.CodeExecutionFailed) {
+				t.Errorf("await exit=%d", exit)
+			}
+		})
+	}
+}

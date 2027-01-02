@@ -314,7 +314,7 @@ func TestDelegateWaitRequiresSuccessfulNonemptyAnswer(t *testing.T) {
 		want       int
 	}{
 		{"failed", `printf '%s\n' '{"type":"result","subtype":"error","is_error":true,"result":"failed"}'; exit 1`, output.ExitCodeFor(output.CodeExecutionFailed)},
-		{"empty", `printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":""}'`, output.ExitCodeFor(output.CodeNotFound)},
+		{"empty", `printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":""}'`, output.ExitCodeFor(output.CodeExecutionFailed)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDelegateFixture(t, tc.body)
