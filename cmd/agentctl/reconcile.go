@@ -35,6 +35,7 @@ const (
 )
 
 type reconcileOptions struct {
+	journalPath                                 string
 	plan, apply, includeFailures, includeLegacy bool
 	planDigest                                  string
 	staleAfter, collectOlder, legacyStaleAfter  time.Duration
@@ -180,6 +181,7 @@ func (a *app) reconcile(ctx context.Context, renderer output.Renderer, c common,
 		return mapStoreError("list execution acknowledgements", err)
 	}
 	now := a.now().UTC()
+	opts.journalPath = journal.Path()
 	report := classifyReconcile(executions, acks, host, now, opts, a.proveProcess)
 	report.PlanDigest = reconcilePlanDigest(report, opts)
 	if opts.apply {
@@ -371,6 +373,14 @@ func classifyReconcile(executions []model.Execution, acks store.AcknowledgementI
 			})
 			continue
 		}
+		if unfinishedStart(execution) {
+			if reason, proof := lostStart(opts.journalPath, execution, now, prove); reason != "" {
+				report.Orphan.Executions = append(report.Orphan.Executions, reconcileOrphanItem{ID: execution.ID, Adapter: execution.Adapter, State: execution.State, Liveness: execution.Liveness, Reason: reason, Evidence: proof, ObservationAgeSeconds: age.Seconds()})
+			} else {
+				report.Unproven = append(report.Unproven, reconcileUnproven{ID: execution.ID, Reason: "ownership_unproven"})
+			}
+			continue
+		}
 		if identity, ok := recordedLaunch(execution); ok {
 			if age < opts.staleAfter {
 				report.Unchanged.Recent++
@@ -534,7 +544,14 @@ func (a *app) applyReconcile(ctx context.Context, journal *store.Journal, host i
 		if runnerLeaseActive(current, now) {
 			continue
 		}
-		if item.Reason == reconcileQueueLeaseExpired {
+		if unfinishedStart(current) {
+			reason, proof := lostStart(journal.Path(), current, now, a.proveProcess)
+			if reason == "" || reason != item.Reason {
+				continue
+			}
+			item.Evidence = proof
+			_, err = commitLostStart(ctx, journal, current, reason, proof, now)
+		} else if item.Reason == reconcileQueueLeaseExpired {
 			if !expiredUnownedProviderQueue(current, now) {
 				continue
 			}
@@ -686,7 +703,7 @@ func legacyStaleAfter(opts reconcileOptions) time.Duration {
 }
 
 func legacyEligible(execution model.Execution, host ids.HostID, now time.Time, opts reconcileOptions) bool {
-	if !opts.includeLegacy || execution.Launch != nil || execution.Authority != model.AuthorityNative || execution.State.Terminal() {
+	if unfinishedStart(execution) || !opts.includeLegacy || execution.Launch != nil || execution.Authority != model.AuthorityNative || execution.State.Terminal() {
 		return false
 	}
 	if execution.OriginHostID != host || !executionFilterMatches(execution, opts.adapter, opts.labels) || runnerLeaseActive(execution, now) {
