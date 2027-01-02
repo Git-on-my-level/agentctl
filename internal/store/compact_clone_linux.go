@@ -7,12 +7,12 @@ import (
 )
 
 func (unixCompactLocker) clone(src, dst string) error {
-	in, err := os.Open(src)
+	in, err := openNoFollow(src, os.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	out, err := openNoFollow(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
