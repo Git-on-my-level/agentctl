@@ -102,17 +102,23 @@ func (m *journalMaintenance) collectRemote(ctx context.Context, a *app, c common
 	if problem != nil {
 		return
 	}
-	rows, err := j.ListExecutions(ctx, true)
-	j.Close()
+	rows, err := j.ListExecutions(ctx, false)
 	if err != nil {
+		j.Close()
 		return
 	}
 	pending := rows[:0]
 	for _, e := range rows {
-		if e.RemoteForwarded() {
+		needed, err := j.RemoteCollectionPending(ctx, e)
+		if err != nil {
+			j.Close()
+			return
+		}
+		if needed {
 			pending = append(pending, e)
 		}
 	}
+	j.Close()
 	for range pending {
 		if ctx.Err() != nil {
 			return
@@ -124,7 +130,7 @@ func (m *journalMaintenance) collectRemote(ctx context.Context, a *app, c common
 		if problem == nil && receipt.State.Terminal() {
 			// A failed or cancelled remote execution may also have a stored
 			// outcome. Unavailable hosts remain pending for a later pass.
-			_, _ = a.observeRemoteTerminal(ctx, c, e, []string{"--timeout", "5s"})
+			_, _ = a.collectRemoteResult(ctx, c, e, receipt, nil, true)
 		}
 	}
 }

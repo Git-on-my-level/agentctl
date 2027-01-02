@@ -259,7 +259,8 @@ even after its execution deadline.
 its successor locally. Local continue also accepts --detach. Recent lists only
 local rows including remote forwarding rows. Inbox offers await for pending
 remote rows. Supervisor maintenance can collect remote outcomes over SSH
-without acknowledging locally. Reconcile skips remote rows.
+using status and result --no-acknowledge. Neither copy is acknowledged.
+Use manual await for older hosts. Reconcile skips remote rows.
 After an SSH drop, retry identical inputs with the same key. The remote consumer
 is idempotent; local replay checks the remote identity and returns reused=true.
 Exit 255 is retryable remote_failure; exit 127/command-not-found is

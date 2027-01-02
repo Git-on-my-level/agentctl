@@ -715,6 +715,7 @@ const (
 )
 
 type resultOptions struct {
+	noAcknowledge  bool
 	summary        bool
 	contentOnly    bool
 	requireContent bool
@@ -726,7 +727,7 @@ type resultOptions struct {
 	limit          int
 }
 
-const resultUsage = "usage: agentctl result <execution-id> [--content|--summary] [--allow-empty] [--require-result-source source] [--min-result-bytes n] | agentctl result --unreconciled [--label name ...] [--limit n] [--before execution-id] [--summary] [--allow-empty]"
+const resultUsage = "usage: agentctl result <execution-id> [--content|--summary] [--allow-empty] [--no-acknowledge] [--require-result-source source] [--min-result-bytes n] | agentctl result --unreconciled [--label name ...] [--limit n] [--before execution-id] [--summary] [--allow-empty]"
 
 func parseResult(args []string) (resultOptions, string, *output.Error) {
 	opts := resultOptions{requireContent: true, limit: defaultUnreconciledResultLimit}
@@ -742,6 +743,8 @@ func parseResult(args []string) (resultOptions, string, *output.Error) {
 			opts.requireContent = true
 		case "--allow-empty":
 			opts.requireContent = false
+		case "--no-acknowledge":
+			opts.noAcknowledge = true
 		case "--unreconciled":
 			opts.unreconciled = true
 		case "--before":
@@ -807,6 +810,9 @@ func parseResult(args []string) (resultOptions, string, *output.Error) {
 		return opts, "", output.NewError(output.CodeUsage, "--content and --summary are mutually exclusive", false)
 	}
 	if opts.unreconciled {
+		if opts.noAcknowledge {
+			return opts, "", output.NewError(output.CodeUsage, "--no-acknowledge requires a single execution", false)
+		}
 		// Batch collection is a set operation. A positional reference, raw
 		// content streaming, and single-result assertions all describe exactly
 		// one execution and would silently change meaning across a set.
@@ -870,13 +876,11 @@ func (a *app) result(ctx context.Context, renderer output.Renderer, c common, ar
 		if _, err := io.WriteString(a.stdout, outcome.Content.Text); err != nil {
 			return output.Wrap(output.CodeInternal, "write result content", false, err)
 		}
-		if problem := a.acknowledgeRecoveredExecution(ctx, c, execution, physical, store.AcknowledgementResult); problem != nil {
-			_, _ = fmt.Fprintln(a.stderr, "agentctl: result delivered but acknowledgement failed:", problem)
-		}
-		return nil
-	}
-	if problem := writeExecutionOutcome(renderer, execution, outcome); problem != nil {
+	} else if problem := writeExecutionOutcome(renderer, execution, outcome); problem != nil {
 		return problem
+	}
+	if opts.noAcknowledge {
+		return nil
 	}
 	if problem := a.acknowledgeRecoveredExecution(ctx, c, execution, physical, store.AcknowledgementResult); problem != nil {
 		_, _ = fmt.Fprintln(a.stderr, "agentctl: result delivered but acknowledgement failed:", problem)

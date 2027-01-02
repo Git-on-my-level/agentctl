@@ -55,6 +55,10 @@ printf '%s\n' "$@" >> ssh-argv
 while [ "$1" = -o ]; do shift 2; done
 if [ -f fail ]; then cat diagnostic >&2; cat fail-output; exit "$(cat fail)"; fi
 case "$3" in
+ *"'await'"*) touch source-ack ;;
+ *"'result'"*) case "$3" in *"'--no-acknowledge'"*) ;; *) touch source-ack ;; esac ;;
+esac
+case "$3" in
  umask*) TMPDIR="$PWD" /bin/sh -c "$3" ;;
  *"'--ssh-check-route'"*) cat >/dev/null; echo '{"ok":true,"schema_version":1,"result":{"route_checked":true}}' ;;
  *"'delegate'"*)
@@ -1726,6 +1730,12 @@ func TestMaintenanceCollectsRemoteOutcome(t *testing.T) {
 	if e.State != model.StateCompleted {
 		t.Fatalf("state=%s", e.State)
 	}
+	if _, err := os.Stat(filepath.Join(f.root, "source-ack")); !os.IsNotExist(err) {
+		t.Error("maintenance acknowledged the source result")
+	}
+	if code, out := f.command("", "result", id, "--no-acknowledge"); code != 0 || !strings.Contains(out, "remote verified answer") {
+		t.Fatalf("read without acknowledgement: %d %s", code, out)
+	}
 	j, err := store.Open(f.journal, store.Options{ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)
@@ -1736,5 +1746,76 @@ func TestMaintenanceCollectsRemoteOutcome(t *testing.T) {
 	}
 	if _, err := j.GetAcknowledgement(context.Background(), e.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("maintenance acknowledged result: %v", err)
+	}
+}
+
+func TestRemoteCollectionWriteFailure(t *testing.T) {
+	f := newRemoteFixture(t)
+	code, out := f.invoke("task")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	e := f.execution(t, remoteLocalID(t, out))
+	ctx := context.Background()
+	receipt, problem := remoteObservation(ctx, e, "status", nil)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	// A directory cannot be opened as the destination journal.
+	a := testApp(&bytes.Buffer{}, &bytes.Buffer{})
+	_, problem = a.collectRemoteResult(ctx, common{journalPath: f.root}, e, receipt, nil, true)
+	if problem == nil || !bytes.Contains(mustRead(t, filepath.Join(f.root, "ssh-argv")), []byte("'result'")) {
+		t.Fatalf("expected a write failure after result retrieval: %v", problem)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "source-ack")); !os.IsNotExist(err) {
+		t.Fatal("source result acknowledged on failed local write")
+	}
+}
+
+func TestMaintenanceTerminalAdmission(t *testing.T) {
+	f := newRemoteFixture(t)
+	path := filepath.Join(f.root, "receipt")
+	if err := os.WriteFile(path, bytes.Replace(mustRead(t, path), []byte(`"state":"running"`), []byte(`"state":"completed"`), 1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := f.invoke("already done")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	id := remoteLocalID(t, out)
+	if code, out := f.command("", "inbox"); code != 0 || !strings.Contains(out, "remote_collection_pending") || !strings.Contains(out, `"await"`) {
+		t.Errorf("missing collection action: %d %s", code, out)
+	}
+	a := testApp(&bytes.Buffer{}, &bytes.Buffer{})
+	m := journalMaintenance{}
+	c := common{configPath: f.config, journalPath: f.journal}
+	m.collectRemote(context.Background(), a, c, f.journal)
+	if code, out := f.command("", "inbox"); code != 0 || strings.Contains(out, "remote_collection_pending") {
+		t.Errorf("still pending: %d %s", code, out)
+	}
+	log := filepath.Join(f.root, "ssh-argv")
+	before := mustRead(t, log)
+	m.collectRemote(context.Background(), a, c, f.journal)
+	if !bytes.Equal(before, mustRead(t, log)) {
+		t.Error("collected row contacted the source again")
+	}
+	if code, out := f.command("", "result", id, "--content"); code != 0 || out != "remote verified answer\n" {
+		t.Fatalf("missing stored outcome: %d %s", code, out)
+	}
+}
+
+func TestRemoteChildRecheckCollection(t *testing.T) {
+	f := newRemoteFixture(t)
+	path := filepath.Join(f.root, "result")
+	if err := os.WriteFile(path, bytes.Replace(mustRead(t, path), []byte(`"outcome":{`), []byte(`"outcome":{"child_exit_recheck":true,`), 1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := f.invoke("task")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	id := remoteLocalID(t, out)
+	if code, out := f.command("", "await", id, "--content"); code != 0 || out != "remote verified answer\n" || !f.execution(t, id).ChildExitRecheck {
+		t.Fatalf("child marker not retained: %d %s", code, out)
 	}
 }

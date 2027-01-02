@@ -532,8 +532,10 @@ reference is `agentctl://<remote origin_host_id>/<remote execution_id>`.
 is frozen with the mutation binding. Recent lists local forwarding rows only,
 and never imports remote journal rows. Inbox offers `await` for pending forwarding rows. Reconcile skips them.
 Supervisor maintenance checks pending rows over SSH within a ten-second
-budget per pass. It saves verified terminal outcomes without acknowledging
-them locally. Unavailable hosts remain pending for a later pass.
+budget per pass, including terminal receipts without a local outcome. It uses
+`status` and `result --no-acknowledge` to save verified outcomes without
+acknowledging either copy. Unavailable hosts and older hosts without that
+flag stay pending for a later pass or manual `await`.
 
 `status <local-id>` contacts SSH read-only, reports current remote state under the
 local id, and never refreshes the local journal. `await <local-id>` forwards its

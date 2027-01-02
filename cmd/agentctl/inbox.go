@@ -171,7 +171,11 @@ func (a *app) inbox(ctx context.Context, renderer output.Renderer, c common, arg
 				}
 			}
 		}
-		item, actionable := projectInboxAt(execution, contacts[execution.ID], now, opts.staleAfter, acks, renderer.Mode)
+		pending, err := journal.RemoteCollectionPending(ctx, execution)
+		if err != nil {
+			return mapStoreError("check forwarded outcome", err)
+		}
+		item, actionable := projectInboxAt(execution, contacts[execution.ID], now, opts.staleAfter, acks, renderer.Mode, pending)
 		if !actionable {
 			continue
 		}
@@ -290,8 +294,8 @@ func inboxObservationAge(execution model.Execution, contact, now time.Time) time
 	return age
 }
 
-func projectInboxAt(execution model.Execution, contact, now time.Time, staleAfter time.Duration, acks store.AcknowledgementIndex, mode output.Mode) (inboxExecution, bool) {
-	if execution.RemoteForwarded() && !execution.State.Terminal() {
+func projectInboxAt(execution model.Execution, contact, now time.Time, staleAfter time.Duration, acks store.AcknowledgementIndex, mode output.Mode, remotePending bool) (inboxExecution, bool) {
+	if remotePending {
 		return inboxExecution{
 			ID: execution.ID, Labels: append([]string{}, execution.Labels...), Authority: execution.Authority, Adapter: execution.Adapter, Mode: execution.Mode,
 			State: execution.State, Liveness: execution.Liveness, WorkHealth: "active", ToolHealth: string(execution.Liveness),
