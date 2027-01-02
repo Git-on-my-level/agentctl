@@ -82,3 +82,75 @@ func TestOpenLockAcquiresDuringShortReleaseWindow(t *testing.T) {
 		t.Fatalf("missed release inside lock timeout: %v", err)
 	}
 }
+
+func TestJournalFilePolicy(t *testing.T) {
+	root := testutil.TempDir(t)
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "file")
+	if err := os.WriteFile(target, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(target, alias); err != nil {
+		t.Fatal(err)
+	}
+	opts := &bbolt.Options{ReadOnly: true, Timeout: time.Second}
+	configureOpenLock(opts)
+	if f, err := opts.OpenFile(alias, os.O_RDONLY, 0); err == nil {
+		f.Close()
+		t.Error("accepted file alias")
+	}
+	dir := filepath.Join(root, "dir")
+	if err := os.Symlink(root, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyOwnerDirectory(dir); !errors.Is(err, ErrPermission) {
+		t.Errorf("directory alias: %v", err)
+	}
+}
+
+func TestStateDirectoryPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mode    os.FileMode
+		allowed bool
+	}{
+		{"shared", 0777, false}, {"group", 0775, false}, {"private-home", 0775, true}, {"owner", 0700, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := testutil.TempDir(t)
+			if tc.name == "private-home" {
+				t.Setenv("HOME", root)
+				if err := os.Chmod(root, 0750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			parent := filepath.Join(root, ".local", "state")
+			if err := os.MkdirAll(parent, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(parent, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(parent, "app", "journal.db")
+			j, err := Open(path, Options{})
+			if j != nil {
+				j.Close()
+			}
+			if tc.allowed {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrPermission) {
+				t.Fatalf("expected permission refusal, got %v", err)
+			}
+			if _, err := os.Lstat(filepath.Dir(path)); !os.IsNotExist(err) {
+				t.Fatal("created directory")
+			}
+		})
+	}
+}

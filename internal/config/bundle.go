@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/Git-on-my-level/agentctl/internal/admission"
+	"golang.org/x/sys/unix"
 )
 
 // BundleSchemaVersion is versioned independently from the live config file.
@@ -88,11 +89,16 @@ func LoadBundle(path string) (Bundle, BundleProvenance, error) {
 	if err != nil {
 		return Bundle{}, BundleProvenance{}, err
 	}
-	info, err := os.Lstat(clean)
+	file, err := openBundle(clean)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return Bundle{}, BundleProvenance{}, ErrNotFound
 		}
+		return Bundle{}, BundleProvenance{}, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
 		return Bundle{}, BundleProvenance{}, fmt.Errorf("inspect config bundle: %w", err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
@@ -104,9 +110,12 @@ func LoadBundle(path string) (Bundle, BundleProvenance, error) {
 	if info.Size() > BundleMaxBytes {
 		return Bundle{}, BundleProvenance{}, fmt.Errorf("config bundle exceeds %d-byte limit", BundleMaxBytes)
 	}
-	data, err := os.ReadFile(clean)
+	data, err := io.ReadAll(io.LimitReader(file, BundleMaxBytes+1))
 	if err != nil {
 		return Bundle{}, BundleProvenance{}, fmt.Errorf("read config bundle: %w", err)
+	}
+	if int64(len(data)) > BundleMaxBytes {
+		return Bundle{}, BundleProvenance{}, fmt.Errorf("config bundle exceeds %d-byte limit", BundleMaxBytes)
 	}
 	bundle, err := decodeBundle(data)
 	if err != nil {
@@ -272,4 +281,35 @@ func cleanSourcePath(path string) (string, error) {
 		return "", fmt.Errorf("resolve config bundle path: %w", err)
 	}
 	return abs, nil
+}
+
+// Open the absolute path one component at a time. The descriptor supplying
+// the mode and size also supplies the bytes and the provenance digest.
+func openBundle(path string) (*os.File, error) {
+	const flags = unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	dir, err := unix.Open("/", flags|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = unix.Close(dir) }()
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	for _, name := range parts[:len(parts)-1] {
+		next, err := unix.Openat(dir, name, flags|unix.O_DIRECTORY, 0)
+		if err != nil {
+			if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+				return nil, ErrUnsafePath
+			}
+			return nil, err
+		}
+		_ = unix.Close(dir)
+		dir = next
+	}
+	fd, err := unix.Openat(dir, parts[len(parts)-1], flags|unix.O_NONBLOCK, 0)
+	if errors.Is(err, unix.ELOOP) {
+		return nil, ErrUnmanaged
+	}
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
 }
