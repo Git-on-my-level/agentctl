@@ -330,7 +330,7 @@ func (j *Journal) CreateExecution(ctx context.Context, execution model.Execution
 		if tx.Bucket(bExecutions).Get(key) != nil {
 			return fmt.Errorf("%w: execution ID exists", ErrConflict)
 		}
-		encoded, err := encodeExecution(execution)
+		encoded, err := encodeExecution(tx, execution)
 		if err != nil {
 			return err
 		}
@@ -461,7 +461,7 @@ func (j *Journal) UpdateExecution(ctx context.Context, next model.Execution, exp
 		if err := putChildExitRecheck(tx, next); err != nil {
 			return err
 		}
-		encoded, err := encodeExecution(next)
+		encoded, err := encodeExecution(tx, next)
 		if err != nil {
 			return err
 		}
@@ -733,7 +733,7 @@ func (j *Journal) CommitObservedEvent(ctx context.Context, next model.Execution,
 		if err := putChildExitRecheck(tx, next); err != nil {
 			return err
 		}
-		encoded, err := encodeExecution(next)
+		encoded, err := encodeExecution(tx, next)
 		if err != nil {
 			return err
 		}
@@ -823,7 +823,7 @@ func (j *Journal) CommitTerminalOutcome(ctx context.Context, next model.Executio
 		if err := putChildExitRecheck(tx, next); err != nil {
 			return err
 		}
-		encodedExecution, err := encodeExecution(next)
+		encodedExecution, err := encodeExecution(tx, next)
 		if err != nil {
 			return err
 		}
@@ -1015,6 +1015,7 @@ type dedupeRecord struct {
 	ProjectionDigest string `json:"projection_digest"`
 }
 type mutationRecord struct {
+	ReviewRecovery          *model.OpenCodeRecovery     `json:"review_recovery,omitempty"`
 	AutomaticContinuationOf *ids.ExecutionID            `json:"auto_continuation_of,omitempty"`
 	Attribution             *launchAttribution          `json:"launch_attribution,omitempty"`
 	Caller                  *model.ExecutionCaller      `json:"caller,omitempty"`

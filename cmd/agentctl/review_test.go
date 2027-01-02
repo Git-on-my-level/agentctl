@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"go.etcd.io/bbolt"
+
 	"github.com/Git-on-my-level/agentctl/internal/adapter"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/output"
@@ -205,9 +207,37 @@ exit 1
 				var stdout, stderr bytes.Buffer
 				app := testApp(&stdout, &stderr)
 				j.Close()
+				// Simulate a same-epoch writer that round-trips only the
+				// execution fields it knows when updating the original turn.
+				db, err := bbolt.Open(f.journal, 0600, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = db.Update(func(tx *bbolt.Tx) error {
+					bucket := tx.Bucket([]byte("executions"))
+					key := []byte(chain[0].String())
+					var legacy model.Execution
+					if err := json.Unmarshal(bucket.Get(key), &legacy); err != nil {
+						return err
+					}
+					legacy.Revision++
+					raw, err := json.Marshal(legacy)
+					if err != nil {
+						return err
+					}
+					return bucket.Put(key, raw)
+				})
+				db.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
 				code := app.run(context.Background(), []string{"--config", f.config, "--journal", f.journal, "status", chain[0].String()})
 				if code != 0 || !strings.Contains(stdout.String(), `"review_log"`) || !strings.Contains(stdout.String(), `"state":"completed"`) {
 					t.Fatal("status omitted review diagnostics")
+				}
+				code, out := f.invoke("fixture-prompt", append(args, "--wait", "--content")...)
+				if code != 0 || strings.TrimSpace(out) != "answer" {
+					t.Fatalf("logical result after legacy rewrite: %d %s", code, out)
 				}
 			}
 			if tc.success && total != 15 {

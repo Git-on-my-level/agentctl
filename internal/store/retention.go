@@ -253,10 +253,14 @@ func (snapshot *cleanupSnapshot) selectCleanup(before, now time.Time, options Cl
 		if err := snapshot.ctx.Err(); err != nil {
 			return err
 		}
-		var value model.Execution
-		if err := json.Unmarshal(raw, &value); err != nil {
+		var row executionRow
+		if err := json.Unmarshal(raw, &row); err != nil {
 			return corrupt(err)
 		}
+		if err := hydrateReviewRecovery(snapshot.Bucket(bIdempotency).Get([]byte(reviewRecoveryScope+"\x00"+row.ID.String())), &row); err != nil {
+			return corrupt(err)
+		}
+		value := row.Execution
 		binding := snapshot.Bucket(bIdempotency).Get([]byte(attributionBindingScope + "\x00" + value.ID.String()))
 		if err := hydrateAttributionRecord(binding, &value); err != nil {
 			return corrupt(err)

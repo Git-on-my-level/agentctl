@@ -670,6 +670,7 @@ func (a *app) observeRemoteTerminal(ctx context.Context, c common, execution mod
 
 // Allow the remote timeout receipt to arrive before cancelling a stalled SSH.
 const remoteAwaitReportGrace = time.Second
+const remoteReplayCollectionTimeout = 10 * time.Second
 
 // waitRemoteTerminal bounds every SSH step in collection for all wait commands.
 func (a *app) waitRemoteTerminal(ctx context.Context, c common, execution model.Execution, flags []string, deadline time.Time) (model.Execution, *output.Error) {

@@ -32,11 +32,8 @@ func decodeExecution(tx *bbolt.Tx, raw []byte, execution *model.Execution) error
 	if err := json.Unmarshal(raw, &row); err != nil {
 		return err
 	}
-	if row.ReviewRecovery != nil {
-		if row.OpenCodeRecovery != nil || row.ReviewRecovery.Kind != model.OpenCodeReview {
-			return fmt.Errorf("%w: invalid review recovery schedule", ErrCorrupt)
-		}
-		row.OpenCodeRecovery = row.ReviewRecovery
+	if err := hydrateReviewRecovery(tx.Bucket(bIdempotency).Get([]byte(reviewRecoveryScope+"\x00"+row.ID.String())), &row); err != nil {
+		return err
 	}
 	*execution = row.Execution
 	if err := hydrateChildExitRecheck(tx.Bucket(bIdempotency).Get([]byte(childExitRecheckScope+"\x00"+execution.ID.String())), execution); err != nil {

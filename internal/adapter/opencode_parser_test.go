@@ -738,6 +738,32 @@ func TestOpenCodeReviewLogErrorClearedByProgress(t *testing.T) {
 	}
 }
 
+func TestOpenCodeReviewLogSeverity(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second, class string
+	}{
+		{"reset", "ERROR service=provider error=ECONNRESET", "", ""},
+		{"fatal", "ERROR service=provider error=connection refused", "FATAL service=provider error=authentication failed", "authentication_required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := &processRecord{
+				parser: opencodeJSONParser{}, done: make(chan struct{}), ref: SourceRef{Adapter: "opencode"},
+				launch: LaunchRequest{ReviewEvent: func(string, string) {}, ReviewExit: func(ReviewDiagnostics) {}},
+			}
+			record.ingest([]byte(tc.first), true)
+			if tc.second != "" {
+				record.ingest([]byte(tc.second), true)
+				record.ingest([]byte("ERROR service=provider error=ECONNRESET"), true)
+			}
+			record.ingest([]byte(`{"type":"step_start","sessionID":"ses_fixture","part":{"type":"step-start"}}`), false)
+			record.finish(errors.New("exit status 1"))
+			if got := record.result.Review.StderrClass; got != tc.class {
+				t.Fatalf("stderr class = %q, want %q", got, tc.class)
+			}
+		})
+	}
+}
+
 func TestOpenCodeReviewTerminalErrorSurvivesBufferedProgress(t *testing.T) {
 	for _, tc := range []struct {
 		log, class  string

@@ -109,6 +109,23 @@ func TestReviewRecoveryLegacyJournalReader(t *testing.T) {
 			t.Fatalf("review schedule did not round-trip: %v", err)
 		}
 	}
+	cutoff := now.Add(time.Hour)
+	opts := CleanupOptions{IncludeUnreconciled: true}
+	plan, err := journal.PlanCleanup(ctx, cutoff, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.ApplyCleanup(ctx, cutoff, plan.PlanDigest, opts); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.db.View(func(tx *bbolt.Tx) error {
+		if tx.Bucket(bIdempotency).Get([]byte(reviewRecoveryScope+"\x00"+row.ID.String())) != nil {
+			t.Fatal("review recovery record retained after cleanup")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestExecutionCRUDIdempotencyAndCAS(t *testing.T) {

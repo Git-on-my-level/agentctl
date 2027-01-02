@@ -97,6 +97,7 @@ type processRecord struct {
 	reviewTimeoutHint      bool
 	reviewDebugBytes       int
 	reviewLogError         *diagnostic.Stderr
+	reviewLogFatal         bool
 	reviewLogTransient     bool
 	mu                     sync.Mutex
 	cmd                    *exec.Cmd
@@ -229,11 +230,15 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 			p.reviewDebugBytes += len(line)
 			if level[1] == "ERROR" || level[1] == "FATAL" {
 				prefix := OpenCodeDiagnosticPrefix(message)
-				if d := diagnostic.FromStderrLine([]byte(prefix), "opencode"); d.Code != "unclassified" && (p.reviewLogError == nil || p.reviewLogTransient) {
+				fatal := level[1] == "FATAL"
+				if d := diagnostic.FromStderrLine([]byte(prefix), "opencode"); d.Code != "unclassified" && (p.reviewLogError == nil || p.reviewLogTransient || fatal && !p.reviewLogFatal) {
 					p.reviewLogError = d
+					p.reviewLogFatal = fatal
 					// A provider may recover from a reset. A fatal log or a
 					// persistent cause like permission denial survives progress.
-					p.reviewLogTransient = level[1] == "ERROR" && d.Code == "network" && strings.Contains(strings.ToLower(prefix), "connection reset")
+					lowerPrefix := strings.ToLower(prefix)
+					p.reviewLogTransient = !fatal && d.Code == "network" &&
+						(strings.Contains(lowerPrefix, "connection reset") || strings.Contains(lowerPrefix, "econnreset"))
 				}
 			}
 			p.mu.Unlock()

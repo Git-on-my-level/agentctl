@@ -18,13 +18,59 @@ type executionRow struct {
 	ReviewRecovery *model.OpenCodeRecovery `json:"review_recovery,omitempty"`
 }
 
-func encodeExecution(execution model.Execution) ([]byte, error) {
+const reviewRecoveryScope = "execution:review-recovery"
+const reviewRecoveryDigest = "review-recovery:v1"
+
+// Keep the schedule alongside the execution in the retention graph. Older
+// writers can replace the execution projection without touching this record.
+func encodeExecution(tx *bbolt.Tx, execution model.Execution) ([]byte, error) {
 	row := executionRow{Execution: execution}
+	id := execution.ID.String()
+	key := []byte(reviewRecoveryScope + "\x00" + id)
+	records := tx.Bucket(bIdempotency)
 	if r := execution.OpenCodeRecovery; r != nil && r.Kind == model.OpenCodeReview {
 		row.ReviewRecovery = r
 		row.OpenCodeRecovery = nil
+		record := mutationRecord{Scope: reviewRecoveryScope, Key: id, InputDigest: reviewRecoveryDigest,
+			ObjectType: "execution", ObjectID: id, ReviewRecovery: r}
+		raw, err := json.Marshal(record)
+		if err != nil {
+			return nil, err
+		}
+		if err := records.Put(key, raw); err != nil {
+			return nil, err
+		}
+	} else if records.Get(key) != nil {
+		if err := records.Delete(key); err != nil {
+			return nil, err
+		}
 	}
 	return json.Marshal(row)
+}
+
+func hydrateReviewRecovery(raw []byte, row *executionRow) error {
+	if raw != nil {
+		var record mutationRecord
+		if err := json.Unmarshal(raw, &record); err != nil {
+			return err
+		}
+		id := row.ID.String()
+		if record.Scope != reviewRecoveryScope || record.Key != id || record.ObjectID != id ||
+			record.ObjectType != "execution" || record.InputDigest != reviewRecoveryDigest || record.ReviewRecovery == nil {
+			return fmt.Errorf("%w: invalid review recovery binding", ErrCorrupt)
+		}
+		if row.ReviewRecovery != nil && *row.ReviewRecovery != *record.ReviewRecovery {
+			return fmt.Errorf("%w: conflicting review recovery schedules", ErrCorrupt)
+		}
+		row.ReviewRecovery = record.ReviewRecovery
+	}
+	if row.ReviewRecovery != nil {
+		if row.OpenCodeRecovery != nil || row.ReviewRecovery.Kind != model.OpenCodeReview {
+			return fmt.Errorf("%w: invalid review recovery schedule", ErrCorrupt)
+		}
+		row.OpenCodeRecovery = row.ReviewRecovery
+	}
+	return nil
 }
 
 // Admission and the back-pointer commit together. An owner lost after this
@@ -48,7 +94,7 @@ func (j *Journal) linkOpenCodeRecovery(tx *bbolt.Tx, successor model.Execution, 
 	source.SupersededBy = &successor.ID
 	source.Revision++
 	source.UpdatedAt = now
-	encoded, err := encodeExecution(source)
+	encoded, err := encodeExecution(tx, source)
 	if err != nil {
 		return err
 	}

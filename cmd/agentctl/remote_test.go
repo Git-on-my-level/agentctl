@@ -847,6 +847,40 @@ func TestRemoteRequestStagingCommands(t *testing.T) {
 	}
 }
 
+func TestRemoteReviewReplayCollectsAfterDeadline(t *testing.T) {
+	f := newRemoteFixture(t)
+	f.selectRequest(t, `{"harness":"opencode","model":"provider/test-model","host":"remote"}`)
+	deadline := time.Now().Add(-time.Minute)
+	receipt := map[string]any{
+		"id": remoteTestID, "origin_host_id": remoteTestHost, "state": "running", "deadline_at": deadline,
+		"resolved":   model.DelegationTarget{Harness: "opencode", Model: "provider/test-model", Authority: model.AuthorityNative},
+		"provenance": map[string]any{"configuration_sha256": "sha256:" + strings.Repeat("b", 64)},
+	}
+	f.writeJSON(t, "receipt", receipt)
+	code, out := f.invoke("task", "--label", "review")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	id := remoteLocalID(t, out)
+	if f.execution(t, id).State.Terminal() {
+		t.Fatal("detached review already collected")
+	}
+	receipt["state"] = "completed"
+	f.writeJSON(t, "receipt", receipt)
+	f.writeOutcomeFor(t, model.StateCompleted, "opencode")
+	code, out = f.invoke("task", "--label", "review", "--wait", "--content")
+	if code != 0 || out != "remote verified answer\n" {
+		t.Fatalf("replay: %d %s", code, out)
+	}
+	row := f.execution(t, id)
+	if row.State != model.StateCompleted || row.DeadlineAt == nil || !row.DeadlineAt.Equal(deadline) {
+		t.Fatalf("unexpected collected state %s or deadline %v", row.State, row.DeadlineAt)
+	}
+	if !strings.Contains(string(mustRead(t, filepath.Join(f.root, "ssh-argv"))), "'await' '"+remoteTestID+"' '--output' 'json' '--explain' '--timeout'") {
+		t.Fatal("expected a bounded remote await")
+	}
+}
+
 func TestRemoteWaitReplayAfterDeadlineUsesCollectedOutcome(t *testing.T) {
 	for _, command := range []string{"delegate", "continue"} {
 		t.Run(command, func(t *testing.T) {

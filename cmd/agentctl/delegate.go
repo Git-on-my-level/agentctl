@@ -1222,6 +1222,12 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 		} else if execution.DeadlineAt != nil && !execution.State.Terminal() {
 			// Match the local wait path's cancellation and terminal-journaling window.
 			deadline = execution.DeadlineAt.Add(10 * time.Second)
+			// A detached run may have finished while its local projection was
+			// idle. Bound the evidence fetch independently of the native run.
+			if reused && a.now().After(deadline.Add(remoteAwaitReportGrace)) {
+				deadline = a.now().Add(remoteReplayCollectionTimeout)
+				flags = []string{"--timeout", remoteReplayCollectionTimeout.String()}
+			}
 		}
 		execution, remoteProblem = a.waitRemoteTerminal(ctx, c, execution, flags, deadline)
 		if remoteProblem != nil {
