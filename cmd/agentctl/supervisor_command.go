@@ -400,7 +400,12 @@ func (b pathSupervisorExecutions) probeNativeOwner(ctx context.Context, id strin
 		return result, true, nil
 	}
 	pending := current.State == model.StateStarting && len(current.SourceBindings) == 0
-	if pending && !current.ProviderQueued() {
+	start := unfinishedStart(current)
+	var startReason string
+	if start {
+		startReason, _ = lostStart(b.path, current, now, b.app.proveProcess)
+	}
+	if pending && !current.ProviderQueued() && startReason == "" {
 		// Admission is durable before the worker has a native status binding.
 		// There is no authority route to probe yet; an unchanged pending row
 		// is not a failed reprobe and never authorizes another launch.
@@ -409,7 +414,7 @@ func (b pathSupervisorExecutions) probeNativeOwner(ctx context.Context, id strin
 	expiredQueue := expiredUnownedProviderQueue(current, now)
 	var proof processProof
 	var ownerEvidence map[string]any
-	if !expiredQueue {
+	if !expiredQueue && !start {
 		identity, recorded := recordedLaunch(current)
 		if !recorded || current.OwnerLaunch == nil || observationAge(current, now) < 5*time.Minute {
 			return result, pending, nil
@@ -447,7 +452,13 @@ func (b pathSupervisorExecutions) probeNativeOwner(ctx context.Context, id strin
 			return nil
 		}
 		var updated model.Execution
-		if expiredQueue {
+		if start {
+			reason, evidence := lostStart(j.Path(), latest, now, b.app.proveProcess)
+			if reason == "" || reason != startReason {
+				return nil
+			}
+			updated, err = commitLostStart(ctx, j, latest, reason, evidence, now)
+		} else if expiredQueue {
 			updated, err = commitExpiredProviderQueue(ctx, j, latest, now)
 		} else {
 			updated, err = commitOwnerLostEvidence(ctx, j, latest, proof, observationAge(latest, now), now, ownerEvidence)
@@ -537,6 +548,9 @@ func (b journalSupervisorOutbox) MarkAcknowledged(ctx context.Context, id string
 }
 func (b journalSupervisorOutbox) ScheduleRetry(ctx context.Context, id string, next time.Time, reason string) error {
 	return b.withJournal(ctx, false, func(journal *store.Journal) error { return journal.Retry(ctx, id, next, reason) })
+}
+func (b journalSupervisorOutbox) Pause(ctx context.Context, id, reason string) error {
+	return b.withJournal(ctx, false, func(j *store.Journal) error { return j.PauseDelivery(ctx, id, reason) })
 }
 func (b journalSupervisorOutbox) MarkDeadLetter(ctx context.Context, id, reason string) error {
 	return b.withJournal(ctx, false, func(journal *store.Journal) error { return journal.DeadLetter(ctx, id, reason) })
@@ -661,7 +675,10 @@ func (t callbackTransport) Deliver(ctx context.Context, record agentruntime.Outb
 			if response.StatusCode < 200 || response.StatusCode > 299 {
 				classifyErr = nil
 			}
-			if callback.ClassifyDelivery(response.StatusCode, classifyErr) == callback.RetryDeadLetter {
+			switch callback.ClassifyDelivery(response.StatusCode, classifyErr) {
+			case callback.RetryPaused:
+				return &supervisor.PausedDeliveryError{Err: err}
+			case callback.RetryDeadLetter:
 				return &supervisor.PermanentDeliveryError{Err: err}
 			}
 			return &supervisor.RetryableDeliveryError{Err: err}

@@ -25,7 +25,7 @@ func configureOpenLock(options *bbolt.Options) {
 		if initial && options.ReadOnly {
 			flags &^= os.O_CREATE
 		}
-		file, err := os.OpenFile(path, flags, mode)
+		file, err := openNoFollow(path, flags, mode)
 		if err != nil {
 			return nil, err
 		}
@@ -61,4 +61,8 @@ func configureOpenLock(options *bbolt.Options) {
 			}
 		}
 	}
+}
+
+func openNoFollow(path string, flags int, mode os.FileMode) (*os.File, error) {
+	return os.OpenFile(path, flags|unix.O_NOFOLLOW, mode)
 }

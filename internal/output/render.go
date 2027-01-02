@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+
+	"github.com/Git-on-my-level/agentctl/internal/redact"
 )
 
 type Mode string
@@ -125,6 +127,18 @@ func (r Renderer) Failure(err *Error) error {
 	if err == nil {
 		err = NewError(CodeInternal, "internal error", false)
 	}
+	safe := *err
+	safe.Message = redact.Text(err.Message)
+	if err.Details != nil {
+		safe.Details = make(map[string]any, len(err.Details))
+		for key, value := range err.Details {
+			if text, ok := value.(string); ok {
+				value = redact.Text(text)
+			}
+			safe.Details[key] = value
+		}
+	}
+	err = &safe
 	if r.ErrorWriter != nil {
 		if !r.FullErrors {
 			return r.compactFailure(err)

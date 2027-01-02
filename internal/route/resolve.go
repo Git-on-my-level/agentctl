@@ -350,12 +350,13 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 			}
 			if profile.Capacity != nil && len(profile.Capacity.Pools) > 0 {
 				scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
-				if err == nil {
-					if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
-						return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
-					}
-					applyPoolScore(&res, scored, nil, false)
+				if err != nil {
+					continue
 				}
+				if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
+					return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
+				}
+				applyPoolScore(&res, scored, nil, false)
 			} else if len(workPolicy.Pools) > 0 {
 				res.Pool = workPolicy.Pools[0]
 			}
@@ -377,12 +378,13 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 		}
 		if profile.Capacity != nil && len(profile.Capacity.Pools) > 0 {
 			scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
-			if err == nil {
-				if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
-					return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
-				}
-				applyPoolScore(&res, scored, nil, false)
+			if err != nil {
+				continue
 			}
+			if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
+				return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
+			}
+			applyPoolScore(&res, scored, nil, false)
 		} else if len(workPolicy.Pools) > 0 {
 			res.Pool = workPolicy.Pools[0]
 		}
@@ -411,12 +413,14 @@ func Resolve(req ResolveRequest, profile config.Profile, facts *capacity.Facts, 
 			res.MulticaRequires = append([]string(nil), statePolicy.Requires...)
 		}
 		if profile.Capacity != nil && len(profile.Capacity.Pools) > 0 {
-			if scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now); err == nil {
-				if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
-					return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
-				}
-				applyPoolScore(&res, scored, nil, false)
+			scored, err := scorePoolSet(workPolicy.Pools, false, profile, policy, facts, launches, scoring, directives, req.Repo, nil, false, now)
+			if err != nil {
+				return ResolveResult{}, err
 			}
+			if scored.choice.Reason == capacity.ReasonAllExplicitOnly {
+				return ResolveResult{}, &HostPoolRejection{Host: res.Host, Work: work}
+			}
+			applyPoolScore(&res, scored, nil, false)
 		}
 		res.Reason = buildResolveReason(res)
 		return res, nil

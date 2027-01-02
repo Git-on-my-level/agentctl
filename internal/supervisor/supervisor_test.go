@@ -901,3 +901,28 @@ func TestAckFailureKeepsDeliveryPendingAndMaintenanceFailureNilSafe(t *testing.T
 		t.Fatalf("empty MaintenanceFailure behaved unexpectedly")
 	}
 }
+
+type pausingOutbox struct {
+	*fakeOutbox
+	paused string
+}
+
+func (o *pausingOutbox) Pause(_ context.Context, id, reason string) error {
+	o.paused = id
+	delete(o.entries, id)
+	return nil
+}
+
+func TestPausedDelivery(t *testing.T) {
+	clock := &fakeClock{now: time.Unix(100, 0)}
+	outbox := &pausingOutbox{fakeOutbox: &fakeOutbox{entries: map[string]Delivery{"a": {ID: "a"}}}}
+	deliverer := &fakeDeliverer{errors: map[string][]error{"a": {&PausedDeliveryError{Err: errors.New("paused")}}}}
+	s, err := New(testConfig(t, clock), Dependencies{Outbox: outbox, Deliverer: deliverer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, _ := s.RunOnce(context.Background())
+	if outbox.paused != "a" || report.Delivery.Paused != 1 || report.Delivery.Retrying != 0 || s.Health().PendingDeliveries != 0 || len(outbox.retries)+len(outbox.dead) != 0 {
+		t.Fatalf("report=%+v", report.Delivery)
+	}
+}

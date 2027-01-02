@@ -641,17 +641,17 @@ func (s *Store) tickets(dir string, now time.Time, prune bool, own *os.File, own
 		}
 		path := filepath.Join(dir, entry.Name())
 		var ticket Ticket
-		if err := readJSON(path, &ticket, 4096); err != nil {
-			return nil, err
-		}
-		if !ValidHolder(ticket.Holder) || ticketKey(ticket.Holder) != key || !ValidPriority(ticket.Priority) ||
+		if readJSON(path, &ticket, 4096) != nil || !ValidHolder(ticket.Holder) || ticketKey(ticket.Holder) != key || !ValidPriority(ticket.Priority) ||
 			ticket.PID <= 0 || ticket.Start == "" || ticket.Sequence == 0 || ticket.QueuedAt.IsZero() ||
 			ticket.External && (ticket.AcquiredAt == nil || ticket.VerifiedAt == nil || ticket.ClaimOwner != nil) ||
 			ticket.ClaimOwner != nil && (ticket.AcquiredAt != nil || ticket.ClaimOwner.PID <= 0 || ticket.ClaimOwner.Start == "") ||
 			ticket.OverWindow && (ticket.External || ticket.AcquiredAt == nil) ||
 			ticket.Child != nil && (ticket.External || ticket.AcquiredAt == nil || ticket.Child.PID <= 0 || ticket.Child.Start == "" || ticket.LaunchLeaseExpiresAt != nil) ||
 			ticket.LaunchLeaseExpiresAt != nil && (ticket.External || ticket.AcquiredAt == nil || ticket.LaunchLeaseExpiresAt.Before(*ticket.AcquiredAt)) {
-			return nil, errors.New("invalid admission ticket")
+			// Preserve the entry and account for one unknown holder. Other
+			// tickets still participate in normal admission and pruning.
+			tickets = append(tickets, Ticket{Holder: "invalid:" + key, Priority: Background, AcquiredAt: &now})
+			continue
 		}
 		locked := own != nil && key == ownKey
 		if !locked && !ticket.External {

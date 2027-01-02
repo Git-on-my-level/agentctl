@@ -165,10 +165,8 @@ func compactWith(ctx context.Context, path string, options CompactOptions, locke
 	if err := rejectSymlinks(workDir); err != nil {
 		return CompactResult{}, err
 	}
-	if parent, err := os.Stat(filepath.Dir(workDir)); err != nil {
-		return CompactResult{}, fmt.Errorf("compaction work dir parent: %w", err)
-	} else if !parent.IsDir() || parent.Mode().Perm()&0o022 != 0 {
-		return CompactResult{}, fmt.Errorf("%w: compaction work dir parent %s must not be group- or world-writable", ErrPermission, filepath.Dir(workDir))
+	if err := verifyStateParent(workDir); err != nil {
+		return CompactResult{}, err
 	}
 	if _, statErr := os.Stat(workDir); errors.Is(statErr, os.ErrNotExist) {
 		// A dry run (or a refused apply) leaves no empty work dir behind.
@@ -210,7 +208,7 @@ func compactOnce(ctx context.Context, path, workDir string, options CompactOptio
 	if options.Apply {
 		flags = os.O_RDWR
 	}
-	journal, err := os.OpenFile(path, flags, 0)
+	journal, err := openNoFollow(path, flags, 0)
 	if err != nil {
 		return result, err
 	}
@@ -326,12 +324,12 @@ func snapshotJournal(ctx context.Context, locker compactLocker, src, dst string,
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	in, err := os.Open(src)
+	in, err := openNoFollow(src, os.O_RDONLY, 0)
 	if err != nil {
 		return "", err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	out, err := openNoFollow(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return "", err
 	}
@@ -361,7 +359,7 @@ func (c contextReader) Read(p []byte) (int, error) {
 
 // syncPath flushes a file or directory (its entries) to stable storage.
 func syncPath(path string) error {
-	f, err := os.Open(path)
+	f, err := openNoFollow(path, os.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
@@ -379,7 +377,7 @@ type compactStats struct {
 
 func compactSnapshot(ctx context.Context, snapshot, image string) (compactStats, error) {
 	var stats compactStats
-	src, err := bbolt.Open(snapshot, 0o600, &bbolt.Options{ReadOnly: true, Timeout: time.Second})
+	src, err := bbolt.Open(snapshot, 0o600, &bbolt.Options{OpenFile: openNoFollow, ReadOnly: true, Timeout: time.Second})
 	if err != nil {
 		return stats, fmt.Errorf("open snapshot: %w", err)
 	}
@@ -391,7 +389,7 @@ func compactSnapshot(ctx context.Context, snapshot, image string) (compactStats,
 	if stats.txid < 2 {
 		return stats, fmt.Errorf("%w: journal transaction id %d is too small to preserve", ErrCorrupt, stats.txid)
 	}
-	dst, err := bbolt.Open(image, 0o600, &bbolt.Options{NoSync: true, PageSize: stats.pageSize})
+	dst, err := bbolt.Open(image, 0o600, &bbolt.Options{OpenFile: openNoFollow, NoSync: true, PageSize: stats.pageSize})
 	if err != nil {
 		return stats, fmt.Errorf("create compacted image: %w", err)
 	}
@@ -415,7 +413,7 @@ func compactSnapshot(ctx context.Context, snapshot, image string) (compactStats,
 	if err := verifyCompacted(ctx, src, image, stats.txid, &stats); err != nil {
 		return stats, fmt.Errorf("verify compacted image: %w", err)
 	}
-	f, err := os.Open(image)
+	f, err := openNoFollow(image, os.O_RDONLY, 0)
 	if err != nil {
 		return stats, err
 	}
@@ -464,7 +462,7 @@ func readMetas(f *os.File, pageSize int) ([2][]byte, error) {
 // active meta with the source transaction ID: the page bbolt reads (txid%2)
 // carries txid and the other carries txid-1, exactly as after a commit.
 func setMetaTxid(path string, pageSize int, txid uint64) (retErr error) {
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	f, err := openNoFollow(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
@@ -508,7 +506,7 @@ func setMetaTxid(path string, pageSize int, txid uint64) (retErr error) {
 // verifyCompacted checks the image's txid and bbolt page structure, then
 // compares every bucket, sequence, key and value with the snapshot.
 func verifyCompacted(ctx context.Context, src *bbolt.DB, image string, txid uint64, stats *compactStats) error {
-	dst, err := bbolt.Open(image, 0o600, &bbolt.Options{ReadOnly: true, Timeout: time.Second})
+	dst, err := bbolt.Open(image, 0o600, &bbolt.Options{OpenFile: openNoFollow, ReadOnly: true, Timeout: time.Second})
 	if err != nil {
 		return err
 	}
@@ -593,7 +591,7 @@ func compareCompactBucket(ctx context.Context, s, d *bbolt.Bucket, name string, 
 // journalUnchanged proves no transaction committed since the snapshot: both
 // meta pages (which carry the txid and root) and the file size must match.
 func journalUnchanged(journal *os.File, snapshot string, pageSize int) error {
-	snap, err := os.Open(snapshot)
+	snap, err := openNoFollow(snapshot, os.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
@@ -625,7 +623,7 @@ func journalUnchanged(journal *os.File, snapshot string, pageSize int) error {
 // cost is the file system's: on a fragmented, clone-shared APFS journal the
 // overwrite and truncate are extent work of seconds per GiB.
 func writeBack(journal *os.File, image string, stats compactStats) error {
-	in, err := os.Open(image)
+	in, err := openNoFollow(image, os.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}

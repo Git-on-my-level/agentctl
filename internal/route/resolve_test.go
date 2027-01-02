@@ -874,3 +874,29 @@ func TestResolveLocalCapabilitiesDeclaredOnAlias(t *testing.T) {
 		t.Fatalf("host %q, err %v", got.Host, err)
 	}
 }
+
+func TestResolvePoolMiss(t *testing.T) {
+	p := testRoutingProfile(true)
+	policy := p.RoutingPolicy
+	work := policy.WorkTypes["coding"]
+	work.Pools = []string{"missing"}
+	policy.WorkTypes["coding"] = work
+	now := time.Now().UTC()
+	req := ResolveRequest{Work: "coding", State: "code_only", Mode: ResolveModeCLI, Repo: "owner/repo"}
+	facts := &capacity.Facts{SchemaVersion: 1, GeneratedAt: now}
+	reset := now.Add(72 * time.Hour)
+	for _, id := range []string{"codex", "codex-2", "claude-1", "claude-2"} {
+		facts.Accounts = append(facts.Accounts, capacity.Account{ID: id, Windows: []capacity.Window{{Name: "weekly", UsedRatio: 1, ResetsAt: &reset}}})
+	}
+	for _, tiers := range [][]string{{"local", "cloud"}, {"cloud", "local"}, {"cloud", "worker_vm"}} {
+		policy.StatePools["code_only"] = config.StatePoolPolicy{Priority: tiers}
+		got, err := Resolve(req, p, facts, nil, nil, now)
+		if err != nil || got.Placement != "cloud" || got.Pool == "" {
+			t.Errorf("%v: placement=%s pool=%s err=%v", tiers, got.Placement, got.Pool, err)
+		}
+	}
+	req.Host = p.Route.ThisHost
+	if got, err := Resolve(req, p, facts, nil, nil, now); err == nil {
+		t.Errorf("explicit host selected %s with pool %s", got.Placement, got.Pool)
+	}
+}
