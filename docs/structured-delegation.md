@@ -238,13 +238,60 @@ unknown state, unavailable content, or an empty answer. Optional assertions are
 is not proof of task correctness or external acceptance. Stored results remain
 bounded by the existing native result contract.
 
-`--timeout <duration>` bounds a new execution; no timeout is implied. Existing
+`--timeout <duration>` bounds a new execution. Only labeled OpenCode reviews have a default. Existing
 runs retain their original deadline. `--label <name>` may repeat up to 16 distinct
 labels. `--authority` accepts `auto`, `native`, or `multica`; this release supports
 native local launches only. Task contracts and external
 `--context-file` are not yet supported by this command. Use live help for the
 existing expert `run`, `fanout`, or `dispatch` interfaces when those are needed;
 do not automatically weaken a failed structured request into an expert launch.
+
+## OpenCode reviews
+
+Use `{"pool":"review"}` or select an explicit model and label the delegation
+`review` or end a label in `-review` (case sensitive). This works without `--work`.
+
+```sh
+agentctl delegate --request-json '{"schema_version":1,"request_key":"review-api-01","selector":{"model":"morph/morph-dsv41flash-1214"}}' --label api-review --prompt-file review.md --wait
+```
+
+The native owner applies a 15-minute execution budget shared across automatic recovery attempts.
+An explicit `--timeout` overrides it. Queued work starts its budget at admission.
+`--plan` shows the effective timeout without creating a log. The policy applies
+to foreground and detached OpenCode delegates, including on the target host
+for SSH. Other labels, family or other pool selection, expert `run`, and Multica
+dispatch keep their usual behavior.
+
+After the process exits, an unclassified `native_execution_failed` with kind
+`unknown` can trigger one fresh launch with the original prompt and pinned
+provider/model. Cancellation, deadline expiry, recognized failures and
+Multica-owned tasks skip this retry. The native owner needs the original
+in-memory prompt and an active recovery claim. Replaying the request key
+recovers the same logical execution. Automatic rate-limit and final-answer continuations
+inherit review diagnostics and share the single unknown-failure retry.
+`recovery_chain` lists physical executions
+in order. Each keeps its reported token usage for `recent --summary`. The
+last attempt determines the result and exit status.
+
+`status`, `await-any` and failure details expose `review_log` for the current attempt.
+Use the execution host to read the private (0600) JSON Lines file beside its
+journal. Each attempt has its own file. The first record gives the execution
+ID and deadline. OpenCode runs with `--print-logs --log-level debug`. The owner
+writes up to 1,024 timestamped events as they arrive, including step boundaries,
+recognized log levels and services, and allowlisted error phrases and codes.
+Unrecognized message text is redacted. The exit record gives elapsed time, last observed output time
+in milliseconds from launch, stream byte counts, exit code, fixed diagnostic
+classes and a timeout hint when detected. A gap measures silence in the
+observed streams. It cannot establish a provider idle timeout. The log
+excludes raw output, prompts, arguments and environment values. Remove old
+logs separately from journal cleanup.
+
+For a large diff, start with `git diff --stat BASE HEAD` and group related paths
+by component. Give each reviewer the same fixed base and head commits, a
+distinct request key, and a narrow scope such as `git diff BASE HEAD -- src/api tests/api`.
+Include related tests and interfaces together. Split a large file by function
+or hunk. Ask a final reviewer to check cross-component interactions and
+deduplicate findings by file and line.
 
 ## Capacity pools
 

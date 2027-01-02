@@ -9,9 +9,11 @@ import (
 type OpenCodeRecoveryKind string
 
 const (
-	OpenCodeRateLimit   OpenCodeRecoveryKind = "rate_limit"
-	OpenCodeFinalAnswer OpenCodeRecoveryKind = "final_answer"
-	OpenCodeRetryLimit                       = 3
+	OpenCodeRateLimit          OpenCodeRecoveryKind = "rate_limit"
+	OpenCodeFinalAnswer        OpenCodeRecoveryKind = "final_answer"
+	OpenCodeReview             OpenCodeRecoveryKind = "review_unknown"
+	OpenCodeRetryLimit                              = 3
+	OpenCodeRecoveryChainLimit                      = OpenCodeRetryLimit + 3 // initial, rate limits, final answer, unknown review
 )
 
 const (
@@ -23,7 +25,7 @@ const (
 
 func (k OpenCodeRecoveryKind) validAttempt(n int) bool {
 	return k == OpenCodeRateLimit && n >= 1 && n <= OpenCodeRetryLimit ||
-		k == OpenCodeFinalAnswer && n == 1
+		(k == OpenCodeFinalAnswer || k == OpenCodeReview) && n == 1
 }
 
 // OpenCodeRecovery takes effect only after the physical turn has exited.
@@ -59,7 +61,7 @@ func ValidOpenCodeRecoveryChain(chain []ids.ExecutionID, original ids.ExecutionI
 	if len(chain) == 0 {
 		return true
 	}
-	if chain[0] != original || len(chain) > OpenCodeRetryLimit+2 {
+	if chain[0] != original || len(chain) > OpenCodeRecoveryChainLimit {
 		return false
 	}
 	seen := make(map[ids.ExecutionID]bool, len(chain))

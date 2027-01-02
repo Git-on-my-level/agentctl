@@ -284,11 +284,28 @@ type ContextInput struct {
 	Required    bool
 }
 
+// ReviewDiagnostics contains only content-free process observations.
+type ReviewDiagnostics struct {
+	State         State  `json:"state"`
+	ExitCode      *int   `json:"exit_code"`
+	Signal        string `json:"signal,omitempty"`
+	ElapsedMS     int64  `json:"elapsed_ms"`
+	LastOutputMS  int64  `json:"last_output_ms"`
+	StdoutBytes   int    `json:"stdout_bytes"`
+	StderrBytes   int    `json:"stderr_bytes"`
+	StderrClass   string `json:"stderr_class,omitempty"`
+	ProviderClass string `json:"provider_class,omitempty"`
+	TimeoutHint   bool   `json:"timeout_hint,omitempty"`
+	Cancelled     bool   `json:"cancelled,omitempty"`
+}
+
 type LaunchRequest struct {
-	Argv  []string
-	Stdin []byte
-	Cwd   string
-	Env   []string
+	ReviewEvent func(event, message string)
+	ReviewExit  func(ReviewDiagnostics)
+	Argv        []string
+	Stdin       []byte
+	Cwd         string
+	Env         []string
 	// PromptDelivery is "argv", "stdin", "stream", or empty when the caller
 	// embedded the prompt in Argv itself. PromptArgs counts the trailing Argv
 	// elements agentctl appended for argv delivery. With "stream", Stdin holds
@@ -544,6 +561,7 @@ func addTokenCounts(current, next int64, saturated *bool) int64 {
 }
 
 type Result struct {
+	Review           *ReviewDiagnostics `json:"-"`
 	Success          bool               `json:"success"`
 	State            State              `json:"state"`
 	Summary          string             `json:"summary,omitempty"`

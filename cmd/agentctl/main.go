@@ -1777,6 +1777,9 @@ func writeExecution(renderer output.Renderer, e model.Execution, operation strin
 
 func writeExecutionReported(renderer output.Renderer, e model.Execution, operation string, opts executionWriteOptions, extraWarnings ...output.Warning) *output.Error {
 	fields := []output.Field{{Name: "state", Value: e.State}, {Name: "authority", Value: e.Authority}, {Name: "adapter", Value: e.Adapter}, {Name: "liveness", Value: e.Liveness}, {Name: "revision", Value: e.Revision}}
+	if e.ReviewLog != "" {
+		fields = append(fields, output.Field{Name: "review_log", Value: e.ReviewLog})
+	}
 	if len(e.Labels) != 0 {
 		fields = append(fields, output.Field{Name: "labels", Value: e.Labels})
 	}

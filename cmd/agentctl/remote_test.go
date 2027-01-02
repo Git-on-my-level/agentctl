@@ -96,14 +96,17 @@ func (f remoteFixture) writeJSON(t *testing.T, name string, value any) {
 	}
 }
 func (f remoteFixture) writeOutcome(t *testing.T, state model.State) {
+	f.writeOutcomeFor(t, state, "cursor")
+}
+func (f remoteFixture) writeOutcomeFor(t *testing.T, state model.State, source string) {
 	t.Helper()
 	id, _ := ids.ParseExecutionID(remoteTestID)
-	outcome := model.Outcome{SchemaVersion: 1, ExecutionID: id, Revision: 1, State: state, Availability: model.OutcomeStored, RecordedAt: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC), Source: "cursor", ResultRef: "agentctl://" + remoteTestHost + "/" + remoteTestID}
+	outcome := model.Outcome{SchemaVersion: 1, ExecutionID: id, Revision: 1, State: state, Availability: model.OutcomeStored, RecordedAt: time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC), Source: source, ResultRef: "agentctl://" + remoteTestHost + "/" + remoteTestID}
 	if state == model.StateCompleted {
 		text := "remote verified answer\n"
 		outcome.Content = &model.OutcomeContent{MediaType: "text/plain", Source: "native_result", Text: text, Preview: text, Bytes: len(text), SHA256: sha256Digest([]byte(text))}
 	} else {
-		outcome.Failure = &model.OutcomeFailure{Code: "native_error", Kind: "execution", Source: "cursor", Message: "native execution failed"}
+		outcome.Failure = &model.OutcomeFailure{Code: "native_error", Kind: "execution", Source: source, Message: "native execution failed"}
 	}
 	f.writeJSON(t, "result", map[string]any{"outcome": outcome})
 }
@@ -844,6 +847,40 @@ func TestRemoteRequestStagingCommands(t *testing.T) {
 	}
 }
 
+func TestRemoteReviewReplayCollectsAfterDeadline(t *testing.T) {
+	f := newRemoteFixture(t)
+	f.selectRequest(t, `{"harness":"opencode","model":"provider/test-model","host":"remote"}`)
+	deadline := time.Now().Add(-time.Minute)
+	receipt := map[string]any{
+		"id": remoteTestID, "origin_host_id": remoteTestHost, "state": "running", "deadline_at": deadline,
+		"resolved":   model.DelegationTarget{Harness: "opencode", Model: "provider/test-model", Authority: model.AuthorityNative},
+		"provenance": map[string]any{"configuration_sha256": "sha256:" + strings.Repeat("b", 64)},
+	}
+	f.writeJSON(t, "receipt", receipt)
+	code, out := f.invoke("task", "--label", "review")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	id := remoteLocalID(t, out)
+	if f.execution(t, id).State.Terminal() {
+		t.Fatal("detached review already collected")
+	}
+	receipt["state"] = "completed"
+	f.writeJSON(t, "receipt", receipt)
+	f.writeOutcomeFor(t, model.StateCompleted, "opencode")
+	code, out = f.invoke("task", "--label", "review", "--wait", "--content")
+	if code != 0 || out != "remote verified answer\n" {
+		t.Fatalf("replay: %d %s", code, out)
+	}
+	row := f.execution(t, id)
+	if row.State != model.StateCompleted || row.DeadlineAt == nil || !row.DeadlineAt.Equal(deadline) {
+		t.Fatalf("unexpected collected state %s or deadline %v", row.State, row.DeadlineAt)
+	}
+	if !strings.Contains(string(mustRead(t, filepath.Join(f.root, "ssh-argv"))), "'await' '"+remoteTestID+"' '--output' 'json' '--explain' '--timeout'") {
+		t.Fatal("expected a bounded remote await")
+	}
+}
+
 func TestRemoteWaitReplayAfterDeadlineUsesCollectedOutcome(t *testing.T) {
 	for _, command := range []string{"delegate", "continue"} {
 		t.Run(command, func(t *testing.T) {
@@ -1581,5 +1618,86 @@ func TestRemoteCodexPlanReplaysReportedHandoffOffline(t *testing.T) {
 				t.Fatalf("missing reported contract: %s", plan)
 			}
 		})
+	}
+}
+
+func TestRemoteReviewDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		reported bool
+		args     []string
+	}{
+		{"default", true, nil},
+		{"reported-preferred", true, []string{"--timeout", "1m"}},
+		{"older-host", false, []string{"--timeout", "1m"}},
+		{"older-host-without-timeout", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRemoteFixture(t)
+			f.selectRequest(t, `{"harness":"opencode","model":"provider/test-model","host":"remote"}`)
+			receipt := map[string]any{
+				"id": remoteTestID, "origin_host_id": remoteTestHost, "state": "running",
+				"resolved":   model.DelegationTarget{Harness: "opencode", Model: "provider/test-model", Authority: model.AuthorityNative},
+				"provenance": map[string]any{"configuration_sha256": "sha256:" + strings.Repeat("b", 64)},
+			}
+			start := time.Now()
+			deadline := start.Add(reviewTimeout).UTC()
+			if tc.reported || len(tc.args) != 0 {
+				receipt["review_log"] = "/remote/review.jsonl"
+			}
+			if tc.reported {
+				receipt["deadline_at"] = deadline
+			}
+			f.writeJSON(t, "receipt", receipt)
+			f.writeOutcomeFor(t, model.StateCompleted, "opencode")
+			code, out := f.invoke("fixture-prompt", append([]string{"--label", "review"}, tc.args...)...)
+			if code != 0 {
+				t.Fatal(out)
+			}
+			id := remoteLocalID(t, out)
+			recorded := f.execution(t, id).DeadlineAt
+			// Legacy hosts did not enforce a default review timeout.
+			if !tc.reported && len(tc.args) == 0 {
+				if recorded != nil || strings.Contains(out, `"deadline_at":`) {
+					t.Fatalf("unexpected deadline %v", recorded)
+				}
+				code, out := f.command("", "await", id, "--through-execution-deadline")
+				if code != output.ExitCodeFor(output.CodeCapabilityUnavailable) || !strings.Contains(out, "execution_deadline_unavailable") {
+					t.Fatal(out)
+				}
+				return
+			}
+			if !strings.Contains(out, `"deadline_at":`) {
+				t.Fatal(out)
+			}
+			if recorded == nil || tc.reported && !recorded.Equal(deadline) ||
+				!tc.reported && (recorded.Before(start.Add(time.Minute)) || recorded.After(time.Now().Add(time.Minute))) {
+				t.Fatalf("unexpected deadline %v", recorded)
+			}
+			if code, out := f.command("", "await", id, "--through-execution-deadline"); code != 0 {
+				t.Fatal(out)
+			}
+		})
+	}
+}
+
+func TestAwaitAnyRemoteReviewLog(t *testing.T) {
+	f := newRemoteFixture(t)
+	for name, path := range map[string]string{"receipt": "/remote/review-first.jsonl", "terminal": "/remote/review-last.jsonl"} {
+		var doc struct{ Result map[string]any }
+		if err := json.Unmarshal(mustRead(t, filepath.Join(f.root, name)), &doc); err != nil {
+			t.Fatal(err)
+		}
+		doc.Result["review_log"] = path
+		f.writeJSON(t, name, doc.Result)
+	}
+	code, out := f.invoke("fixture-prompt")
+	if code != 0 || !strings.Contains(out, "/remote/review-first.jsonl") {
+		t.Fatal("admission omitted review log")
+	}
+	id := remoteLocalID(t, out)
+	code, out = f.command("", "await-any", "--execution", id, "--timeout", "5s")
+	if code != 0 || !strings.Contains(out, "/remote/review-last.jsonl") || f.execution(t, id).ReviewLog != "/remote/review-last.jsonl" {
+		t.Fatalf("remote collection exit %d", code)
 	}
 }

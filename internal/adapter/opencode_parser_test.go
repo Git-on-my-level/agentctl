@@ -720,6 +720,98 @@ func TestOpenCodeProgressAfterRetryClearsCapacityEvidence(t *testing.T) {
 	}
 }
 
+func TestOpenCodeReviewLogErrorClearedByProgress(t *testing.T) {
+	record := &processRecord{
+		parser: opencodeJSONParser{}, done: make(chan struct{}), ref: SourceRef{Adapter: "opencode"},
+		maxOutput: 256,
+		launch: LaunchRequest{
+			ReviewEvent: func(string, string) {},
+			ReviewExit:  func(ReviewDiagnostics) {},
+		},
+	}
+	record.ingest([]byte("ERROR service=provider error=connection reset "+strings.Repeat("x", 1024)), true)
+	record.ingest([]byte(`{"type":"step_start","sessionID":"ses_fixture","part":{"type":"step-start"}}`), false)
+	record.ingest([]byte("FATAL service=provider body=permission denied"), true)
+	record.finish(errors.New("exit status 1"))
+	if record.result.Review.StderrClass != "" || len(record.parseWarnings) != 0 {
+		t.Fatal("transient error or payload affected the failure, or logs consumed the output budget")
+	}
+}
+
+func TestOpenCodeReviewLogSeverity(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second, class string
+	}{
+		{"reset", "ERROR service=provider error=ECONNRESET", "", ""},
+		{"fatal", "ERROR service=provider error=connection refused", "FATAL service=provider error=authentication failed", "authentication_required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := &processRecord{
+				parser: opencodeJSONParser{}, done: make(chan struct{}), ref: SourceRef{Adapter: "opencode"},
+				launch: LaunchRequest{ReviewEvent: func(string, string) {}, ReviewExit: func(ReviewDiagnostics) {}},
+			}
+			record.ingest([]byte(tc.first), true)
+			if tc.second != "" {
+				record.ingest([]byte(tc.second), true)
+				record.ingest([]byte("ERROR service=provider error=ECONNRESET"), true)
+			}
+			record.ingest([]byte(`{"type":"step_start","sessionID":"ses_fixture","part":{"type":"step-start"}}`), false)
+			record.finish(errors.New("exit status 1"))
+			if got := record.result.Review.StderrClass; got != tc.class {
+				t.Fatalf("stderr class = %q, want %q", got, tc.class)
+			}
+		})
+	}
+}
+
+func TestOpenCodeReviewTerminalErrorSurvivesBufferedProgress(t *testing.T) {
+	for _, tc := range []struct {
+		log, class  string
+		stderrFirst bool
+	}{
+		{"ERROR service=provider error=permission denied", "permission_denied", true},
+		{"ERROR service=provider error=permission denied", "permission_denied", false},
+		{"ERROR service=provider error=connection refused", "network", true},
+		{"FATAL service=provider error=connection reset", "network", true},
+	} {
+		record := &processRecord{
+			parser: opencodeJSONParser{}, done: make(chan struct{}), ref: SourceRef{Adapter: "opencode"},
+			launch: LaunchRequest{
+				ReviewEvent: func(string, string) {},
+				ReviewExit:  func(ReviewDiagnostics) {},
+			},
+		}
+		if tc.stderrFirst {
+			record.ingest([]byte(tc.log), true)
+			record.ingest([]byte("ERROR service=provider error=connection reset"), true)
+		}
+		record.ingest([]byte(`{"type":"step_start","sessionID":"ses_fixture","part":{"type":"step-start"}}`), false)
+		if !tc.stderrFirst {
+			record.ingest([]byte(tc.log), true)
+		}
+		record.finish(errors.New("exit status 1"))
+		if record.result.Review.StderrClass != tc.class {
+			t.Fatalf("stderr first=%t: lost %s", tc.stderrFirst, tc.log)
+		}
+	}
+}
+
+func TestOpenCodeReviewLogErrorOnStructuredFailure(t *testing.T) {
+	record := &processRecord{
+		parser: opencodeJSONParser{}, done: make(chan struct{}), ref: SourceRef{Adapter: "opencode"},
+		launch: LaunchRequest{
+			ReviewEvent: func(string, string) {},
+			ReviewExit:  func(ReviewDiagnostics) {},
+		},
+	}
+	record.ingest([]byte("FATAL service=provider error=permission denied body=private"), true)
+	record.ingest([]byte(`{"type":"error","error":{"type":"provider.error","message":"failed"}}`), false)
+	record.finish(nil)
+	if record.result.State != StateFailed || record.result.Review.StderrClass != "permission_denied" {
+		t.Fatal("missing diagnostic for structured failure")
+	}
+}
+
 func TestOpenCodeTerminalRateLimitFailureHasExplicitCapacityEvidence(t *testing.T) {
 	record := &processRecord{parser: opencodeJSONParser{}, done: make(chan struct{}), ref: SourceRef{Adapter: "opencode"}}
 	record.ingest([]byte(`{"type":"retry","attempt":2,"error":{"type":"provider.rate-limit","status":429,"retryAfterMs":26000}}`), false)

@@ -209,8 +209,16 @@ Devin CLIs whether each preferred model and effort is offered now, with no promp
 `--wait` requires completed work with a nonempty stored answer and acknowledges
 collection after delivery. `--content` returns exact answer text. Explicit
 `--require-result-source` and `--min-result-bytes` assertions are available.
-Native work is foreground-owned by default, with optional `--timeout`. For
-work that must survive the parent, use `delegate --detach` and retain its full
+Native work is foreground-owned by default, with optional `--timeout`.
+For OpenCode, select `{"pool":"review"}` or use an explicit model with
+`--label review` or a label ending in `-review`. This enables a shared 15m
+budget (overridden by `--timeout`), private redacted debug diagnostics in
+`review_log` on the execution host, and one fresh retry across automatic turns
+on an unknown failure with the same model and prompt. For large diffs, give
+each component and its tests a separate request key and the same base and head
+commits. Check cross-component effects after collecting the findings.
+
+For work that must survive the parent, use `delegate --detach` and retain its full
 `exec-*` handle. The parent journals admission before creating a worker.
 While queued for host load, `status` and `await --timeout` report
 `admission.host_load`. The owner checks every 250 ms and releases when

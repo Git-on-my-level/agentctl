@@ -55,7 +55,13 @@ func (a *app) runNativeRecovering(ctx context.Context, renderer output.Renderer,
 	opts.scheduledRecovery = &source
 	problem := a.runNativeOptions(ctx, renderer, c, nil, opts)
 	if !source.ID.IsZero() {
-		a.runOpenCodeRecovery(ctx, c, source)
+		original := opts.originalReview
+		if original == nil && opts.review && source.Delegation != nil && source.Delegation.Continuation == nil {
+			original = &reviewInput{prompt: opts.preparedPrompt, requestSHA256: source.Delegation.RequestSHA256}
+		}
+		if recoveryProblem := a.runOpenCodeRecovery(ctx, c, source, original); recoveryProblem != nil {
+			return recoveryProblem
+		}
 		if problem == nil && ctx.Err() != nil {
 			return interruptedRunError(ctx.Err(), source)
 		}
@@ -65,8 +71,17 @@ func (a *app) runNativeRecovering(ctx context.Context, renderer output.Renderer,
 
 // planOpenCodeRecovery runs only for a reaped child and returns a schedule to
 // commit atomically with the physical outcome. The second result selects the
-// automatic path for a scheduled 429. Other eligible 429s park for recovery.
+// automatic path for a scheduled 429 or unknown review failure. Other
+// eligible 429s park for recovery.
 func (a *app) planOpenCodeRecovery(c common, journal *store.Journal, source model.Execution, result adapter.Result) (*model.OpenCodeRecovery, bool) {
+	if source.ReviewLog != "" {
+		if a.getenv("MULTICA_TASK_ID") != "" || c.contextFile != "" {
+			return nil, false
+		}
+		if recovery := reviewRecovery(source, result, a.now().UTC()); recovery != nil && reviewRecoveryAttempt(journal, source, model.OpenCodeReview) == 1 {
+			return recovery, true
+		}
+	}
 	if source.Authority != model.AuthorityNative || source.Adapter != "opencode" || result.State != adapter.StateFailed ||
 		source.Delegation == nil || source.Delegation.NativePlan == nil || !verifiedOpenCodeExecution(source) ||
 		nativeSessionID(source) == "" || c.contextFile != "" || a.getenv("MULTICA_TASK_ID") != "" {
@@ -88,33 +103,40 @@ func (a *app) planOpenCodeRecovery(c common, journal *store.Journal, source mode
 	}
 	autoCapacity := kind == model.OpenCodeRateLimit
 	attempt := 1
-	all, err := journal.ListExecutions(context.Background(), false)
-	if err != nil {
-		return nil, false // preserve explicit parking when the lineage cannot be checked
-	}
-	root := continuationRoot(all, source)
-	lineage := continuationSuccessors(all, root)
-	for _, previous := range all {
-		if previous.ID == root {
-			lineage = append(lineage, previous)
-			break
+	if source.ReviewLog != "" {
+		attempt = reviewRecoveryAttempt(journal, source, kind)
+		if attempt == 0 {
+			return nil, false
 		}
-	}
-	admitted := make(map[ids.ExecutionID]ids.ExecutionID)
-	for _, successor := range lineage {
-		if successor.RetryOf != nil {
-			admitted[*successor.RetryOf] = successor.ID
+	} else {
+		all, err := journal.ListExecutions(context.Background(), false)
+		if err != nil {
+			return nil, false // preserve explicit parking when the lineage cannot be checked
 		}
-	}
-	for _, previous := range lineage {
-		r := previous.OpenCodeRecovery
-		if r == nil || r.Kind != kind || nativeSessionID(previous) != nativeSessionID(source) {
-			continue
+		root := continuationRoot(all, source)
+		lineage := continuationSuccessors(all, root)
+		for _, previous := range all {
+			if previous.ID == root {
+				lineage = append(lineage, previous)
+				break
+			}
 		}
-		if autoCapacity && (previous.SupersededBy == nil || admitted[previous.ID] != *previous.SupersededBy) {
-			continue
+		admitted := make(map[ids.ExecutionID]ids.ExecutionID)
+		for _, successor := range lineage {
+			if successor.RetryOf != nil {
+				admitted[*successor.RetryOf] = successor.ID
+			}
 		}
-		attempt++
+		for _, previous := range lineage {
+			r := previous.OpenCodeRecovery
+			if r == nil || r.Kind != kind || nativeSessionID(previous) != nativeSessionID(source) {
+				continue
+			}
+			if autoCapacity && (previous.SupersededBy == nil || admitted[previous.ID] != *previous.SupersededBy) {
+				continue
+			}
+			attempt++
+		}
 	}
 	now := a.now().UTC()
 	notBefore := now
@@ -151,6 +173,26 @@ func (a *app) planOpenCodeRecovery(c common, journal *store.Journal, source mode
 		return nil, false
 	}
 	return &model.OpenCodeRecovery{Kind: kind, Attempt: attempt, NotBefore: notBefore, ExpiresAt: expires}, autoCapacity
+}
+
+// A fresh review retry can change sessions. Follow only automatic edges,
+// including continuations that reused the session, to enforce the shared cap.
+func reviewRecoveryAttempt(journal *store.Journal, source model.Execution, kind model.OpenCodeRecoveryKind) int {
+	attempt := 1
+	for hops := 0; source.RetryOf != nil; hops++ {
+		if hops >= model.OpenCodeRecoveryChainLimit-1 {
+			return 0
+		}
+		parent, err := journal.GetExecution(context.Background(), *source.RetryOf)
+		if err != nil || parent.OpenCodeRecovery == nil || parent.SupersededBy == nil || *parent.SupersededBy != source.ID {
+			return 0
+		}
+		if parent.OpenCodeRecovery.Kind == kind {
+			attempt++
+		}
+		source = parent
+	}
+	return attempt
 }
 
 func openCodeRetryFloorMS(terminalRetryAfter int64, retry *model.NativeRateLimit, now time.Time) int64 {
@@ -196,7 +238,7 @@ func (a *app) openCodeRecoveryEnabled(c common, kind model.OpenCodeRecoveryKind)
 	return flag == nil || *flag
 }
 
-func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Execution) {
+func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Execution, original *reviewInput) *output.Error {
 	schedule := source.OpenCodeRecovery
 	if source.DeadlineAt != nil {
 		var cancel context.CancelFunc
@@ -206,27 +248,55 @@ func (a *app) runOpenCodeRecovery(ctx context.Context, c common, source model.Ex
 	diagnostic := ""
 	defer func() { a.closeOpenCodeRecovery(c, source.ID, diagnostic) }()
 	if !a.waitOpenCodeRecovery(ctx, c, source) {
-		return
+		return nil
 	}
-	if !a.openCodeRecoveryEnabled(c, schedule.Kind) || !a.claimOpenCodeRecovery(ctx, c, source.ID) {
-		return
+	if schedule.Kind == model.OpenCodeReview {
+		if original == nil || original.prompt == nil {
+			return nil
+		}
+	} else if !a.openCodeRecoveryEnabled(c, schedule.Kind) {
+		return nil
 	}
-	key := "agentctl-final-answer/" + source.ID.String()
-	instruction := openCodeFinalAnswerInstruction
-	if schedule.Kind == model.OpenCodeRateLimit {
-		key = fmt.Sprintf("agentctl-rate-limit/%s/%d", source.ID, schedule.Attempt)
-		instruction = openCodeRateLimitInstruction
+	if !a.claimOpenCodeRecovery(ctx, c, source.ID) {
+		return nil
 	}
-	bytes := []byte(instruction)
-	prompt := &promptPayload{Bytes: bytes, Digest: sha256Digest(bytes), Source: "opencode_recovery"}
 	launched := false
-	opts := delegateOptions{authority: "native", continuationMode: "native", automaticRecovery: true, recoveryLaunched: &launched}
-	// A preflight refusal leaves the persisted physical failure as the result.
-	// Once admitted, even a failed or cancelled successor is the next outcome.
-	problem := a.continuePrepared(ctx, output.Renderer{Mode: output.JSON, Writer: io.Discard}, c, source.ID, key, opts, prompt, nil)
-	if problem != nil && !launched {
-		diagnostic = openCodeRecoveryLaunchDiagnostic(problem)
+	var problem *output.Error
+	if schedule.Kind == model.OpenCodeReview {
+		problem = a.retryReview(ctx, c, source, original, &launched)
+	} else {
+		key := "agentctl-final-answer/" + source.ID.String()
+		instruction := openCodeFinalAnswerInstruction
+		if schedule.Kind == model.OpenCodeRateLimit {
+			key = fmt.Sprintf("agentctl-rate-limit/%s/%d", source.ID, schedule.Attempt)
+			instruction = openCodeRateLimitInstruction
+		}
+		bytes := []byte(instruction)
+		prompt := &promptPayload{Bytes: bytes, Digest: sha256Digest(bytes), Source: "opencode_recovery"}
+		opts := delegateOptions{authority: "native", continuationMode: "native", automaticRecovery: true,
+			originalReview: original, recoveryLaunched: &launched}
+		problem = a.continuePrepared(ctx, output.Renderer{Mode: output.JSON, Writer: io.Discard}, c, source.ID, key, opts, prompt, nil)
 	}
+	if problem == nil {
+		return nil
+	}
+	if !launched {
+		diagnostic = openCodeRecoveryLaunchDiagnostic(problem)
+		return nil
+	}
+	if problem.Code != output.CodeTimeout {
+		return nil
+	}
+	// Each automatic edge prepends its source to the timed-out successor's
+	// lineage. The outermost source is the caller's logical execution.
+	chain, _ := problem.Details["recovery_chain"].([]ids.ExecutionID)
+	if len(chain) == 0 {
+		if id, ok := problem.Details["execution_id"].(string); ok {
+			chain = []ids.ExecutionID{ids.ExecutionID(id)}
+		}
+	}
+	return problem.WithDetail("execution_id", source.ID.String()).
+		WithDetail("recovery_chain", append([]ids.ExecutionID{source.ID}, chain...))
 }
 
 func openCodeRecoveryLaunchDiagnostic(problem *output.Error) string {
@@ -342,7 +412,7 @@ func (a *app) followOpenCodeRecovery(ctx context.Context, journal *store.Journal
 		if next.RetryOf == nil || *next.RetryOf != active.ID {
 			break
 		}
-		if len(chain) >= model.OpenCodeRetryLimit+2 {
+		if len(chain) >= model.OpenCodeRecoveryChainLimit {
 			return model.Execution{}, "", fmt.Errorf("%w: OpenCode recovery chain exceeds its turn limit", store.ErrCorrupt)
 		}
 		if active.OpenCodeRecovery.Diagnostic != "" {
@@ -382,6 +452,9 @@ func (a *app) followOpenCodeRecovery(ctx context.Context, journal *store.Journal
 }
 
 func withRecoveryChain(problem *output.Error, execution model.Execution) *output.Error {
+	if execution.ReviewLog != "" && problem.Details["review_log"] == nil {
+		problem.WithDetail("review_log", execution.ReviewLog)
+	}
 	if len(execution.RecoveryChain) != 0 {
 		problem.WithDetail("recovery_chain", execution.RecoveryChain)
 	}

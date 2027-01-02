@@ -488,6 +488,8 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 	run := runOptions{automaticContinuationOf: automaticOf, collectionWaiter: opts.wait, env: append([]string(nil), plan.Env...), adapter: source.Adapter, cwd: *source.CWD, argv: append([]string(nil), argv...), preparedPrompt: prompt, plan: opts.plan, timeout: opts.timeout, labels: labels,
 		delegation: binding, supersedes: []ids.ExecutionID{id}, mutationOverride: &mutation, admissionReused: &admissionReused, admissionRecorded: &admissionRecorded}
 	if opts.automaticRecovery {
+		run.review = source.ReviewLog != ""
+		run.originalReview = opts.originalReview
 		run.retryOf = &id
 		run.recoveryLaunched = opts.recoveryLaunched
 		run.recoveryClaimDeadline = source.OpenCodeRecovery.ExpiresAt
@@ -550,8 +552,13 @@ func (a *app) continuePrepared(ctx context.Context, renderer output.Renderer, c 
 	var captured bytes.Buffer
 	problem = a.runNativeRecovering(ctx, output.Renderer{Mode: output.JSON, Writer: &captured}, c, run)
 	if problem != nil {
-		if execution, ok, _ := a.findDelegation(context.Background(), c, mutation); ok {
-			problem.WithDetail("execution_id", execution.ID.String())
+		if problem.Details["recovery_chain"] == nil {
+			if execution, ok, _ := a.findDelegation(context.Background(), c, mutation); ok {
+				problem.WithDetail("execution_id", execution.ID.String())
+			}
+		}
+		if opts.automaticRecovery {
+			return problem
 		}
 		return problem.WithDetail("continues", id.String()).WithDetail("continuation", continuation)
 	}

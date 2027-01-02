@@ -36,6 +36,7 @@ type delegateOptions struct {
 	caller                                  *model.ExecutionCaller
 	detachedReceipt                         bool
 	automaticRecovery                       bool
+	originalReview                          *reviewInput
 	recoveryLaunched                        *bool
 	continuationMode                        string
 	requestFile, promptFile, cwd, authority string
@@ -919,6 +920,12 @@ func (a *app) executeDelegate(ctx context.Context, renderer output.Renderer, c c
 	admissionRecorded := false
 	run := runOptions{keepLocal: opts.keepLocal, collectionWaiter: opts.wait, env: append([]string(nil), recipe.Env...), adapter: selected.Harness, cwd: cwd, argv: append([]string(nil), recipe.Argv...), preparedPrompt: prompt,
 		plan: opts.plan, timeout: opts.timeout, labels: opts.labels, delegation: binding, mutationOverride: &mutation, admissionReused: &admissionReused, admissionRecorded: &admissionRecorded}
+	if selected.Harness == "opencode" && reviewDelegate(opts, selector) {
+		run.review = true
+		if run.timeout == 0 {
+			run.timeout = reviewTimeout
+		}
+	}
 	if raw := opts.spill; raw != nil {
 		// Preserve run/fanout identity and output. Only the launch recipe changes.
 		run.executionID, run.mutationOverride, run.noStoreResult = raw.executionID, raw.mutationOverride, raw.noStoreResult
@@ -1215,6 +1222,12 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 		} else if execution.DeadlineAt != nil && !execution.State.Terminal() {
 			// Match the local wait path's cancellation and terminal-journaling window.
 			deadline = execution.DeadlineAt.Add(10 * time.Second)
+			// A detached run may have finished while its local projection was
+			// idle. Bound the evidence fetch independently of the native run.
+			if reused && a.now().After(deadline.Add(remoteAwaitReportGrace)) {
+				deadline = a.now().Add(remoteReplayCollectionTimeout)
+				flags = []string{"--timeout", remoteReplayCollectionTimeout.String()}
+			}
 		}
 		execution, remoteProblem = a.waitRemoteTerminal(ctx, c, execution, flags, deadline)
 		if remoteProblem != nil {
@@ -1337,9 +1350,12 @@ func (a *app) collectDelegation(ctx context.Context, renderer output.Renderer, c
 			"provenance": map[string]any{"configuration_sha256": binding.ConfigurationSHA256, "defaulted": binding.Defaulted}, "request_sha256": binding.RequestSHA256}
 		if execution.Admission != nil {
 			result["admission"] = execution.Admission
-			if execution.DeadlineAt != nil {
-				result["deadline_at"] = execution.DeadlineAt
-			}
+		}
+		if execution.DeadlineAt != nil && (execution.Admission != nil || execution.ReviewLog != "") {
+			result["deadline_at"] = execution.DeadlineAt
+		}
+		if execution.ReviewLog != "" {
+			result["review_log"] = execution.ReviewLog
 		}
 		if len(execution.RecoveryChain) != 0 {
 			result["recovery_chain"] = execution.RecoveryChain

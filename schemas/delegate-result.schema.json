@@ -316,6 +316,7 @@
         }
       }
     },
+    "review_log": {"$ref":"execution.schema.json#/properties/review_log"},
     "recovery_chain": {"$ref": "execution.schema.json#/properties/recovery_chain"},
     "outcome": {
       "$ref": "outcome.schema.json"

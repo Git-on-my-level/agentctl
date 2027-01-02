@@ -513,6 +513,7 @@ func (a *app) awaitAnyScanJournal(ctx context.Context, c common, options awaitAn
 		}
 		delete(remoteScan.problems, execution.ID)
 		execution.State = receipt.State
+		receipt.projectReviewLog(&execution)
 		execution.RecoveryChain = receipt.RecoveryChain
 		if receipt.Observation != nil {
 			execution.Observation.Integrity = receipt.Observation.Integrity
@@ -648,10 +649,16 @@ func (a *app) deliverAwaitAny(ctx context.Context, renderer output.Renderer, c c
 			"matched_kind": match.kind, "trigger_at": match.triggerAt.UTC().Format(time.RFC3339Nano), "pending_matches": pending,
 			"watched": watched, "selector": options.selector(), "acknowledged": acknowledge,
 		}
+		if execution.ReviewLog != "" {
+			result["review_log"] = execution.ReviewLog
+		}
 		if len(execution.RecoveryChain) != 0 {
 			result["recovery_chain"] = execution.RecoveryChain
 		}
 		lines := []output.Line{{Lead: execution.ID.String(), Fields: []output.Field{{Name: "state", Value: execution.State}, {Name: "matched_kind", Value: match.kind}, {Name: "pending_matches", Value: pending}}}}
+		if execution.ReviewLog != "" {
+			lines[0].Fields = append(lines[0].Fields, output.Field{Name: "review_log", Value: execution.ReviewLog})
+		}
 		actions := []output.NextAction{{Label: "Read the completed result", Argv: []string{"agentctl", "result", execution.ID.String(), "--content"}, Mutates: true, SideEffectClass: output.LocalOperationalWrite, Preconditions: []string{}}}
 		if err := renderer.Success(output.Success{Result: result, Lines: lines, NextActions: actions}); err != nil {
 			return a.fail(renderer, output.Wrap(output.CodeInternal, "write output", false, err))

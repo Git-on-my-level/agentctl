@@ -28,9 +28,14 @@ func putDelegationBinding(tx *bbolt.Tx, execution model.Execution) error {
 }
 
 func decodeExecution(tx *bbolt.Tx, raw []byte, execution *model.Execution) error {
-	if err := json.Unmarshal(raw, execution); err != nil {
+	var row executionRow
+	if err := json.Unmarshal(raw, &row); err != nil {
 		return err
 	}
+	if err := hydrateReviewRecovery(tx.Bucket(bIdempotency).Get([]byte(reviewRecoveryScope+"\x00"+row.ID.String())), &row); err != nil {
+		return err
+	}
+	*execution = row.Execution
 	if err := hydrateChildExitRecheck(tx.Bucket(bIdempotency).Get([]byte(childExitRecheckScope+"\x00"+execution.ID.String())), execution); err != nil {
 		return err
 	}

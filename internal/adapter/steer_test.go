@@ -265,7 +265,13 @@ func TestInterruptResumeSteerContinuesTheSameSession(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	path := fixtureExecutable(t, fakeResumableAgent)
 	a := NewCodex()
-	launched, err := a.Launch(context.Background(), LaunchRequest{Argv: []string{path, "exec", "--json", "--sandbox", "read-only", "-"}, Stdin: []byte("task\n"), PromptDelivery: PromptDeliveryStdin, StartOnly: true})
+	var reviewExits int
+	launched, err := a.Launch(context.Background(), LaunchRequest{
+		Argv:  []string{path, "exec", "--json", "--sandbox", "read-only", "-"},
+		Stdin: []byte("task\n"), PromptDelivery: PromptDeliveryStdin, StartOnly: true,
+		ReviewEvent: func(string, string) {},
+		ReviewExit:  func(ReviewDiagnostics) { reviewExits++ },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,6 +293,13 @@ func TestInterruptResumeSteerContinuesTheSameSession(t *testing.T) {
 	}
 	if steered.Delivery != SteerInterruptResume {
 		t.Fatalf("delivery = %s", steered.Delivery)
+	}
+	resumed := a.(*NativeAdapter).recordFor(steered.Session.Ref)
+	resumed.mu.Lock()
+	hasReviewCallbacks := resumed.launch.ReviewEvent != nil || resumed.launch.ReviewExit != nil
+	resumed.mu.Unlock()
+	if hasReviewCallbacks || reviewExits != 1 {
+		t.Fatal("resumed process inherited the interrupted process's review log")
 	}
 	// A steered session can be steered again: the resumed argv already
 	// selects the session and must not be rejected for that.

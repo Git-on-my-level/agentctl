@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/ids"
 	"github.com/Git-on-my-level/agentctl/internal/model"
 	"github.com/Git-on-my-level/agentctl/internal/testutil"
+	"go.etcd.io/bbolt"
 )
 
 type sequenceGenerator struct{ next map[ids.Type]uint64 }
@@ -64,6 +66,66 @@ func semanticEvent(t *testing.T, adapterName string, projection any) (string, []
 		t.Fatal(err)
 	}
 	return key, canonical
+}
+
+func TestReviewRecoveryLegacyJournalReader(t *testing.T) {
+	ctx := context.Background()
+	journal, _, now := openTestJournal(t)
+	row := sampleExecution(now)
+	row.Adapter, row.State, row.Liveness = "opencode", model.StateFailed, model.LivenessExited
+	row.TerminalAt = &now
+	row.OpenCodeRecovery = &model.OpenCodeRecovery{
+		Kind: model.OpenCodeReview, Attempt: 1, NotBefore: now, ExpiresAt: now.Add(time.Minute),
+	}
+	row, _, err := journal.CreateExecution(ctx, row, contracts.MutationKey{Scope: "execution:create", Key: "review", InputDigest: hash('a')})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, closed := range []bool{false, true} {
+		if closed {
+			row.OpenCodeRecovery.Claimed, row.OpenCodeRecovery.Closed = true, true
+			row, err = journal.UpdateExecution(ctx, row, row.Revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		err = journal.db.View(func(tx *bbolt.Tx) error {
+			raw := tx.Bucket(bExecutions).Get([]byte(row.ID.String()))
+			// Older readers decode directly into Execution and ignore extra fields.
+			var legacy model.Execution
+			if err := json.Unmarshal(raw, &legacy); err != nil {
+				return err
+			}
+			if legacy.OpenCodeRecovery != nil {
+				t.Errorf("legacy reader saw recovery policy %q", legacy.OpenCodeRecovery.Kind)
+			}
+			return legacy.Validate()
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := journal.ListExecutions(ctx, false)
+		if err != nil || len(rows) != 1 || rows[0].OpenCodeRecovery == nil || *rows[0].OpenCodeRecovery != *row.OpenCodeRecovery {
+			t.Fatalf("review schedule did not round-trip: %v", err)
+		}
+	}
+	cutoff := now.Add(time.Hour)
+	opts := CleanupOptions{IncludeUnreconciled: true}
+	plan, err := journal.PlanCleanup(ctx, cutoff, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.ApplyCleanup(ctx, cutoff, plan.PlanDigest, opts); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.db.View(func(tx *bbolt.Tx) error {
+		if tx.Bucket(bIdempotency).Get([]byte(reviewRecoveryScope+"\x00"+row.ID.String())) != nil {
+			t.Fatal("review recovery record retained after cleanup")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestExecutionCRUDIdempotencyAndCAS(t *testing.T) {

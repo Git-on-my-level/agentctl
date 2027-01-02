@@ -39,6 +39,8 @@ const (
 )
 
 var (
+	openCodeLogLine         = regexp.MustCompile(`^(DEBUG|INFO|WARN|WARNING|ERROR|FATAL|TRACE)\s+`)
+	openCodeLogPayload      = regexp.MustCompile(`(?i)\b(?:prompt|answer|text|content|messages|body|payload|env(?:ironment)?|headers|authorization|bearer|api[_-]?key|password|secret|token)\s*["']?\s*[:=]`)
 	secretAssignmentPattern = regexp.MustCompile(`(?i)\b(api[_-]?key|authorization|bearer|password|secret|token)(\s*[:=]?\s+|\s*=\s*)\S+`)
 	urlCredentialPattern    = regexp.MustCompile(`(?i)(https?://)[^/@\s]+@`)
 )
@@ -91,6 +93,12 @@ type outputParser interface {
 }
 
 type processRecord struct {
+	reviewLastOutput       time.Time
+	reviewTimeoutHint      bool
+	reviewDebugBytes       int
+	reviewLogError         *diagnostic.Stderr
+	reviewLogFatal         bool
+	reviewLogTransient     bool
 	mu                     sync.Mutex
 	cmd                    *exec.Cmd
 	parser                 outputParser
@@ -176,11 +184,27 @@ type processRecord struct {
 	lastTurn *Result
 }
 
+// OpenCode logs can include request bodies and credentials after the diagnostic.
+func OpenCodeDiagnosticPrefix(message string) string {
+	if payload := openCodeLogPayload.FindStringIndex(message); payload != nil {
+		return message[:payload[0]]
+	}
+	return message
+}
+
 func (p *processRecord) ingest(line []byte, stderr bool) {
 	if len(bytes.TrimSpace(line)) == 0 {
 		return
 	}
 	p.mu.Lock()
+	if p.launch.ReviewExit != nil {
+		p.reviewLastOutput = time.Now()
+		// Only inspect diagnostic frames. Answer text can discuss timeouts.
+		if stderr || bytes.Contains(line, []byte(`"error"`)) {
+			prefix := strings.ToLower(string(line[:min(len(line), 4096)]))
+			p.reviewTimeoutHint = p.reviewTimeoutHint || strings.Contains(prefix, "timeout") || strings.Contains(prefix, "timed out")
+		}
+	}
 	if p.maxOutput <= 0 {
 		p.maxOutput = defaultOutputLimit
 	}
@@ -198,7 +222,30 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 			p.outputPrefix = append(p.outputPrefix, part...)
 		}
 	}
-	overLimit := p.stdoutBytes+p.stderrBytes > p.maxOutput
+	// Keep verbose logs outside the answer budget and normal stderr parser.
+	if stderr && p.launch.ReviewEvent != nil {
+		message := string(line[:min(len(line), 4096)])
+		p.launch.ReviewEvent("stderr", message)
+		if level := openCodeLogLine.FindStringSubmatch(message); level != nil {
+			p.reviewDebugBytes += len(line)
+			if level[1] == "ERROR" || level[1] == "FATAL" {
+				prefix := OpenCodeDiagnosticPrefix(message)
+				fatal := level[1] == "FATAL"
+				if d := diagnostic.FromStderrLine([]byte(prefix), "opencode"); d.Code != "unclassified" && (p.reviewLogError == nil || p.reviewLogTransient || fatal && !p.reviewLogFatal) {
+					p.reviewLogError = d
+					p.reviewLogFatal = fatal
+					// A provider may recover from a reset. A fatal log or a
+					// persistent cause like permission denial survives progress.
+					lowerPrefix := strings.ToLower(prefix)
+					p.reviewLogTransient = !fatal && d.Code == "network" &&
+						(strings.Contains(lowerPrefix, "connection reset") || strings.Contains(lowerPrefix, "econnreset"))
+				}
+			}
+			p.mu.Unlock()
+			return
+		}
+	}
+	overLimit := p.stdoutBytes+p.stderrBytes-p.reviewDebugBytes > p.maxOutput
 	if overLimit {
 		p.addParseWarningLocked(diagnosticStreamLimitExceeded)
 	}
@@ -215,6 +262,12 @@ func (p *processRecord) ingest(line []byte, stderr bool) {
 		}
 	} else {
 		obs = p.parser.Parse(line, false)
+		if p.launch.ReviewEvent != nil {
+			switch obs.SourceState {
+			case "opencode.step_start", "opencode.step_finish", "opencode.retry", "opencode.error", "malformed_output":
+				p.launch.ReviewEvent(obs.SourceState, obs.Error)
+			}
+		}
 		if p.parser != nil && p.parser.Name() == "codex-json" {
 			if obs.TokenUsage != nil {
 				p.mu.Lock()
@@ -530,6 +583,13 @@ func (p *processRecord) ingestObservationLocked(obs parsedObservation) {
 	openCodeRetryAdvanced := obs.SourceState == "opencode.text" && p.opencodeHTTPStatus == 429
 	if strings.HasPrefix(obs.SourceState, "opencode.") {
 		p.sawOpenCode = true
+		// Buffered stdout can arrive after a terminal stderr error. Only
+		// transient network diagnostics can be cleared by progress.
+		if p.reviewLogTransient &&
+			(obs.SourceState == "opencode.retry" || obs.SourceState == "opencode.step_start" || obs.SourceState == "opencode.text") {
+			p.reviewLogError = nil
+			p.reviewLogTransient = false
+		}
 		switch obs.SourceState {
 		case "opencode.retry", "opencode.error":
 			p.opencodeHTTPStatus, _ = obs.Data["http_status"].(int64)
@@ -1003,6 +1063,11 @@ func (p *processRecord) finish(err error) {
 			p.result = p.zcodeFailureResultLocked()
 		}
 	}
+	// Use a recognized terminal log error as a fallback for ordinary stderr.
+	if !p.cancelled && p.reviewLogError != nil && (*p.exitCode != 0 || p.result != nil && p.result.State == StateFailed) &&
+		(p.stderrDiagnostic == nil || p.stderrDiagnostic.Code == "unclassified") {
+		p.stderrDiagnostic = p.reviewLogError
+	}
 	// A recognized stderr cause (authentication, network, capacity) is more
 	// actionable than "no events"; only unexplained early exits get this code.
 	if p.result == nil && p.parser != nil && p.parser.Name() == "opencode-json" && !p.sawOpenCode && !p.cancelled && (p.stderrDiagnostic == nil || p.stderrDiagnostic.Code == "unclassified") {
@@ -1095,6 +1160,26 @@ func (p *processRecord) finish(err error) {
 		} else {
 			p.result.UsageWindow = codexUsageWindow(p.codexHome, threadID)
 		}
+	}
+	if p.launch.ReviewExit != nil {
+		last := p.reviewLastOutput
+		if last.IsZero() {
+			last = p.startedAt
+		}
+		stream := ReviewDiagnostics{
+			State: p.result.State, ExitCode: p.exitCode, ElapsedMS: time.Since(p.startedAt).Milliseconds(),
+			LastOutputMS: last.Sub(p.startedAt).Milliseconds(), StdoutBytes: p.stdoutBytes, StderrBytes: p.stderrBytes,
+			ProviderClass: p.opencodeProviderErrorType, TimeoutHint: p.reviewTimeoutHint || p.opencodeProviderErrorType == "provider.timeout", Cancelled: p.cancelled || *p.exitCode == 130 || *p.exitCode == 143,
+		}
+		if *p.exitCode == -1 && p.cmd != nil && p.cmd.ProcessState != nil {
+			stream.Signal, _ = strings.CutPrefix(p.cmd.ProcessState.String(), "signal: ")
+		}
+		if p.stderrDiagnostic != nil {
+			stream.StderrClass = p.stderrDiagnostic.Code
+		}
+		p.result.Review = &stream
+		p.launch.ReviewExit(stream)
+		p.launch.ReviewExit = nil
 	}
 	applyParseWarning(p.result, p.parseWarnings)
 	p.updatedAt = time.Now().UTC()
@@ -1504,7 +1589,13 @@ func (a *NativeAdapter) Launch(ctx context.Context, req LaunchRequest) (LaunchRe
 		acp = session
 		argv = acpExecArgv(argv)
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
+	// Keep the pinned recipe and parser invocation intact. These flags are
+	// launch-only and precede the prompt and any continuation separator.
+	execArgv := argv
+	if req.ReviewEvent != nil && a.Name() == "opencode" && len(argv) > 1 && argv[1] == "run" {
+		execArgv = append([]string{argv[0], "run", "--print-logs", "--log-level", "debug"}, argv[2:]...)
+	}
+	cmd := exec.Command(execArgv[0], execArgv[1:]...)
 	if req.Cwd != "" {
 		cmd.Dir = req.Cwd
 	}
@@ -2371,6 +2462,9 @@ func (a *NativeAdapter) Steer(ctx context.Context, req SteerRequest) (SteerResul
 		return SteerResult{}, capabilityError(CapabilitySteer, err.Error())
 	}
 	next := launch
+	// The interrupted process owns the review log. Avoid requesting debug
+	// output for a closed sink on the replacement process.
+	next.ReviewEvent, next.ReviewExit = nil, nil
 	next.StartOnly = true
 	if next.Argv, next.PromptArgs, next.Stdin, err = attachPrompt(argv, launch.PromptDelivery, req.Message); err != nil {
 		return SteerResult{}, err
