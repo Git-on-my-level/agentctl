@@ -18,8 +18,13 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Git-on-my-level/agentctl/internal/config"
 )
 
 const (
@@ -29,6 +34,8 @@ const (
 	maxManifestBytes = 1 << 20
 	maxSkillBytes    = 16 << 20
 	maxSkillFiles    = 512
+	maxRetiredSkills = 512
+	maxRetiredReason = 512
 )
 
 var skillNamePattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
@@ -47,6 +54,17 @@ var (
 type Manifest struct {
 	SchemaVersion int     `json:"schema_version"`
 	Skills        []Skill `json:"skills"`
+	// Retired is optional in v1. Binaries that predate it reject the manifest
+	// as an unknown field and keep their last applied Hub commit.
+	Retired []Retired `json:"retired,omitempty"`
+}
+
+// Retired is a tombstone: the name must not be installed again, and existing
+// unchanged managed copies may be pruned.
+type Retired struct {
+	Name   string `json:"name"`
+	Since  string `json:"since"`
+	Reason string `json:"reason"`
 }
 
 type Skill struct {
@@ -67,6 +85,16 @@ type Options struct {
 	Home              string
 	DetectedHarnesses []string
 	ProposalRoot      string
+	// PruneHarnesses limits the prune scan. Empty scans every canonical root,
+	// including roots of harnesses that are no longer detected.
+	PruneHarnesses []string
+	// AutoPruneRetired lets ReconcileAutoClean move clean copies of explicitly
+	// retired names to the backup directory, stamped with Now.
+	AutoPruneRetired bool
+	Now              time.Time
+	// Git reads the pinned checkout's local history when a drifted copy is no
+	// longer in the manifest. Nil uses the native Git binary.
+	Git config.SourceGit
 }
 
 type Action struct {
@@ -89,6 +117,8 @@ type Report struct {
 	Applied        int      `json:"applied"`
 	Unsupported    int      `json:"unsupported"`
 	Conflicts      int      `json:"conflicts"`
+	// Pruned is carried beside the report; the report v1 JSON is unchanged.
+	Pruned []PrunedCopy `json:"-"`
 }
 
 type marker struct {
@@ -237,6 +267,16 @@ func reconcile(options Options, autoClean bool) (Report, error) {
 		return report, err
 	}
 	final.Applied = report.Applied
+	if autoClean && options.AutoPruneRetired {
+		now := options.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
+		final.Pruned, err = pruneRetiredClean(options, now)
+		if err != nil {
+			return final, fmt.Errorf("prune retired skills: %w", err)
+		}
+	}
 	return final, nil
 }
 
@@ -353,6 +393,35 @@ func validateManifest(manifest Manifest) error {
 			targetSeen[target] = true
 		}
 		skill.Targets = uniqueSorted(skill.Targets)
+	}
+	return validateRetired(manifest.Retired, seen)
+}
+
+func validateRetired(entries []Retired, selected map[string]bool) error {
+	if len(entries) > maxRetiredSkills {
+		return fmt.Errorf("skill-pack retires more than %d skills", maxRetiredSkills)
+	}
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		if !skillNamePattern.MatchString(entry.Name) {
+			return fmt.Errorf("retired skill name %q must be a lowercase hyphenated slug", entry.Name)
+		}
+		if selected[entry.Name] {
+			return fmt.Errorf("skill %q is both selected and retired", entry.Name)
+		}
+		if seen[entry.Name] {
+			return fmt.Errorf("duplicate retired skill name %q", entry.Name)
+		}
+		if reason, reserved := reservedSkillNames[entry.Name]; reserved {
+			return fmt.Errorf("retired skill name %q is reserved: %s", entry.Name, reason)
+		}
+		seen[entry.Name] = true
+		if _, err := time.Parse(time.DateOnly, entry.Since); err != nil {
+			return fmt.Errorf("retired skill %q requires a since date in YYYY-MM-DD form", entry.Name)
+		}
+		if strings.TrimSpace(entry.Reason) == "" || utf8.RuneCountInString(entry.Reason) > maxRetiredReason || strings.ContainsFunc(entry.Reason, unicode.IsControl) {
+			return fmt.Errorf("retired skill %q requires a single-line reason of at most %d characters", entry.Name, maxRetiredReason)
+		}
 	}
 	return nil
 }

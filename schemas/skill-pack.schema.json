@@ -12,9 +12,36 @@
       "type": "array",
       "maxItems": 128,
       "items": { "$ref": "#/$defs/skill" }
+    },
+    "retired": {
+      "description": "Optional tombstones. A retired name must not also appear in skills. Binaries that predate this field reject the manifest.",
+      "type": "array",
+      "maxItems": 512,
+      "items": { "$ref": "#/$defs/retired" }
     }
   },
   "$defs": {
+    "retired": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "since", "reason"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "since": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      }
+    },
     "skill": {
       "type": "object",
       "additionalProperties": false,

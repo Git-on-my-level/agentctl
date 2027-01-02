@@ -1,0 +1,300 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentctl:schema:skill-prune-report:v1",
+  "x-agentctl-docs": "../docs/managed-skills.md",
+  "title": "agentctl managed skill prune plan and result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "operation",
+    "source",
+    "manifest_sha256",
+    "harnesses",
+    "entries",
+    "skipped",
+    "clean",
+    "drifted",
+    "unmarked",
+    "digest",
+    "applied",
+    "reason",
+    "pruned"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "operation": {
+      "const": "prune"
+    },
+    "source": {
+      "$ref": "#/$defs/source"
+    },
+    "manifest_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "harnesses": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "antigravity",
+          "claude",
+          "codex",
+          "cursor",
+          "hermes",
+          "omp"
+        ]
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/entry"
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/skipped"
+      }
+    },
+    "clean": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "drifted": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unmarked": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "digest": {
+      "$ref": "#/$defs/sha256"
+    },
+    "applied": {
+      "type": "boolean"
+    },
+    "reason": {
+      "enum": [
+        "planned",
+        "pruned",
+        "already_applied",
+        "nothing_to_prune"
+      ]
+    },
+    "applied_digest": {
+      "$ref": "#/$defs/sha256"
+    },
+    "pruned": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/pruned"
+      }
+    },
+    "receipt_path": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository_root",
+        "remote",
+        "commit",
+        "manifest_path"
+      ],
+      "properties": {
+        "repository_root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "remote": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+        },
+        "manifest_path": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "retired": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "since",
+        "reason"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "since": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "skill",
+        "selection",
+        "state",
+        "harnesses",
+        "destination"
+      ],
+      "properties": {
+        "skill": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "selection": {
+          "enum": [
+            "retired",
+            "unselected"
+          ]
+        },
+        "state": {
+          "enum": [
+            "clean",
+            "drifted",
+            "unmarked"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "harnesses": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "antigravity",
+              "claude",
+              "codex",
+              "cursor",
+              "hermes",
+              "omp"
+            ]
+          }
+        },
+        "destination": {
+          "type": "string",
+          "minLength": 1
+        },
+        "marker_content_sha256": {
+          "type": "string",
+          "minLength": 1
+        },
+        "installed_content_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "source_remote": {
+          "type": "string"
+        },
+        "source_commit": {
+          "type": "string"
+        },
+        "retired": {
+          "$ref": "#/$defs/retired"
+        }
+      }
+    },
+    "skipped": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "reason"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "pruned": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "skill",
+        "selection",
+        "harnesses",
+        "destination",
+        "backup_path",
+        "content_sha256"
+      ],
+      "properties": {
+        "skill": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "selection": {
+          "enum": [
+            "retired",
+            "unselected"
+          ]
+        },
+        "harnesses": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "antigravity",
+              "claude",
+              "codex",
+              "cursor",
+              "hermes",
+              "omp"
+            ]
+          }
+        },
+        "destination": {
+          "type": "string",
+          "minLength": 1
+        },
+        "backup_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "content_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    }
+  }
+}

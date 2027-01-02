@@ -16,6 +16,13 @@ import (
 	"github.com/Git-on-my-level/agentctl/internal/config"
 )
 
+const backupStampLayout = "20060102T150405Z"
+
+// skillBackupRoot is shared by restore and prune.
+func skillBackupRoot(home string) string {
+	return filepath.Join(home, ".local", "share", "agentctl", "skill-backups")
+}
+
 type DriftFile struct {
 	Path        string `json:"path"`
 	State       string `json:"state"`
@@ -48,10 +55,11 @@ type DriftProposal struct {
 }
 
 func ReviewDrift(options Options, name, harness string) (DriftReview, error) {
-	action, skill, err := resolveDrift(options, name, harness)
+	target, err := resolveDrift(context.Background(), options, name, harness)
 	if err != nil {
 		return DriftReview{}, err
 	}
+	action, skill := target.action, target.skill
 	local, _, err := readInstalledTree(action.Destination)
 	if err != nil {
 		return DriftReview{}, err
@@ -60,10 +68,11 @@ func ReviewDrift(options Options, name, harness string) (DriftReview, error) {
 }
 
 func RestoreDrift(options Options, name, harness string, apply bool, now time.Time) (DriftRestore, error) {
-	action, skill, err := resolveDrift(options, name, harness)
+	target, err := resolveDrift(context.Background(), options, name, harness)
 	if err != nil {
 		return DriftRestore{}, err
 	}
+	action, skill := target.action, target.skill
 	local, _, err := readInstalledTree(action.Destination)
 	if err != nil {
 		return DriftRestore{}, err
@@ -80,11 +89,12 @@ func RestoreDrift(options Options, name, harness string, apply bool, now time.Ti
 	defer lock.Close()
 	// Re-resolve under the mutation lock so a concurrent local edit cannot be
 	// overwritten based on stale review evidence.
-	action, skill, err = resolveDrift(options, name, harness)
+	target, err = resolveDrift(context.Background(), options, name, harness)
 	if err != nil {
 		return result, err
 	}
-	backupRoot := filepath.Join(options.Home, ".local", "share", "agentctl", "skill-backups", now.UTC().Format("20060102T150405Z"), strings.Join(action.Harnesses, "+"), name)
+	action, skill = target.action, target.skill
+	backupRoot := filepath.Join(skillBackupRoot(options.Home), now.UTC().Format(backupStampLayout), strings.Join(action.Harnesses, "+"), name)
 	if _, err := os.Lstat(backupRoot); err == nil {
 		return result, fmt.Errorf("%w: backup destination already exists", ErrConflict)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -93,11 +103,7 @@ func RestoreDrift(options Options, name, harness string, apply bool, now time.Ti
 	if err := copyInstalledTree(action.Destination, backupRoot); err != nil {
 		return result, err
 	}
-	_, _, manifestDigest, _, err := load(options.Source)
-	if err != nil {
-		return result, err
-	}
-	if err := writeSkill(action.Destination, skill, action.Harnesses, options.Source, manifestDigest); err != nil {
+	if err := writeSkill(action.Destination, skill, target.markerHarnesses, target.source, target.manifestDigest); err != nil {
 		return result, err
 	}
 	result.BackupPath, result.Applied = backupRoot, true
@@ -105,24 +111,17 @@ func RestoreDrift(options Options, name, harness string, apply bool, now time.Ti
 }
 
 func ProposeDrift(ctx context.Context, git config.SourceGit, options Options, name, harness string, apply bool, now time.Time) (DriftProposal, error) {
-	action, _, err := resolveDrift(options, name, harness)
+	if options.Git == nil {
+		options.Git = git
+	}
+	target, err := resolveDrift(ctx, options, name, harness)
 	if err != nil {
 		return DriftProposal{}, err
 	}
+	action, skill := target.action, target.skill
 	local, _, err := readInstalledTree(action.Destination)
 	if err != nil {
 		return DriftProposal{}, err
-	}
-	_, manifest, _, prepared, err := load(options.Source)
-	if err != nil {
-		return DriftProposal{}, err
-	}
-	var skill preparedSkill
-	for _, candidate := range prepared {
-		if candidate.Name == name {
-			skill = candidate
-			break
-		}
 	}
 	review := DriftReview{Skill: name, Harnesses: action.Harnesses, Destination: action.Destination, State: action.State, Reason: action.Reason, Files: compareAssets(skill.Assets, local)}
 	result := DriftProposal{Review: review}
@@ -160,21 +159,11 @@ func ProposeDrift(ctx context.Context, git config.SourceGit, options Options, na
 			_, _ = git.Run(context.Background(), options.Source.RepositoryRoot, "branch", "-D", branch)
 		}
 	}()
-	path := ""
-	for _, declared := range manifest.Skills {
-		if declared.Name == name {
-			path = declared.Path
-			break
-		}
-	}
-	if path == "" {
-		return result, errors.New("skill is absent from the pinned manifest")
-	}
-	target := filepath.Join(proposalRoot, filepath.FromSlash(path))
-	if err := os.RemoveAll(target); err != nil {
+	proposed := filepath.Join(proposalRoot, filepath.FromSlash(skill.Path))
+	if err := os.RemoveAll(proposed); err != nil {
 		return result, err
 	}
-	if err := copyInstalledTree(action.Destination, target); err != nil {
+	if err := copyInstalledTree(action.Destination, proposed); err != nil {
 		return result, err
 	}
 	if _, _, _, _, err := load(Source{RepositoryRoot: proposalRoot, Remote: options.Source.Remote, Commit: options.Source.Commit, ManifestPath: options.Source.ManifestPath}); err != nil {
@@ -185,13 +174,23 @@ func ProposeDrift(ctx context.Context, git config.SourceGit, options Options, na
 	return result, nil
 }
 
-func resolveDrift(options Options, name, harness string) (Action, preparedSkill, error) {
+// driftTarget is one drifted copy with the reviewed content and provenance it
+// is compared with and restored to.
+type driftTarget struct {
+	action          Action
+	skill           preparedSkill
+	source          Source
+	manifestDigest  string
+	markerHarnesses []string
+}
+
+func resolveDrift(ctx context.Context, options Options, name, harness string) (driftTarget, error) {
 	if !skillNamePattern.MatchString(name) {
-		return Action{}, preparedSkill{}, fmt.Errorf("%w: invalid skill name", ErrInvalidInput)
+		return driftTarget{}, fmt.Errorf("%w: invalid skill name", ErrInvalidInput)
 	}
 	report, err := Plan(options)
 	if err != nil {
-		return Action{}, preparedSkill{}, err
+		return driftTarget{}, err
 	}
 	var matches []Action
 	for _, action := range report.Actions {
@@ -204,21 +203,124 @@ func resolveDrift(options Options, name, harness string) (Action, preparedSkill,
 		matches = append(matches, action)
 	}
 	if len(matches) == 0 {
-		return Action{}, preparedSkill{}, fmt.Errorf("%w: skill %q has no matching managed drift", ErrConflict, name)
+		return resolveUnselectedDrift(ctx, options, name, harness)
 	}
 	if len(matches) != 1 {
-		return Action{}, preparedSkill{}, fmt.Errorf("%w: skill %q is drifted in multiple roots; select --harness", ErrConflict, name)
+		return driftTarget{}, fmt.Errorf("%w: skill %q is drifted in multiple roots; select --harness", ErrConflict, name)
 	}
 	_, _, _, prepared, err := load(options.Source)
 	if err != nil {
-		return Action{}, preparedSkill{}, err
+		return driftTarget{}, err
 	}
 	for _, skill := range prepared {
 		if skill.Name == name {
-			return matches[0], skill, nil
+			return driftTarget{action: matches[0], skill: skill, source: options.Source, manifestDigest: report.ManifestSHA256, markerHarnesses: matches[0].Harnesses}, nil
 		}
 	}
-	return Action{}, preparedSkill{}, errors.New("skill missing from prepared pack")
+	return driftTarget{}, errors.New("skill missing from prepared pack")
+}
+
+// resolveUnselectedDrift handles a drifted copy whose skill was retired or left
+// the selection. The pinned tree no longer has to contain it, so the baseline
+// is the revision its marker records. Restoring that baseline makes the copy
+// clean, and the next prune plan can then move it.
+func resolveUnselectedDrift(ctx context.Context, options Options, name, harness string) (driftTarget, error) {
+	options.PruneHarnesses = nil
+	report, err := planPrune(options)
+	if err != nil {
+		return driftTarget{}, err
+	}
+	var matches []PruneEntry
+	for _, entry := range report.Entries {
+		if entry.Skill == name && entry.State == PruneDrifted && (harness == "" || containsString(entry.Harnesses, harness)) {
+			matches = append(matches, entry)
+		}
+	}
+	if len(matches) == 0 {
+		return driftTarget{}, fmt.Errorf("%w: skill %q has no matching managed drift", ErrConflict, name)
+	}
+	if len(matches) != 1 {
+		paths := make([]string, 0, len(matches))
+		for _, entry := range matches {
+			paths = append(paths, entry.Destination)
+		}
+		return driftTarget{}, fmt.Errorf("%w: skill %q is drifted in multiple places (%s); select --harness", ErrConflict, name, strings.Join(paths, ", "))
+	}
+	entry := matches[0]
+	skill, err := loadRecordedSkill(ctx, options, entry.marker)
+	if err != nil {
+		return driftTarget{}, err
+	}
+	return driftTarget{
+		action: Action{Skill: name, Harnesses: entry.Harnesses, Destination: entry.Destination, State: entry.State, Reason: entry.Reason, Digest: skill.Digest},
+		skill:  skill, source: Source{Remote: entry.marker.SourceRemote, Commit: entry.marker.SourceCommit},
+		manifestDigest: entry.marker.ManifestSHA256, markerHarnesses: entry.marker.Harnesses,
+	}, nil
+}
+
+// loadRecordedSkill reads the marker's revision from the pinned checkout's
+// local object store, without network access. Only a tree whose digest equals
+// the marker's is accepted, so the directory name is a hint and not a proof.
+func loadRecordedSkill(ctx context.Context, options Options, recorded marker) (preparedSkill, error) {
+	unavailable := func(cause string) (preparedSkill, error) {
+		return preparedSkill{}, fmt.Errorf("%w: reviewed content of skill %q at commit %q is not available in the Skill Hub checkout: %s", ErrConflict, recorded.Skill, recorded.SourceCommit, cause)
+	}
+	if !commitPattern.MatchString(recorded.SourceCommit) {
+		return unavailable("marker records no full commit")
+	}
+	git := options.Git
+	if git == nil {
+		git = config.NativeSourceGit{}
+	}
+	root := options.Source.RepositoryRoot
+	listing, err := git.Run(ctx, root, "ls-tree", "-r", "-z", "--full-tree", recorded.SourceCommit)
+	if err != nil {
+		return unavailable(err.Error())
+	}
+	type blob struct{ mode, object, path string }
+	var blobs []blob
+	for _, line := range strings.Split(string(listing), "\x00") {
+		header, path, found := strings.Cut(line, "\t")
+		fields := strings.Fields(header)
+		if found && len(fields) == 3 {
+			blobs = append(blobs, blob{mode: fields[0], object: fields[2], path: path})
+		}
+	}
+	for _, candidate := range blobs {
+		if !strings.HasSuffix("/"+candidate.path, "/"+recorded.Skill+"/SKILL.md") {
+			continue
+		}
+		directory := strings.TrimSuffix(candidate.path, "/SKILL.md")
+		assets, total, valid := []fileAsset{}, 0, true
+		for _, file := range blobs {
+			relative, inside := strings.CutPrefix(file.path, directory+"/")
+			if !inside {
+				continue
+			}
+			if (file.mode != "100644" && file.mode != "100755") || len(assets) >= maxSkillFiles {
+				valid = false
+				break
+			}
+			data, err := git.Run(ctx, root, "cat-file", "blob", file.object)
+			if err != nil {
+				return unavailable(err.Error())
+			}
+			if total += len(data); total > maxSkillBytes {
+				valid = false
+				break
+			}
+			mode := fs.FileMode(0o600)
+			if file.mode == "100755" {
+				mode = 0o700
+			}
+			assets = append(assets, fileAsset{Path: relative, Mode: mode, Data: data})
+		}
+		sort.Slice(assets, func(i, j int) bool { return assets[i].Path < assets[j].Path })
+		if valid && digestAssets(assets) == recorded.ContentSHA256 {
+			return preparedSkill{Skill: Skill{Name: recorded.Skill, Path: directory}, Assets: assets, Digest: recorded.ContentSHA256}, nil
+		}
+	}
+	return unavailable("no tree matches the marker's content digest")
 }
 
 func compareAssets(hub, local []fileAsset) []DriftFile {

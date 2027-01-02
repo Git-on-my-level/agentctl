@@ -262,7 +262,11 @@ func (a *app) updateCommand(ctx context.Context, renderer output.Renderer, c com
 			}
 			return problem
 		}
-		_ = renderer.Success(output.Success{Result: map[string]any{"binary": result, "skills": skills}, Lines: []output.Line{{Lead: "update.binary", Fields: []output.Field{{Name: "current_version", Value: result.CurrentVersion}, {Name: "installed_version", Value: result.InstalledVersion}, {Name: "updated", Value: result.Updated}}}, {Lead: "update.skills", Fields: []output.Field{{Name: "healthy", Value: skills.Healthy}, {Name: "applied", Value: skills.Applied}, {Name: "conflicts", Value: skills.Conflicts}}}}})
+		applied := map[string]any{"binary": result, "skills": skills}
+		if len(skills.Pruned) != 0 {
+			applied["skills_pruned"] = skills.Pruned
+		}
+		_ = renderer.Success(output.Success{Result: applied, Lines: append([]output.Line{{Lead: "update.binary", Fields: []output.Field{{Name: "current_version", Value: result.CurrentVersion}, {Name: "installed_version", Value: result.InstalledVersion}, {Name: "updated", Value: result.Updated}}}, {Lead: "update.skills", Fields: []output.Field{{Name: "healthy", Value: skills.Healthy}, {Name: "applied", Value: skills.Applied}, {Name: "conflicts", Value: skills.Conflicts}}}}, prunedLines(skills.Pruned)...)})
 		return nil
 	default:
 		return output.NewError(output.CodeUsage, "usage: agentctl update status|now [--allow-live-owners]|policy auto|notify|off", false)
@@ -404,7 +408,7 @@ func (a *app) applySkillsAutoClean(ctx context.Context, home string, selection s
 	if err != nil {
 		return skillpack.Report{}, err
 	}
-	return skillpack.ReconcileAutoClean(skillpack.Options{Source: skillpack.SourceFromHubStatus(updated.Status), Home: home, DetectedHarnesses: detected})
+	return skillpack.ReconcileAutoClean(skillpack.Options{Source: skillpack.SourceFromHubStatus(updated.Status), Home: home, DetectedHarnesses: detected, AutoPruneRetired: true, Now: a.currentTime()})
 }
 
 // recordSkillsUpdateAttempt makes the daily worker's outcome durable. The
@@ -412,7 +416,7 @@ func (a *app) applySkillsAutoClean(ctx context.Context, home string, selection s
 // cache once refused every update for a day while nothing said so. Recording
 // is best effort and never changes the update result.
 func (a *app) recordSkillsUpdateAttempt(ctx context.Context, home string, selection skillpack.HubSelection, explicit bool, report skillpack.Report, err error) {
-	attempt := skillpack.UpdateAttempt{AttemptedAt: a.currentTime(), Trigger: "auto", Succeeded: err == nil, Healthy: err == nil && report.Healthy, Conflicts: report.Conflicts}
+	attempt := skillpack.UpdateAttempt{AttemptedAt: a.currentTime(), Trigger: "auto", Succeeded: err == nil, Healthy: err == nil && report.Healthy, Conflicts: report.Conflicts, Pruned: report.Pruned}
 	if normalized, selectionErr := skillpack.NormalizeHubSelection(selection); selectionErr == nil {
 		attempt.SelectionDigest = skillSelectionDigest(normalized)
 	}
