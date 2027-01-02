@@ -43,6 +43,8 @@ const (
 // nearly full from winning on a short reset.
 const HeadroomFloor = 0.05
 
+const minRankingResetCredit = 0.05
+
 // Reason says why a candidate was chosen. Values are stable identifiers.
 const (
 	ReasonSoonestReset           = "soonest_reset"
@@ -587,7 +589,7 @@ func evaluateScored(candidate Candidate, input Input, budget *drainBudget, scori
 
 	// An expiring banked reset credit can pull the deadline earlier than the
 	// weekly reset when it expires sooner.
-	if credits > 0 && creditExpiry != nil && creditExpiry.After(input.Now) {
+	if credits >= minRankingResetCredit && creditExpiry != nil && creditExpiry.After(input.Now) {
 		if evaluation.rankingReset == nil || creditExpiry.Before(*evaluation.rankingReset) {
 			evaluation.rankingReset = creditExpiry
 			if bestPrimary != nil && evaluation.rankingPressure == nil {
@@ -611,7 +613,7 @@ func evaluateScored(candidate Candidate, input Input, budget *drainBudget, scori
 
 		ceilingRat := decimalRatio(effectiveCeiling)
 		for i := range primary {
-			if primary[i].ratio >= 1 || primary[i].exactPressure.Cmp(ceilingRat) >= 0 {
+			if primary[i].ratio >= 1 || primary[i].exactPressure.Cmp(ceilingRat) >= 0 || primary[i].exactPressure.Cmp(budget.pressureLimit) > 0 {
 				primaryOK = false
 				break
 			}
@@ -629,7 +631,7 @@ func evaluateScored(candidate Candidate, input Input, budget *drainBudget, scori
 	shortCeiling := roundCeiling(scoring.ShortWindowCeiling)
 	shortRat := decimalRatio(shortCeiling)
 	for _, w := range burst {
-		if w.exactPressure.Cmp(shortRat) < 0 {
+		if w.exactPressure.Cmp(shortRat) < 0 && w.exactPressure.Cmp(budget.pressureLimit) <= 0 {
 			continue
 		}
 		burstOK = false

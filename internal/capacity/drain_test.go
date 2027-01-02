@@ -110,3 +110,45 @@ func TestDrainUsesLegacyPolicyWhenAWindowIsStale(t *testing.T) {
 		t.Fatalf("excluded stale window triggered fallback: %+v", got)
 	}
 }
+
+func TestScoredDrainProjectedCost(t *testing.T) {
+	scoring := DefaultScoringPolicy()
+	scoring.BankedResetUnlockDays = 10
+	scoring.ShortWindowCeiling = 1
+	expiry := testNow.Add(time.Hour)
+	for _, name := range []string{"weekly", "5h"} {
+		a := weekly("a", .2)
+		a.ResetCreditsAvailable, a.ResetCreditsNextExpiresAt = 1, &expiry
+		if name == "5h" {
+			a.Windows = append(a.Windows, Window{Name: name, ResetsAt: &expiry})
+		}
+		w := &a.Windows[len(a.Windows)-1]
+		in := drainInput(factsWith(a, weekly("b", .4)), Candidate{Account: "a"}, Candidate{Account: "b"})
+		in.Scoring = &scoring
+		w.UsedRatio = .97
+		if got := Select(in); got.Evaluations[0].Eligible || got.Index != 1 {
+			t.Errorf("%s allowed above budget", name)
+		}
+		w.UsedRatio = .96
+		if got := Select(in); !got.Evaluations[0].Eligible {
+			t.Errorf("%s rejected at budget", name)
+		}
+	}
+}
+
+func TestScoredDrainCreditDeadline(t *testing.T) {
+	scoring := DefaultScoringPolicy()
+	a, b := weekly("a", .8), weekly("b", .4)
+	expiry, soon := testNow.Add(time.Hour), testNow.Add(24*time.Hour)
+	a.ResetCreditsAvailable, a.ResetCreditsNextExpiresAt = 1e-9, &expiry
+	b.Windows[0].ResetsAt = &soon
+	in := drainInput(factsWith(a, b), Candidate{Account: "a", Provider: "codex"}, Candidate{Account: "b", Provider: "codex"})
+	in.Scoring = &scoring
+	if got := Select(in); got.Index != 1 {
+		t.Errorf("selected %d", got.Index)
+	}
+	in.Facts.Accounts[0].ResetCreditsAvailable = 1
+	if got := Select(in); got.Index != 0 {
+		t.Errorf("full credit selected %d", got.Index)
+	}
+}
