@@ -538,6 +538,9 @@ func (b journalSupervisorOutbox) MarkAcknowledged(ctx context.Context, id string
 func (b journalSupervisorOutbox) ScheduleRetry(ctx context.Context, id string, next time.Time, reason string) error {
 	return b.withJournal(ctx, false, func(journal *store.Journal) error { return journal.Retry(ctx, id, next, reason) })
 }
+func (b journalSupervisorOutbox) Pause(ctx context.Context, id, reason string) error {
+	return b.withJournal(ctx, false, func(j *store.Journal) error { return j.PauseDelivery(ctx, id, reason) })
+}
 func (b journalSupervisorOutbox) MarkDeadLetter(ctx context.Context, id, reason string) error {
 	return b.withJournal(ctx, false, func(journal *store.Journal) error { return journal.DeadLetter(ctx, id, reason) })
 }
@@ -661,7 +664,10 @@ func (t callbackTransport) Deliver(ctx context.Context, record agentruntime.Outb
 			if response.StatusCode < 200 || response.StatusCode > 299 {
 				classifyErr = nil
 			}
-			if callback.ClassifyDelivery(response.StatusCode, classifyErr) == callback.RetryDeadLetter {
+			switch callback.ClassifyDelivery(response.StatusCode, classifyErr) {
+			case callback.RetryPaused:
+				return &supervisor.PausedDeliveryError{Err: err}
+			case callback.RetryDeadLetter:
 				return &supervisor.PermanentDeliveryError{Err: err}
 			}
 			return &supervisor.RetryableDeliveryError{Err: err}

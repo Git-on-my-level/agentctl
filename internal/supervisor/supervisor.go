@@ -774,6 +774,16 @@ func (s *Supervisor) drainOutboxWith(ctx context.Context, deps Dependencies) Del
 			s.recordError(err)
 			break
 		}
+		var paused *PausedDeliveryError
+		if pauser, ok := deps.Outbox.(DeliveryPauser); ok && errors.As(err, &paused) {
+			if pauseErr := pauser.Pause(ctx, entry.ID, boundedError(err)); pauseErr != nil {
+				report.Failures = append(report.Failures, DeliveryFailure{DeliveryID: entry.ID, Attempt: attempt, Action: "pause", Error: boundedError(pauseErr)})
+				s.recordError(pauseErr)
+			} else {
+				report.Paused++
+			}
+			continue
+		}
 		retryable := classifyDeliveryError(err)
 		if !retryable || entry.ExpiresAt.IsZero() && attempt >= s.cfg.MaxDeliveryAttempts {
 			reason := boundedError(err)
@@ -795,7 +805,7 @@ func (s *Supervisor) drainOutboxWith(ctx context.Context, deps Dependencies) Del
 		}
 	}
 	s.mu.Lock()
-	s.health.PendingDeliveries = report.Examined - acked - report.DeadLettered
+	s.health.PendingDeliveries = report.Examined - acked - report.DeadLettered - report.Paused
 	if s.health.PendingDeliveries < 0 {
 		s.health.PendingDeliveries = 0
 	}
