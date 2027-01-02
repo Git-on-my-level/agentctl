@@ -125,3 +125,24 @@ func TestNextActionStdinFromStaysOutOfArgv(t *testing.T) {
 		t.Fatalf("text action lost stdin_from: %q", buffer.String())
 	}
 }
+
+func TestDiagnosticFormatting(t *testing.T) {
+	label := "sk-" + "fixture-value"
+	issue := NewError(CodeUsage, "invalid label", false).WithDetail("label", label).WithDetail("cause", "fatal: ghp_"+"fixture-value").WithDetail("repair", map[string]any{"command": "task-list"})
+	for _, full := range []bool{false, true} {
+		var buf bytes.Buffer
+		r := Renderer{Mode: JSON, ErrorWriter: &buf, FullErrors: full}
+		if err := r.Failure(issue); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(buf.String(), "fixture-value") || !strings.Contains(buf.String(), "[redacted]") {
+			t.Errorf("diagnostic full=%t", full)
+		}
+		if full && !strings.Contains(buf.String(), "task-list") {
+			t.Fatal("missing repair")
+		}
+	}
+	if issue.Details["label"] != label {
+		t.Fatal("mutated input")
+	}
+}

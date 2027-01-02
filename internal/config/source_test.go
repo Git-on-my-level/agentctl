@@ -438,3 +438,9 @@ func TestSourceUpdateSecuresGroupWritableManagedBundle(t *testing.T) {
 		t.Fatalf("status=%#v bundle mode=%o", status, info.Mode().Perm())
 	}
 }
+
+func TestSourceDiagnosticFormatting(t *testing.T) {
+	if got := redactSourceGitText("task-list password=fixture-value ghp_" + "fixture-value"); got != "task-list [redacted] [redacted]" {
+		t.Error("unexpected diagnostic")
+	}
+}

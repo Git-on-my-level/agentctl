@@ -1167,3 +1167,26 @@ func TestCommitNativeOrphanPreservesChildExitRecheck(t *testing.T) {
 		t.Fatalf("updated = %+v", updated)
 	}
 }
+
+func TestReconcileUnfinishedStart(t *testing.T) {
+	w := seedReconcileWorld(t)
+	e := w.gone
+	e.State, e.SourceBindings, e.StartedAt, e.Launch = model.StateStarting, nil, nil, nil
+	j, err := store.Open(w.path, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = j.UpdateExecution(context.Background(), e, e.Revision)
+	j.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, a := reconcileApp(t, w)
+	report := w.apply(t, a, out)
+	for _, item := range report.Orphan.Executions {
+		if item.ID == e.ID && item.Reason == "launch_never_recorded" {
+			return
+		}
+	}
+	t.Fatalf("missing unfinished start: %+v", report.Orphan)
+}

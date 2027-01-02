@@ -104,6 +104,9 @@ func Open(path string, options Options) (*Journal, error) {
 			return nil, err
 		}
 	} else {
+		if err := verifyStateParent(root); err != nil {
+			return nil, err
+		}
 		if err := os.MkdirAll(root, 0o700); err != nil {
 			return nil, fmt.Errorf("create state root: %w", err)
 		}
@@ -1137,8 +1140,41 @@ func projectionDigest(data []byte) string {
 }
 func corrupt(err error) error { return fmt.Errorf("%w: %v", ErrCorrupt, err) }
 
+// Validate the nearest existing parent before creating a private directory.
+// A group-writable state home is supported beneath a restricted user home.
+func verifyStateParent(root string) error {
+	for parent := filepath.Dir(root); ; parent = filepath.Dir(parent) {
+		info, err := os.Lstat(parent)
+		if errors.Is(err, fs.ErrNotExist) && parent != filepath.Dir(parent) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return ErrPermission
+		}
+		mode := info.Mode().Perm()
+		if mode&0022 == 0 {
+			return nil
+		}
+		if mode&0002 == 0 {
+			if home, err := os.UserHomeDir(); err == nil {
+				rel, err := filepath.Rel(home, parent)
+				if err == nil && rel != "." && filepath.IsLocal(rel) {
+					h, err := os.Lstat(home)
+					if err == nil && h.IsDir() && h.Mode().Perm()&0027 == 0 {
+						return nil
+					}
+				}
+			}
+		}
+		return fmt.Errorf("%w: unsafe state parent %s", ErrPermission, parent)
+	}
+}
+
 func verifyOwnerDirectory(path string) error {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return ErrNotFound

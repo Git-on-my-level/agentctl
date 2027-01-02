@@ -654,3 +654,33 @@ func TestWriteJSONRefusesSymlinkAndSets0600(t *testing.T) {
 		t.Fatalf("victim = %q err=%v", got, err)
 	}
 }
+
+func TestPartialTicketScan(t *testing.T) {
+	s := New(filepath.Join(t.TempDir(), "journal.db"), time.Now, nil)
+	b := testConfig()
+	b.InitialWindow, b.StaticFallbackWindow = 1, 1
+	ctx := context.Background()
+	first := s.Queue(testBucket, b, "first", Background, testOwner, testOwner, false)
+	defer first.Close()
+	if d, err := first.Try(ctx, true); err != nil || !d.Granted {
+		t.Fatalf("%+v %v", d, err)
+	}
+	other := s.Queue(testBucket, b, "other", Background, testOwner, testOwner, false)
+	defer other.Close()
+	path := filepath.Join(s.dir, testBucket, ticketKey("partial")+".json")
+	for i, data := range []string{"{", "{}"} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if d, err := other.Try(ctx, true); err != nil || d.Granted {
+			t.Errorf("decision=%+v err=%v", d, err)
+		}
+		if v, err := s.Status(ctx, testBucket, b); err != nil || v.InUse != 2-i {
+			t.Errorf("in use=%d err=%v", v.InUse, err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != data {
+			t.Fatal("ticket changed")
+		}
+		first.Close()
+	}
+}

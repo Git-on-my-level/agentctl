@@ -592,3 +592,11 @@ func TestRouteOverrideBurnCreditTargetsOnlyNamedAccountInDelegatePool(t *testing
 		t.Fatalf("delegate: %+v %v", sel.capacity, problem)
 	}
 }
+
+func TestPlacementLaunchWarning(t *testing.T) {
+	cfg, _, a := setupRouteTestEnv(t, time.Now().UTC(), "")
+	code, out, errOut := runRouteCLI(t, a, cfg, "--journal", filepath.Dir(cfg), "route", "resolve", "--work", "coding", "--output", "json")
+	if code != 0 || !strings.Contains(out, "capacity_recent_launches_unread") {
+		t.Fatalf("code=%d out=%s err=%s", code, out, errOut)
+	}
+}
