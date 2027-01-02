@@ -19,7 +19,7 @@ import (
 )
 
 func projectInbox(execution model.Execution, now time.Time, staleAfter time.Duration, acks store.AcknowledgementIndex, mode output.Mode) (inboxExecution, bool) {
-	return projectInboxAt(execution, time.Time{}, now, staleAfter, acks, mode)
+	return projectInboxAt(execution, time.Time{}, now, staleAfter, acks, mode, execution.RemoteForwarded() && !execution.State.Terminal())
 }
 
 func TestInboxStaleBoundUsesLastVerifiedObservation(t *testing.T) {
@@ -40,10 +40,10 @@ func TestInboxStaleBoundUsesLastVerifiedObservation(t *testing.T) {
 	item, _ = projectInbox(attention, now, time.Hour, store.AcknowledgementIndex{}, output.JSON)
 	aged := fresh
 	aged.Observation.ObservedAt = now.Add(-10 * time.Minute)
-	if _, actionable := projectInboxAt(aged, time.Time{}, now, time.Minute, store.AcknowledgementIndex{}, output.JSON); !actionable {
+	if _, actionable := projectInboxAt(aged, time.Time{}, now, time.Minute, store.AcknowledgementIndex{}, output.JSON, false); !actionable {
 		t.Fatal("a 10 minute observation was fresh inside the 1 minute stale bound")
 	}
-	if _, actionable := projectInboxAt(aged, now.Add(-20*time.Second), now, time.Minute, store.AcknowledgementIndex{}, output.JSON); actionable {
+	if _, actionable := projectInboxAt(aged, now.Add(-20*time.Second), now, time.Minute, store.AcknowledgementIndex{}, output.JSON, false); actionable {
 		t.Fatal("a successful poll 20s ago was stale inside the 1 minute bound")
 	}
 	for _, reason := range item.Reasons {

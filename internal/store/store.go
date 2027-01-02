@@ -850,6 +850,24 @@ func (j *Journal) CommitTerminalOutcome(ctx context.Context, next model.Executio
 	return storedExecution, storedOutcome, storedEvent, reused, err
 }
 
+// RemoteCollectionPending checks for a local outcome without loading its content.
+// A forwarding receipt can already be terminal when it is first recorded.
+func (j *Journal) RemoteCollectionPending(ctx context.Context, e model.Execution) (bool, error) {
+	if !e.RemoteForwarded() || !e.State.Terminal() {
+		return e.RemoteForwarded(), nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	var pending bool
+	err := j.db.View(func(tx *bbolt.Tx) error {
+		bucket := tx.Bucket(bOutcomes)
+		pending = bucket == nil || bucket.Get([]byte(e.ID.String())) == nil
+		return nil
+	})
+	return pending, err
+}
+
 func (j *Journal) GetOutcome(ctx context.Context, executionID ids.ExecutionID) (model.Outcome, error) {
 	if err := ctx.Err(); err != nil {
 		return model.Outcome{}, err

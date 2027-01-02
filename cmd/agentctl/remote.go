@@ -597,8 +597,17 @@ func (a *app) observeRemoteTerminal(ctx context.Context, c common, execution mod
 	if !receipt.State.Terminal() {
 		return execution, remoteErrorLocal(delegateError(output.CodeRemoteFailure, "delegate_remote_receipt_invalid", "remote await did not return terminal evidence"), execution)
 	}
+	return a.collectRemoteResult(ctx, c, execution, receipt, awaitProblem, false)
+}
+
+func (a *app) collectRemoteResult(ctx context.Context, c common, execution model.Execution, receipt remoteReceipt, awaitProblem *output.Error, background bool) (model.Execution, *output.Error) {
 	plan := execution.Delegation.RemotePlan
-	body, problem := sshStep(ctx, plan.SSHDestination, remoteCommand("agentctl", "result", plan.ExecutionID.String(), "--output", "json", "--explain", "--allow-empty", "--journal-busy-budget", c.journalBusyBudget.String()), nil)
+	args := []string{"agentctl", "result", plan.ExecutionID.String(), "--output", "json", "--explain", "--allow-empty", "--journal-busy-budget", c.journalBusyBudget.String()}
+	if background {
+		// Never retry with an acknowledging read on older hosts.
+		args = append(args, "--no-acknowledge")
+	}
+	body, problem := sshStep(ctx, plan.SSHDestination, remoteCommand(args...), nil)
 	if problem != nil {
 		return execution, remoteErrorLocal(problem, execution)
 	}
@@ -652,6 +661,7 @@ func (a *app) observeRemoteTerminal(ctx context.Context, c common, execution mod
 	}
 	next.Observation = model.Observation{Source: model.ObservationStatusAPI, Integrity: model.IntegrityVerified, ObservedAt: now}
 	outcome := result.Outcome
+	next.ChildExitRecheck = outcome.ChildExitRecheck
 	outcome.ExecutionID = execution.ID
 	outcome.ResultRef = fmt.Sprintf("agentctl://%s/%s", execution.OriginHostID, execution.ID)
 	outcome.RecordedAt = now
